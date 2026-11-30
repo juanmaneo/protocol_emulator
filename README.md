@@ -38,7 +38,7 @@ lists the checks.
   - [x] SystemVerilog RTL and tests
   - [x] Verification write-up
   - [x] Tiny Tapeout CMOS5L precheck passing
-  - [ ] Public repository
+  - [x] Public repository
 
 ## Development environment
 
@@ -89,22 +89,17 @@ lists the repository tasks, and `cargo xtask examples` regenerates the `.hex` li
 
 Verified:
 
-- The dev image built with Podman and with Buildah and passed the tool smoke test in an earlier
-  session. It has not been rebuilt since the Alliance and Coriolis stages were removed.
-- The Tiny Tapeout CMOS5L design hardens and passes precheck; its area, timing and SRAM evaluation
-  are recorded in [docs/verification.md](docs/verification.md#recorded-cmos5l-result-30-november-2026).
+- The Tiny Tapeout IHP CMOS5L 8x4 design hardens and passes precheck. Area, timing and the SRAM
+  evaluation are recorded in [docs/verification.md](docs/verification.md#recorded-cmos5l-result-30-november-2026).
+- The Arty A7-35T bitstream was programmed and the OLED was verified on hardware. It displays
+  `SPI DEMO` and continuously refreshed SPI traces that move from left to right; see
+  [docs/arty_a7.md](docs/arty_a7.md).
 
-- The Arty A7 OLED design synthesizes, meets 100 MHz timing, passes DRC and produces a bitstream;
-  its complete OLED stream passes simulation. The previous bitstream was programmed, but the OLED
-  stayed dark; the updated power-save fix awaits a board retest (see
-  [docs/arty_a7.md](docs/arty_a7.md)).
+Not yet verified or implemented:
 
-Not done or not verified:
-
-
-- Reflash the updated Arty A7 bitstream and verify the OLED on hardware; the NIC100 Ethernet demo
-  remains future work (see [docs/arty_a7.md](docs/arty_a7.md)).
-- The public repository is the author's remaining step.
+- The dev image passed earlier Podman and Buildah smoke tests, but has not been rebuilt since the
+  Alliance/Coriolis stages and their dependencies were removed.
+- The NIC100 Ethernet demo is not implemented; the current Arty top leaves JA/JB unused.
 
 ## License
 

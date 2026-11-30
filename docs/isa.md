@@ -140,7 +140,7 @@ Most instructions take one cycle. The exceptions are:
 
 ## 5. Traps
 
-An illegal word that reaches EX traps. Older instructions still in MEM and WB complete, and the register write of the instruction in MEM is committed. The illegal instruction and everything younger are discarded. The machine then stays halted: further steps return the same trap. The run then ends with an error, and the trace stops before the trapping cycle.
+An illegal word that reaches EX traps. The machine records the faulting PC and word, stops, and does not execute younger instructions. An older OUT already in MEM may update `pins_out` on the trapping edge. There is one internal retirement difference: the Rust model commits a register write pending in MEM, while the current SystemVerilog RTL discards that write. The register file is not externally readable after a trap, so this difference does not affect traces. Further model steps return the same trap; the run ends with an error, and the trace stops before the trapping cycle.
 
 ## 6. Trace format
 

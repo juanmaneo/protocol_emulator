@@ -82,12 +82,13 @@ alongside the bitstream.
 
 ## Hardware status
 
-The rolling-window bitstream was built and programmed to the Arty A7-35T; Vivado reported FPGA
-startup status HIGH. Please visually confirm that CS# pulses and SCK clocks are visible and shift
-naturally between refreshes. JC output still needs analyzer confirmation; a logic analyzer can check
-JC pins 1–4 for CS#, MOSI, SCK and the modeled MISO, with board ground as the reference. Use JD pins
-1, 2, 4 and 7–10 to probe OLED initialization and rendering. PmodMIC3 remains disconnected from JC.
+The rolling-window bitstream was programmed to the Arty A7-35T and verified on the board. The OLED
+shows `SPI DEMO` with continuously refreshed CS#, SCK, MOSI and MISO traces moving from left to right;
+the signal data changes between refreshes. The SPI slave is internal to the FPGA, so no SPI peripheral
+is needed on JC. A logic analyzer can independently probe JC pins 1–4 (CS#, MOSI, SCK and modeled
+MISO); connect its ground to board ground. JD pins 1, 2, 4 and 7–10 carry OLED control and data.
+PmodMIC3 remains disconnected from JC.
 
 ## Remaining work
 
-- Implement and test the NIC100 loopback on JA and JB.
+- Implement and test the NIC100 loopback on JA and JB; the current top level does not use those PMODs.

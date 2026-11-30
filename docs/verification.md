@@ -86,10 +86,10 @@ Notes that matter for the comparison:
 - **IMEM reset.** The RTL instruction memory has no reset, which keeps the cells small.
   The testbench writes all 64 words through the write port during reset. A hardware
   loader must do the same (see [isa.md](isa.md), section 1).
-- **Trap cycle.** [isa.md](isa.md), section 5, commits the register write of the instruction
-  in MEM when a trap fires. The RTL does not. The difference is not observable: the trap
-  cycle has no trace line, and the program cannot run after the trap. The RTL and the
-  specification are not yet aligned in this respect.
+- **Trap retirement.** [isa.md](isa.md), section 5, records the current Rust/RTL difference:
+  Rust commits a register write pending in MEM when a trap fires, while the RTL discards it.
+  The register file is not externally readable after the trap, and no trap-cycle trace line is
+  emitted, so this internal difference is not observable in the current trace tests.
 
 ## Tiny Tapeout
 
