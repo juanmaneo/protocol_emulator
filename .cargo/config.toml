@@ -1,0 +1,10 @@
+[alias]
+xtask = "run --quiet --package xtask --"
+
+# Build for musl libc, so binaries are static and do not depend on glibc. Output goes to
+# target/x86_64-unknown-linux-musl/. Every toolchain that builds this repo needs the musl
+# target: rust-toolchain.toml lists it for the pinned toolchain, and the MSRV toolchain needs
+# `rustup target add x86_64-unknown-linux-musl --toolchain <MSRV>`, where <MSRV> is the
+# workspace `rust-version` in Cargo.toml.
+[build]
+target = "x86_64-unknown-linux-musl"

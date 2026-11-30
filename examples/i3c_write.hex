@@ -1,0 +1,63 @@
+# Assembled from examples/i3c_write.asm by `cargo xtask examples`. Do not edit.
+C601  # ldi r3, 1
+C802  # ldi r4, 2
+CE03  # ldi r7, 3
+9E00  # out r7
+CE02  # ldi r7, 2
+9E00  # out r7
+D003  # dly 3
+CE00  # ldi r7, 0
+9E00  # out r7
+D003  # dly 3
+0876  # add za, nop, r6, r6
+840F  # jnz s1
+C254  # ldi r1, 0x54
+CA01  # ldi r5, 1
+8018  # jmp send
+625E  # xor ab, nop, r3, r6
+8414  # jnz s2
+C23C  # ldi r1, 0x3C
+CA01  # ldi r5, 1
+8018  # jmp send
+6266  # xor ab, nop, r4, r6
+8433  # jnz stop
+C207  # ldi r1, 0x07
+CA00  # ldi r5, 0
+C4F8  # ldi r2, 0xF8
+0289  # add ab, ram, r1, r1
+1887  # adc za, ram, r0, r7
+9E00  # out r7
+D003  # dly 3
+62A7  # xor ab, ram, r4, r7
+9E00  # out r7
+D003  # dly 3
+62A7  # xor ab, ram, r4, r7
+9E00  # out r7
+029A  # add ab, ram, r3, r2
+8419  # jnz bit
+08AF  # add za, ram, r5, r7
+9E00  # out r7
+D003  # dly 3
+62A7  # xor ab, ram, r4, r7
+9E00  # out r7
+D001  # dly 1
+AA00  # in r5
+62A7  # xor ab, ram, r4, r7
+9E00  # out r7
+0876  # add za, nop, r6, r6
+8431  # jnz next_byte
+425D  # and ab, nop, r3, r5
+8433  # jnz stop
+029E  # add ab, ram, r3, r6
+800A  # jmp next
+CC00  # ldi r6, 0
+CE00  # ldi r7, 0
+9E00  # out r7
+D003  # dly 3
+CE02  # ldi r7, 2
+9E00  # out r7
+D003  # dly 3
+CE03  # ldi r7, 3
+9E00  # out r7
+D007  # dly 7
+8004  # jmp start

@@ -1,0 +1,30 @@
+# Assembled from examples/spi_master.asm by `cargo xtask examples`. Do not edit.
+C802  # ldi r4, 2
+CCFF  # ldi r6, 255
+CE04  # ldi r7, 4
+9E00  # out r7
+D007  # dly 7
+0891  # add za, ram, r2, r1
+C608  # ldi r3, 8
+CE00  # ldi r7, 0
+9E00  # out r7
+D003  # dly 3
+0289  # add ab, ram, r1, r1
+1887  # adc za, ram, r0, r7
+9E00  # out r7
+D003  # dly 3
+62A7  # xor ab, ram, r4, r7
+9E00  # out r7
+D001  # dly 1
+AA00  # in r5
+02AD  # add ab, ram, r5, r5
+1292  # adc ab, ram, r2, r2
+D002  # dly 2
+62A7  # xor ab, ram, r4, r7
+9E00  # out r7
+02B3  # add ab, ram, r6, r3
+840A  # jnz bit
+CE04  # ldi r7, 4
+9E00  # out r7
+D00B  # dly 11
+8005  # jmp frame

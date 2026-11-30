@@ -1,0 +1,8 @@
+# Assembled from examples/toggle.asm by `cargo xtask examples`. Do not edit.
+C201  # ldi r1, 1
+9200  # out r1
+D003  # dly 3
+C200  # ldi r1, 0
+9200  # out r1
+D003  # dly 3
+8000  # jmp start

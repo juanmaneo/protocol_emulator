@@ -1,0 +1,5 @@
+# Assembled from examples/wait_echo.asm by `cargo xtask examples`. Do not edit.
+B800  # wait high, 0
+A200  # in r1
+9200  # out r1
+8000  # jmp start

@@ -1,0 +1,8 @@
+; SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+; SPDX-License-Identifier: Apache-2.0
+(executable
+ (name main)
+ (modes native)
+ (libraries protocol_emulator)
+ (preprocess
+  (pps bisect_ppx --conditional)))

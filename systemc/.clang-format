@@ -1,0 +1,12 @@
+# Style of the SystemC model. Enforced by `make -C systemc format-check`.
+BasedOnStyle: LLVM
+Language: Cpp
+Standard: Latest
+IndentWidth: 4
+ColumnLimit: 100
+AccessModifierOffset: -4
+IndentCaseLabels: false
+NamespaceIndentation: None
+PointerAlignment: Left
+SpacesBeforeTrailingComments: 2
+AlwaysBreakTemplateDeclarations: Yes

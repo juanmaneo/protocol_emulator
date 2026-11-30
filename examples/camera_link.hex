@@ -1,0 +1,24 @@
+# Assembled from examples/camera_link.asm by `cargo xtask examples`. Do not edit.
+E000  # nop
+C21D  # ldi r1, 0x1D
+9200  # out r1
+D003  # dly 3
+C21E  # ldi r1, 0x1E
+9200  # out r1
+D003  # dly 3
+C211  # ldi r1, 0x11
+9200  # out r1
+D003  # dly 3
+C21A  # ldi r1, 0x1A
+9200  # out r1
+D003  # dly 3
+C205  # ldi r1, 0x05
+9200  # out r1
+D003  # dly 3
+C206  # ldi r1, 0x06
+9200  # out r1
+D003  # dly 3
+C209  # ldi r1, 0x09
+9200  # out r1
+D000  # dly 0
+8001  # jmp start

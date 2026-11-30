@@ -1,0 +1,60 @@
+# Assembled from examples/i2c_write.asm by `cargo xtask examples`. Do not edit.
+C601  # ldi r3, 1
+C802  # ldi r4, 2
+CE03  # ldi r7, 3
+9E00  # out r7
+D007  # dly 7
+CE02  # ldi r7, 2
+9E00  # out r7
+D003  # dly 3
+CE00  # ldi r7, 0
+9E00  # out r7
+D003  # dly 3
+0876  # add za, nop, r6, r6
+840F  # jnz s1
+C2A0  # ldi r1, 0xA0
+8017  # jmp send
+625E  # xor ab, nop, r3, r6
+8413  # jnz s2
+C210  # ldi r1, 0x10
+8017  # jmp send
+6266  # xor ab, nop, r4, r6
+8430  # jnz stop
+C2AB  # ldi r1, 0xAB
+8017  # jmp send
+C4F8  # ldi r2, 0xF8
+0289  # add ab, ram, r1, r1
+1887  # adc za, ram, r0, r7
+9E00  # out r7
+D003  # dly 3
+62A7  # xor ab, ram, r4, r7
+9E00  # out r7
+D003  # dly 3
+62A7  # xor ab, ram, r4, r7
+9E00  # out r7
+029A  # add ab, ram, r3, r2
+8418  # jnz bit
+CE01  # ldi r7, 1
+9E00  # out r7
+D003  # dly 3
+62A7  # xor ab, ram, r4, r7
+9E00  # out r7
+D001  # dly 1
+AA00  # in r5
+62A7  # xor ab, ram, r4, r7
+9E00  # out r7
+425D  # and ab, nop, r3, r5
+8430  # jnz stop
+029E  # add ab, ram, r3, r6
+800B  # jmp next
+CC00  # ldi r6, 0
+CE00  # ldi r7, 0
+9E00  # out r7
+D003  # dly 3
+CE02  # ldi r7, 2
+9E00  # out r7
+D003  # dly 3
+CE03  # ldi r7, 3
+9E00  # out r7
+D007  # dly 7
+8005  # jmp start

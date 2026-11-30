@@ -1,0 +1,10 @@
+# Assembled from examples/carry.asm by `cargo xtask examples`. Do not edit.
+C2FF  # ldi r1, 0xFF
+C401  # ldi r2, 0x01
+C601  # ldi r3, 0x01
+C800  # ldi r4, 0x00
+0299  # add ab, ram, r3, r1
+9200  # out r1
+12A2  # adc ab, ram, r4, r2
+9400  # out r2
+8000  # jmp 0

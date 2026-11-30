@@ -1,0 +1,8 @@
+# Assembled from examples/pin_branch.asm by `cargo xtask examples`. Do not edit.
+8A44  # jph 1, high_out
+C400  # ldi r2, 0
+9400  # out r2
+8000  # jmp start
+C401  # ldi r2, 1
+9400  # out r2
+8000  # jmp start

@@ -1,0 +1,80 @@
+#!/bin/sh
+# SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+# SPDX-License-Identifier: Apache-2.0
+# Checks the SystemVerilog core and the Tiny Tapeout wrapper against the Rust model.
+#
+# 0. No negedge in rtl/, tb/ or tiny_tapeout/: every state change is on the rising edge of clk.
+# 1. Verilator lint (-Wall) and a Yosys synthesis with `check -assert`, for the core and the
+#    wrapper.
+# 2. Icarus Verilog simulation of every examples/*.hex with several pin inputs. stdout and
+#    stderr must match the Rust CLI exactly, and the exit status must be 1 exactly when
+#    the Rust CLI reports a trap. (vvp always exits 0, so the status is derived from stderr.)
+# 3. The same runs through the Tiny Tapeout wrapper, which loads the program through its
+#    two-cycle byte loader. Its stdout (pc and pins) must match the Rust CLI stdout.
+#
+# Usage: scripts/sv_check.sh [cycles]   (default 200)
+set -eu
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cycles=${1:-200}
+build="$root/target/sv"
+rtl="$root/rtl/pe_pkg.sv $root/rtl/pe_alu_slice.sv $root/rtl/pe_instruction_memory_bank.sv $root/rtl/pe_instruction_memory.sv $root/rtl/protocol_emulator.sv"
+tt_src="$root/tiny_tapeout/src/tt_um_protocol_emulator.sv"
+tt_tb="$root/tiny_tapeout/test/tb_tt_um_protocol_emulator.sv"
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+mkdir -p "$build"
+
+if grep -n 'negedge' $rtl $tt_src "$root/tb/tb_protocol_emulator.sv" "$tt_tb"; then
+  echo "negedge found: all state changes must be on posedge clk"
+  exit 1
+fi
+
+verilator --lint-only -Wall --top-module protocol_emulator $rtl
+verilator --lint-only -Wall --top-module tt_um_protocol_emulator $rtl $tt_src
+(cd "$tmp" && yosys -q -p "read_verilog -sv $rtl; synth -top protocol_emulator; check -assert")
+(cd "$tmp" && yosys -q -p "read_verilog -sv $rtl $tt_src; synth -top tt_um_protocol_emulator; check -assert")
+
+cargo build -q --manifest-path "$root/Cargo.toml"
+iverilog -g2012 -o "$build/tb.vvp" $rtl "$root/tb/tb_protocol_emulator.sv"
+iverilog -g2012 -o "$build/tt.vvp" $rtl $tt_src "$tt_tb"
+
+rust="$root/target/x86_64-unknown-linux-musl/debug/protocol_emulator"
+runs=0
+failed=0
+for hex in "$root"/examples/*.hex; do
+  # $readmemh does not understand comments, so strip them and pad to the full IMEM.
+  sed -e 's/#.*//' "$hex" | grep -v '^[[:space:]]*$' >"$tmp/prog.hex"
+  words=$(wc -l <"$tmp/prog.hex")
+  yes E000 | head -n $((64 - words)) >>"$tmp/prog.hex"
+  for pins in 00 02 A5 FF; do
+    runs=$((runs + 1))
+    rc_rust=0
+    "$rust" "$hex" "$cycles" "$pins" >"$tmp/rust.out" 2>"$tmp/rust.err" || rc_rust=$?
+    vvp -n "$build/tb.vvp" +HEX="$tmp/prog.hex" +CYCLES="$cycles" +PINS="$pins" \
+      >"$tmp/sv.out" 2>"$tmp/sv.err"
+    vvp -n "$build/tt.vvp" +HEX="$tmp/prog.hex" +CYCLES="$cycles" +PINS="$pins" \
+      >"$tmp/tt.out" 2>"$tmp/tt.err"
+    expect_rc=0
+    if [ -s "$tmp/rust.err" ]; then expect_rc=1; fi
+    if [ "$rc_rust" -ne "$expect_rc" ] ||
+      ! cmp -s "$tmp/rust.out" "$tmp/sv.out" ||
+      ! cmp -s "$tmp/rust.err" "$tmp/sv.err"; then
+      echo "MISMATCH: $(basename "$hex") pins=$pins (rust exit $rc_rust)"
+      diff "$tmp/rust.out" "$tmp/sv.out" | head -n 10 || true
+      diff "$tmp/rust.err" "$tmp/sv.err" | head -n 10 || true
+      failed=$((failed + 1))
+    fi
+    if ! cmp -s "$tmp/rust.out" "$tmp/tt.out"; then
+      echo "MISMATCH (Tiny Tapeout wrapper): $(basename "$hex") pins=$pins"
+      diff "$tmp/rust.out" "$tmp/tt.out" | head -n 10 || true
+      failed=$((failed + 1))
+    fi
+  done
+done
+
+if [ "$failed" -ne 0 ]; then
+  echo "$failed mismatches in $runs runs"
+  exit 1
+fi
+echo "lint and synthesis clean; all $runs core and wrapper runs identical to Rust ($cycles cycles)"

@@ -1,0 +1,8 @@
+; SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+; SPDX-License-Identifier: Apache-2.0
+; Every warning is an error in every profile, so the build fails on any warning.
+; Warning 70 (missing .mli) is off: the modules are small and the interfaces would only repeat them.
+(env
+ (_
+  (flags
+   (:standard -w +a-70 -warn-error +a))))

@@ -1,0 +1,8 @@
+# Development toolchain, pinned so every checkout and the Docker image build with the
+# same compiler. The oldest supported compiler is the workspace `rust-version` in Cargo.toml.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"
+components = ["rustfmt", "clippy", "llvm-tools-preview"]
+# .cargo/config.toml builds for musl by default, so rustup must install that target too.
+targets = ["x86_64-unknown-linux-musl"]

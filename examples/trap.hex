@@ -1,0 +1,6 @@
+# Assembled from examples/trap.asm by `cargo xtask examples`. Do not edit.
+C605  # ldi r3, 5
+9600  # out r3
+E000  # nop
+E000  # nop
+F000  # .word 0xF000

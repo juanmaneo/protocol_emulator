@@ -1,0 +1,60 @@
+# Tiny Tapeout project information
+project:
+  title:        "Protocol emulator"
+  author:       "Juan Manuel CABA"
+  discord:      ""
+  description:  "Bit-sliced, reprogrammable bit-banging CPU for UART, SPI, I2C and other pin protocols"
+  language:     "SystemVerilog"
+  # Target clock. Confirm with timing after hardening.
+  clock_hz:     10000000
+
+  # Tile size fixed by the competition rules: 8x4 tiles (32 tiles) on the SG13G2 shuttle.
+  tiles: "8x4"
+
+  # Top module name must start with "tt_um_". Include the GitHub user name when submitting.
+  top_module:  "tt_um_protocol_emulator"
+
+  # Source files live in ./src. Each one is listed separately, in compile order.
+  source_files:
+    - "pe_pkg.sv"
+    - "pe_alu_slice.sv"
+    - "pe_instruction_memory_bank.sv"
+    - "pe_instruction_memory.sv"
+    - "protocol_emulator.sv"
+    - "tt_um_protocol_emulator.sv"
+
+# The pinout of the project. Leave unused pins blank. Do not delete or add any pins.
+# ui_in is shared: it is the pin input while running, and the program data while loading.
+pinout:
+  # Inputs
+  ui[0]: "pins_in[0] / load data[0]"
+  ui[1]: "pins_in[1] / load data[1]"
+  ui[2]: "pins_in[2] / load data[2]"
+  ui[3]: "pins_in[3] / load data[3]"
+  ui[4]: "pins_in[4] / load data[4]"
+  ui[5]: "pins_in[5] / load data[5]"
+  ui[6]: "pins_in[6] / load data[6]"
+  ui[7]: "pins_in[7] / load data[7]"
+
+  # Outputs
+  uo[0]: "pins_out[0]"
+  uo[1]: "pins_out[1]"
+  uo[2]: "pins_out[2]"
+  uo[3]: "pins_out[3]"
+  uo[4]: "pins_out[4]"
+  uo[5]: "pins_out[5]"
+  uo[6]: "pins_out[6]"
+  uo[7]: "pins_out[7]"
+
+  # Bidirectional pins (all used as inputs or outputs as listed)
+  uio[0]: "load (input)"
+  uio[1]: "trap (output)"
+  uio[2]: "pc[0] (output)"
+  uio[3]: "pc[1] (output)"
+  uio[4]: "pc[2] (output)"
+  uio[5]: "pc[3] (output)"
+  uio[6]: "pc[4] (output)"
+  uio[7]: "pc[5] (output)"
+
+# Do not change!
+yaml_version: 6

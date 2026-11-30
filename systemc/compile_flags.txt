@@ -1,0 +1,4 @@
+-std=c++23
+-Iinclude/pe
+-isystem
+third_party/magic_enum/include

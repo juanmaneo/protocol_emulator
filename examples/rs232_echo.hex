@@ -1,0 +1,28 @@
+# Assembled from examples/rs232_echo.asm by `cargo xtask examples`. Do not edit.
+C000  # ldi r0, 0
+C201  # ldi r1, 1
+9200  # out r1
+B000  # wait low, 0
+C8F8  # ldi r4, 0xF8
+D00D  # dly 13
+D007  # dly 7
+A600  # in r3
+0292  # add ab, ram, r2, r2
+428B  # and ab, ram, r1, r3
+529A  # or ab, ram, r3, r2
+028C  # add ab, ram, r1, r4
+8406  # jnz rx
+C8F8  # ldi r4, 0xF8
+D00F  # dly 15
+9000  # out r0
+D00C  # dly 12
+0292  # add ab, ram, r2, r2
+1883  # adc za, ram, r0, r3
+9600  # out r3
+D008  # dly 8
+028C  # add ab, ram, r1, r4
+8411  # jnz tx
+D003  # dly 3
+9200  # out r1
+D00E  # dly 14
+8003  # jmp start

@@ -1,0 +1,12 @@
+; SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+; SPDX-License-Identifier: Apache-2.0
+; The test runs the CLI as a subprocess so that bin/main.ml is covered too.
+(test
+ (name test_cpu)
+ (libraries protocol_emulator testkit)
+ (deps ../bin/main.exe)
+ (action
+  (setenv
+   PROTOCOL_EMULATOR_CLI
+   %{exe:../bin/main.exe}
+   (run %{test}))))

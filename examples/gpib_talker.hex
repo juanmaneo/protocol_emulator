@@ -1,0 +1,14 @@
+# Assembled from examples/gpib_talker.asm by `cargo xtask examples`. Do not edit.
+C200  # ldi r1, 0
+C401  # ldi r2, 1
+C87F  # ldi r4, 0x7F
+B000  # wait low, 0
+C680  # ldi r3, 0x80
+528B  # or ab, ram, r1, r3
+9600  # out r3
+B100  # wait low, 1
+9200  # out r1
+B900  # wait high, 1
+0291  # add ab, ram, r2, r1
+42A1  # and ab, ram, r4, r1
+8003  # jmp send
