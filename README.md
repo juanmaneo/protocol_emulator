@@ -37,7 +37,7 @@ lists the checks.
   - [x] Assembler/toolchain with example programs (UART, SPI, I2C)
   - [x] SystemVerilog RTL and tests
   - [x] Verification write-up
-  - [ ] Tiny Tapeout precheck passing
+  - [x] Tiny Tapeout CMOS5L precheck passing
   - [ ] Public repository
 
 ## Development environment
@@ -91,8 +91,8 @@ Verified:
 
 - The dev image built with Podman and with Buildah and passed the tool smoke test in an earlier
   session. It has not been rebuilt since the Alliance and Coriolis stages were removed.
-- The Tiny Tapeout precheck passed earlier against the SG13G2 target. It has not been rerun on
-  CMOS5L (see [docs/verification.md](docs/verification.md#tiny-tapeout)).
+- The Tiny Tapeout CMOS5L design hardens and passes precheck; its area, timing and SRAM evaluation
+  are recorded in [docs/verification.md](docs/verification.md#recorded-cmos5l-result-30-november-2026).
 
 - The Arty A7 OLED design synthesizes, meets 100 MHz timing, passes DRC and produces a bitstream;
   its complete OLED stream passes simulation. The previous bitstream was programmed, but the OLED

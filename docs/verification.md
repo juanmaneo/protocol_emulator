@@ -102,6 +102,38 @@ in `target/tt-support-tools/precheck/reports`.
 `CONTAINER_ENGINE`, which defaults to `docker`. `CONTAINER_ENGINE=podman` selects Podman.
 LibreLane takes about an hour to harden the design, most of it in the Magic DRC step.
 
+### Recorded CMOS5L result (30 November 2026)
+
+`build` and `precheck` passed for the 8x4 IHP CMOS5L target. LibreLane used a 20 ns clock
+period from the resolved project config. The final reports are in the ignored `target/`
+artifacts; the measurements are recorded here so they remain available after cleanup.
+
+| Metric | Result |
+| --- | ---: |
+| Yosys mapped synthesis cell area | 120,692 µm² |
+| Final standard-cell area | 147,467 µm² |
+| Core area | 1,208,170 µm² |
+| Standard-cell utilization | 12.2% |
+| Worst setup slack (slow, 1.08 V / 125 °C) | 9.304 ns |
+| Worst hold slack (fast, 1.32 V / −40 °C) | 0.120 ns |
+| Tiny Tapeout precheck | Passed (DRC, LVS, antenna, and other checks) |
+
+The final netlist contains no SRAM macros. The 64×16 instruction memory is 1,024 bits and
+is currently synthesized from flip-flops. SRAM evaluation: the CMOS5L PDK exposes the
+SG13G2 SRAM library through a symlink. Its `RM_IHPSG13_1P_64x16_c2` macro matches the
+instruction-memory capacity, occupies 15,240 µm², and has one-cycle read latency; its `A_DLY`
+pin must be tied high. The larger BIST-capable 512×32 candidate occupies 79,720 µm² and is
+not a good capacity match. The mapped sequential cells total 59,178 µm² across 1,208 cells;
+using the per-cell average, the IMEM storage flops are roughly 50,000 µm², so the 64×16 macro
+could save on the order of 35,000 µm² before accounting for its wrapper and integration overhead.
+
+**Decision: keep the flop IMEM for this submission.** The final standard-cell utilization is
+only 12.2% in the fixed 8×4 core, so fitting is not a concern. The SRAM's one-cycle read would
+also require fetch timing changes, plus LibreLane/Tiny Tapeout macro LEF, GDS, timing-model,
+power-pin, and wrapper configuration. Revisit if the tile budget or design grows; any port
+must preserve Rust/RTL cycle equivalence and pass `scripts/sv_check.sh`, `cargo test`, hardening,
+and precheck.
+
 ## SystemC model
 
 `make -C systemc check` runs the format, header-guard, lint and compiler gates in the table
