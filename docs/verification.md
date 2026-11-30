@@ -21,10 +21,7 @@ are the conformance vectors. The checks below run inside the dev container (see 
 | FPGA OLED simulation | `scripts/fpga_test.sh` | Full SSD1331 command and pixel stream from the Arty top | Icarus decodes all 12,339 bytes |
 | FPGA synthesis | `scripts/fpga_synth.sh` | SystemVerilog for the Arty A7-35T | Verilator lint and Yosys `check -assert` pass |
 | FPGA implementation | `VIVADO_ROOT=... scripts/fpga_vivado.sh` | Hierarchical Yosys netlist for the Arty A7-35T | Vivado 2025.2: DRC clean, 100 MHz timing met, bitstream generated; see [arty_a7.md](arty_a7.md) |
-| Alliance synthesis | `vlsi/synth.sh` | the core mapped onto the sxlib cells | `check -assert` passes and `target/vlsi/utilization.txt` lists only sxlib cells |
-| Alliance netlist | `vlsi/netlist_check.sh` | `target/vlsi/protocol_emulator.v` simulated with sxlib models | same trace as the RTL in all 48 runs (every example, four pin patterns) |
-| Alliance DRC | `python3 vlsi/checks.py drc` | the placed layout | `druc` reports no errors |
-| Alliance LVS | `python3 vlsi/checks.py lvs` | cougar extraction, then `lvx` | not passing: `lvx` crashes, see [vlsi/README.md](../vlsi/README.md) |
+
 | Tiny Tapeout | `scripts/tt_precheck.sh` | `tiny_tapeout/` hardened by LibreLane, then the TinyTapeout precheck | harden completes, every precheck check passes |
 | Benchmark | `scripts/bench.sh` | Rust against OCaml speed | results in [benchmark.md](benchmark.md) |
 

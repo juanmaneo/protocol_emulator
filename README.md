@@ -44,8 +44,8 @@ lists the checks.
 
 The [Dockerfile](Dockerfile) builds the dev image with every toolchain: Rust (pinned in
 `rust-toolchain.toml`, with the musl target), OCaml 5.3 with dune and Hardcaml, SystemC 3.0.3,
-g++, clang++, clang-format, clang-tidy, Verilator, Icarus Verilog, Yosys, hyperfine, and the
-Alliance and Coriolis EDA tools (v5.1.1 and v2.5.4, installed under `$ALLIANCE_TOP`).
+g++, clang++, clang-format, clang-tidy, Verilator, Icarus Verilog, Yosys, and hyperfine. Physical
+design runs through LibreLane in the Tiny Tapeout flow (`scripts/tt_precheck.sh`), not in this image.
 
 Build from the repository root. The UID and GID must match the host so bind mounts stay
 writable. `buildah bud` and `docker build` take the same arguments:
@@ -81,7 +81,7 @@ lists the repository tasks, and `cargo xtask examples` regenerates the `.hex` li
 - [docs/verification.md](docs/verification.md): every check, its gate and its command.
 - [docs/arty_a7.md](docs/arty_a7.md): the Arty A7-35T test board and the FPGA flow.
 - [docs/benchmark.md](docs/benchmark.md): speed of the Rust and OCaml models.
-- [vlsi/README.md](vlsi/README.md): the Alliance and Coriolis flow and its results.
+
 - [tiny_tapeout/docs/info.md](tiny_tapeout/docs/info.md): the Tiny Tapeout datasheet, including
   how a program is loaded.
 
@@ -89,13 +89,11 @@ lists the repository tasks, and `cargo xtask examples` regenerates the `.hex` li
 
 Verified:
 
-- The dev image builds with Podman and with Buildah. Both images pass the tool smoke test:
-  every toolchain starts, `cgt` and `asimut` run, and `python3 -c 'import coriolis'` succeeds.
-  The Docker build was verified in an earlier session.
-- The Tiny Tapeout precheck passes (see [docs/verification.md](docs/verification.md#tiny-tapeout)).
-- The core maps onto the Alliance sxlib cells with Yosys, and the netlist matches the RTL.
-- Alliance place and route is done, and DRC passes on the layout. Extraction works. See
-  [vlsi/README.md](vlsi/README.md).
+- The dev image built with Podman and with Buildah and passed the tool smoke test in an earlier
+  session. It has not been rebuilt since the Alliance and Coriolis stages were removed.
+- The Tiny Tapeout precheck passed earlier against the SG13G2 target. It has not been rerun on
+  CMOS5L (see [docs/verification.md](docs/verification.md#tiny-tapeout)).
+
 - The Arty A7 OLED design synthesizes, meets 100 MHz timing, passes DRC and produces a bitstream;
   its complete OLED stream passes simulation. The previous bitstream was programmed, but the OLED
   stayed dark; the updated power-save fix awaits a board retest (see
@@ -103,8 +101,7 @@ Verified:
 
 Not done or not verified:
 
-- LVS is blocked by a crash in `lvx`, and `graal` has not been run. See
-  [vlsi/README.md](vlsi/README.md).
+
 - Reflash the updated Arty A7 bitstream and verify the OLED on hardware; the NIC100 Ethernet demo
   remains future work (see [docs/arty_a7.md](docs/arty_a7.md)).
 - The public repository is the author's remaining step.
