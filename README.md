@@ -29,7 +29,7 @@ lists the checks.
 
 ## Competition
 
-- Target: Tiny Tapeout IHP SG13G2 130 nm shuttle (PDK `ihp-sg13g2`), 8x4 tiles
+- Target: Tiny Tapeout IHP CMOS5L shuttle (PDK `ihp-sg13cmos5l`), 8x4 tiles
   (per the competition rules)
 - Deadline: January 18, 2027
 - Submission checklist:
@@ -37,7 +37,7 @@ lists the checks.
   - [x] Assembler/toolchain with example programs (UART, SPI, I2C)
   - [x] SystemVerilog RTL and tests
   - [x] Verification write-up
-  - [x] Tiny Tapeout precheck passing
+  - [ ] Tiny Tapeout precheck passing
   - [ ] Public repository
 
 ## Development environment

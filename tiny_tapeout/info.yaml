@@ -8,7 +8,7 @@ project:
   # Target clock. Confirm with timing after hardening.
   clock_hz:     10000000
 
-  # Tile size fixed by the competition rules: 8x4 tiles (32 tiles) on the SG13G2 shuttle.
+  # Tile size fixed by the competition rules: 8x4 tiles (32 tiles) on the IHP CMOS5L shuttle (March 2027).
   tiles: "8x4"
 
   # Top module name must start with "tt_um_". Include the GitHub user name when submitting.

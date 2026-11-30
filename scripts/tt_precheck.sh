@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 # SPDX-License-Identifier: Apache-2.0
-# Runs the Tiny Tapeout flow for the IHP SG13G2 shuttle on this machine, in two stages. `build`
+# Runs the Tiny Tapeout flow for the IHP CMOS5L shuttle on this machine, in two stages. `build`
 # hardens the project with LibreLane and writes the submission. `precheck` runs the TinyTapeout
 # precheck on that submission, in the Nix environment the TinyTapeout action uses. With no
 # argument both run. The GitHub actions do the same steps, but they need the project in a hosted
@@ -16,12 +16,12 @@ venv="$target/tt-venv"
 precheck_venv="$target/tt-precheck-venv"
 build="$target/tt-build"
 export PDK_ROOT="$target/pdk"
-pdk=ihp-sg13g2
+pdk=ihp-sg13cmos5l
 # The versions the TinyTapeout flow was checked with: the tools commit, the PDK commit that
-# tt-gds-action and precheck/action.yml install for ihp-sg13g2, and LibreLane for that PDK.
-tools_commit=21568ef7dc774bfadfd3ff6793f36f8437d088b2
-pdk_commit=22f43352dd8219f9007eb659e422e0d5fe28c5fb
-librelane_version=3.0.14
+# precheck/action.yml installs for ihp-sg13cmos5l, and LibreLane for that PDK (ttihp27a).
+tools_commit=7d2d2ef5261eb1df16d0bc342834d48a8a276881
+pdk_commit=89d42ee6d2fd9b50b86a1aada6fee6673c3e6008
+librelane_version=3.1.0.dev4
 # The base nixpkgs of precheck/default.nix. Python comes from the same pin, so it matches the
 # magic and klayout that the precheck runs.
 nixpkgs_url=https://github.com/NixOS/nixpkgs/archive/cee01fe2c16da2d972b56c595d96b53fdd8ecc3f.tar.gz
