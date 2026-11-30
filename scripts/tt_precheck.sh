@@ -40,7 +40,7 @@ setup() {
         uv venv -q --python 3.11 "$venv"
     fi
     uv pip install -q --python "$venv/bin/python" -r "$tools/requirements.txt" \
-        "librelane==$librelane_version" ciel==2.6.1
+        "librelane==$librelane_version" "ciel>=3.2.0,<4"
 
     if [ ! -d "$PDK_ROOT/ciel/$pdk/versions/$pdk_commit" ]; then
         "$venv/bin/ciel" fetch --pdk-root "$PDK_ROOT" --pdk-family "$pdk" "$pdk_commit"
