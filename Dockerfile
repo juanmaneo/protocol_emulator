@@ -8,11 +8,20 @@
 ARG SYSTEMC_VERSION=3.0.3
 ARG OCAML_VERSION=5.3.0
 ARG RUST_VERSION=1.100.0
+ARG LIBRELANE_VERSION=3.1.0.dev4
 ARG USER_UID=1000
 ARG USER_GID=1000
 
 # ---------------------------------------------------------------------------
-# Stage 1: build SystemC from the Accellera source tarball
+# Stage 1: pinned LibreLane runtime and its EDA tools
+# ---------------------------------------------------------------------------
+FROM ghcr.io/librelane/librelane:${LIBRELANE_VERSION} AS librelane
+RUN printf '%s\n' "$PATH" > /tmp/librelane-path
+
+FROM ghcr.io/astral-sh/uv:0.10.10 AS uv
+
+# ---------------------------------------------------------------------------
+# Stage 2: build SystemC from the Accellera source tarball
 # ---------------------------------------------------------------------------
 FROM docker.io/library/debian:trixie-slim AS systemc-build
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -31,7 +40,7 @@ RUN curl -fsSL "https://github.com/accellera-official/systemc/archive/refs/tags/
  && cmake --install /tmp/systemc-build
 
 # ---------------------------------------------------------------------------
-# Stage 2: build libstdc++_libbacktrace.a from the gcc-14 source that Debian ships
+# Stage 3: build libstdc++_libbacktrace.a from the gcc-14 source that Debian ships
 # ---------------------------------------------------------------------------
 FROM docker.io/library/debian:trixie-slim AS libbacktrace-build
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -47,7 +56,7 @@ RUN tar -xJf /usr/src/gcc-14/gcc-14.2.0-dfsg.tar.xz -C /tmp \
  && rm -rf /tmp/gcc-14.2.0
 
 # ---------------------------------------------------------------------------
-# Stage 3: system packages and the user
+# Stage 4: system packages and the user
 # ---------------------------------------------------------------------------
 FROM docker.io/library/debian:trixie-slim AS base
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -57,7 +66,7 @@ ARG USER_GID
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git \
-      build-essential cmake pkg-config zlib1g-dev libffi-dev \
+      build-essential cmake pkg-config zlib1g-dev libffi-dev libgmp-dev \
       verilator iverilog yosys \
       g++ clang clang-format clang-tidy \
       opam \
@@ -75,7 +84,7 @@ RUN echo /opt/systemc/lib > /etc/ld.so.conf.d/systemc.conf && ldconfig
 ENV SYSTEMC_HOME=/opt/systemc
 
 # ---------------------------------------------------------------------------
-# Stage 4: development image
+# Stage 5: development image
 # ---------------------------------------------------------------------------
 FROM base AS dev
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
@@ -111,10 +120,18 @@ USER root
 # /usr/local/lib is on the default linker search path of both g++ and clang++, so the
 # archive needs no -L flag in the SystemC build.
 COPY --from=libbacktrace-build /opt/libbacktrace/libstdc++_libbacktrace.a /usr/local/lib/
+
+# The pinned LibreLane image provides the verified tool versions and their runtime closure.
+# Its PATH is loaded by the entrypoint so LibreLane can find all EDA tools in this Debian image.
+COPY --from=librelane /nix/store /nix/store
+COPY --from=librelane /tmp/librelane-path /opt/librelane/path
+COPY --from=uv /uv /uvx /usr/local/bin/
+COPY scripts/dev-container-entrypoint.sh /usr/local/bin/dev-container-entrypoint
 USER dev
 
 # OCaml build output goes under the Cargo target directory, so `cargo clean` removes it too.
 ENV DUNE_BUILD_DIR=/work/target/ocaml
 
 WORKDIR /work
+ENTRYPOINT ["/usr/local/bin/dev-container-entrypoint"]
 CMD ["bash"]

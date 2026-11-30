@@ -44,8 +44,10 @@ lists the checks.
 
 The [Dockerfile](Dockerfile) builds the dev image with every toolchain: Rust (pinned in
 `rust-toolchain.toml`, with the musl target), OCaml 5.3 with dune and Hardcaml, SystemC 3.0.3,
-g++, clang++, clang-format, clang-tidy, Verilator, Icarus Verilog, Yosys, and hyperfine. Physical
-design runs through LibreLane in the Tiny Tapeout flow (`scripts/tt_precheck.sh`), not in this image.
+g++, clang++, clang-format, clang-tidy, Verilator, Icarus Verilog, Yosys, hyperfine, `uv`, and
+LibreLane 3.1.0.dev4 with its matching EDA tools. The Tiny Tapeout flow script
+(`scripts/tt_precheck.sh`) uses the same pinned LibreLane version and its own precheck environment.
+Run LibreLane's built-in smoke test with `librelane --smoke-test` inside the image.
 
 Build from the repository root. The UID and GID must match the host so bind mounts stay
 writable. `buildah bud` and `docker build` take the same arguments:
@@ -94,11 +96,12 @@ Verified:
 - The Arty A7-35T bitstream was programmed and the OLED was verified on hardware. It displays
   `SPI DEMO` and continuously refreshed SPI traces that move from left to right; see
   [docs/arty_a7.md](docs/arty_a7.md).
+- The Docker dev image builds with LibreLane 3.1.0.dev4, its EDA toolchain, and `uv`;
+  `librelane --version` and `librelane --smoke-test` pass in the image. The LibreLane version
+  matches `scripts/tt_precheck.sh`.
 
 Not yet verified or implemented:
 
-- The dev image passed earlier Podman and Buildah smoke tests, but has not been rebuilt since the
-  Alliance/Coriolis stages and their dependencies were removed.
 - The NIC100 Ethernet demo is not implemented; the current Arty top leaves JA/JB unused.
 
 ## License
