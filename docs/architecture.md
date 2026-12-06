@@ -48,9 +48,10 @@ The pieces:
   has no combinational loop. A LUT-to-LUT path costs one cycle.
 - **TPU blocks.** Designed in this project. Their function is not defined yet.
 - **Cascading.** Several of these chained together, in the spirit of the LIP6 TSAR project.
-- **Clock.** [info.yaml](../tiny_tapeout/info.yaml) says 10 MHz, and
-  [config.json](../tiny_tapeout/src/config.json) sets a 20 ns period, which is 50 MHz. The two
-  have to agree before any timing claim is made, and the flow has to be rerun after the change.
+- **Clock.** 50 MHz is the working target, a 20 ns period in
+  [config.json](../tiny_tapeout/src/config.json) and `clock_hz` in
+  [info.yaml](../tiny_tapeout/info.yaml). It is optimistic. The final number comes from the worst
+  path after place and route, and the flow has to be rerun when it changes.
 
 The bridges are internal. The Tiny Tapeout template fixes the pin map, so they cannot have pins
 of their own.
@@ -165,7 +166,7 @@ consider a shared fetch block.
 | LUT4s and SRAM per bridge | Sets the fabric size, and so the bridge area, which is the biggest unmeasured number. |
 | Where the bridges get pins | `pins_in` and `pins_out` run along the U. A bridge needs one of those buses. |
 | What the TPU blocks do | Not defined yet. |
-| 10 MHz or 50 MHz | Sets the timing budget and needs a flow rerun. |
+| Final clock | 50 MHz is the working target. The real number comes from the worst post-route path. |
 | Full 8 × 4 tile budget or a subset | Sets the usable area. |
 
 ## Next steps
@@ -173,5 +174,5 @@ consider a shared fetch block.
 1. Decide whether the four tiny CPUs each carry a full program memory, or share one fetch block.
 2. Map one bridge through LibreLane with the IHP PDK. That replaces the cell count with an area.
 3. Define the TPU blocks and the bridge configuration format.
-4. Pick the clock target and rerun the hardening flow.
+4. Harden the grid and set the clock from the worst post-route path.
 5. Change the RTL to a 32-bit grid only after the steps above.
