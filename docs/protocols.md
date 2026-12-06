@@ -19,6 +19,7 @@ numbering. Bits that a program does not use stay 0 on the output.
 | GPIB talker (IEEE-488 source handshake) | `gpib_talker.asm` | bits 0..6 DIO1..DIO7, bit 7 DAV | bit 0 NRFD, bit 1 NDAC |
 | Camera Link base serializer | `camera_link.asm` | bits 0..3 X0..X3, bit 4 CLK | none |
 | Wait and echo (test pattern) | `wait_echo.asm` | copies `pins_in` | `pins_in` |
+| USB 1.1 low-speed ACK | `usb_ls.asm` | bit 0 D+, bit 1 D− | none |
 
 Each protocol program is checked cycle by cycle in `crates/protocol_emulator/tests/proto_*.rs`. The test names say
 what is checked, for example `each_bit_is_twenty_three_cycles_with_sck_high_for_ten` (SPI)
@@ -102,6 +103,18 @@ Open points, not verified against the MIPI I3C specification:
   Check them against the standard before using this on real hardware.
 - Only the transmit side is modelled. There is no LVDS, no camera control (CC) lines and
   no serial communication channel.
+
+## USB 1.1 low-speed ACK
+
+`usb_ls.asm` sends one fixed ACK handshake packet and then leaves the bus at J:
+
+- D+ is `pins_out` bit 0 and D− is bit 1. For low speed, J is `10`, K is `01`, and SE0 is `00`.
+- The trace contains an idle-J bit time, the SYNC field (`0x80`), ACK PID (`0xD2`, LSB first), two bit times of SE0, and one J bit time.
+- Bits use NRZI: a zero changes J/K state and a one keeps the current state. The ACK data has no run of six ones, so it does not need a stuffed bit.
+- At the current optimistic 50 MHz target, each bit is 33 CPU cycles (660 ns, about 1.515 Mbit/s). This is about 1.01% above the nominal 1.5 Mbit/s low-speed rate. The exact interval is checked in `proto_usb_ls.rs`.
+- This is a logic-level waveform only. Board hardware must provide USB low-speed pull-up/open-drain behavior and suitable electrical protection; the example does not receive tokens, wait for a host, or implement retries.
+
+This is the first USB increment, not general USB support. Full-speed timing needs a separate feasibility check against the CPU cycle granularity. High-speed USB, SuperSpeed, and USB4 require PHY/SerDes hardware that this bit-banging core does not provide.
 
 ## Wait and echo
 

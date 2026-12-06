@@ -1,0 +1,39 @@
+# Assembled from examples/usb_ls.asm by `cargo xtask examples`. Do not edit.
+C202  # ldi r1, 2
+C401  # ldi r2, 1
+C600  # ldi r3, 0
+9200  # out r1
+D01F  # dly 31
+9400  # out r2
+D01F  # dly 31
+9200  # out r1
+D01F  # dly 31
+9400  # out r2
+D01F  # dly 31
+9200  # out r1
+D01F  # dly 31
+9400  # out r2
+D01F  # dly 31
+9200  # out r1
+D01F  # dly 31
+9400  # out r2
+D01F  # dly 31
+D020  # dly 32
+9200  # out r1
+D01F  # dly 31
+D020  # dly 32
+9400  # out r2
+D01F  # dly 31
+9200  # out r1
+D01F  # dly 31
+D020  # dly 32
+9400  # out r2
+D01F  # dly 31
+D020  # dly 32
+D020  # dly 32
+9600  # out r3
+D01F  # dly 31
+D020  # dly 32
+9200  # out r1
+D01F  # dly 31
+8025  # jmp hold

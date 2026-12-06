@@ -34,7 +34,7 @@ lists the checks.
 - Deadline: January 18, 2027
 - Submission checklist:
   - [x] Architecture and instruction set documentation
-  - [x] Assembler/toolchain with example programs (UART, SPI, I2C)
+  - [x] Assembler/toolchain with example programs (UART, SPI, I2C, USB 1.1 low-speed ACK)
   - [x] SystemVerilog RTL and tests
   - [x] Verification write-up
   - [x] Tiny Tapeout CMOS5L precheck passing
