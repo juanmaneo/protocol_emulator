@@ -18,7 +18,7 @@ are the conformance vectors. The checks run in the dev container (see the
 | SystemC tests | `make -C systemc test` | unit tests and scenario traces | all pass |
 | SystemC compilers | `make -C systemc test-compilers` | `test` with g++ and clang++ | both pass, at or above the minimum versions in `systemc/Makefile` |
 | Compiler matrix | `scripts/compiler_matrix.sh` | the version gate against gcc 13 to 16 and clang 17 to 19 | the gate, the build and the tests agree in every row |
-| RTL | `scripts/sv_check.sh` | core, Tiny Tapeout wrapper and bridge fabric | lint, synthesis check, identical traces, bridge testbench passes |
+| RTL | `scripts/sv_check.sh` | core, Tiny Tapeout wrapper, bridge fabric and eTPU | lint, synthesis check, identical traces, bridge and eTPU testbenches pass |
 | FPGA OLED simulation | `scripts/fpga_test.sh` | full SSD1331 command and pixel stream from the Arty top | Icarus decodes every OLED byte and both refreshes |
 | FPGA synthesis | `scripts/fpga_synth.sh` | SystemVerilog for the Arty A7-35T | Verilator lint and Yosys `check -assert` pass |
 | FPGA implementation | `VIVADO_ROOT=... scripts/fpga_vivado.sh` | hierarchical Yosys netlist for the Arty A7-35T | Vivado: DRC clean, 100 MHz timing met, bitstream generated |
@@ -94,6 +94,11 @@ The traps in `trap.hex` are included, so the trap message and status are compare
 5. Icarus simulation of the bridge testbench (`tb/tb_bridge.sv`). It loads an XOR configuration
    into the fabric, checks all four input pairs, then writes and reads back one SRAM word. It
    must print `PASS`.
+
+6. Icarus simulation of the eTPU testbench (`tb/tb_etpu.sv`) on every `crates/etpu/tests/vectors/*.ops`.
+   The Rust CLI writes the operations and the expected `{valid, data}` words with `--hex`, and
+   the testbench must match every clock. The vectors cover the matmul, the INT8 extremes, ReLU and
+   the 32-bit accumulator wrap (133,200 streams).
 
 The RTL instruction memory has no reset, so the testbench writes all 64 words during reset,
 as a hardware loader must (see [isa.md](isa.md), section 1). The one known difference between

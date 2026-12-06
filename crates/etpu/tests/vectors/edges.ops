@@ -1,0 +1,13 @@
+# Edge cases the RTL must match: INT8 extremes, ReLU on a negative sum, the NOP hold, and a
+# stream of large products. Same encoding as matmul.ops: the first INT8 in the low byte.
+1 8080   # row 0 weights [-128, -128]
+1 807F   # row 1 weights [127, -128]
+2 7F80   # activations [-128, 127]: row 0 = 128, row 1 = -32512
+3 0000   # read row 0: 128
+3 0000   # read row 1: 0 (ReLU of a negative sum)
+0 0000   # nop: valid drops, data holds
+1 7F7F   # row 0 weights [127, 127]
+1 0000   # row 1 weights [0, 0]
+2 7F7F   # activations [127, 127]: row 0 = 32258, row 1 = 0
+3 0000   # read row 0: 32258
+3 0000   # read row 1: 0

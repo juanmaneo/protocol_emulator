@@ -4,8 +4,10 @@
 # Checks the SystemVerilog core and the Tiny Tapeout wrapper against the Rust model.
 #
 # 0. No negedge in rtl/, tb/ or tiny_tapeout/: every state change is on the rising edge of clk.
-# 1. Verilator lint (-Wall) and a Yosys synthesis with `check -assert`, for the core and the
-#    wrapper.
+# 1. Verilator lint (-Wall) and a Yosys synthesis with `check -assert`, for the core, the
+#    wrapper, the bridge and the eTPU.
+# 1b. Icarus simulation of rtl/etpu.sv on each crates/etpu/tests/vectors/*.ops, cycle for cycle
+#    against the Rust model's `--hex` output.
 # 2. Icarus Verilog simulation of every examples/*.hex with several pin inputs. stdout and
 #    stderr must match the Rust CLI exactly, and the exit status must be 1 exactly when
 #    the Rust CLI reports a trap. (vvp always exits 0, so the status is derived from stderr.)
@@ -30,7 +32,10 @@ bridge_tb="$root/tb/tb_bridge.sv"
 sram_macro_tb="$root/tb/tb_br_sram_macro.sv"
 sram_macro_pdk="$root/target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog"
 
-if grep -n 'negedge' $rtl $tt_src $bridge_rtl "$root/tb/tb_protocol_emulator.sv" "$bridge_tb" "$tt_tb" "$sram_macro_tb"; then
+etpu_rtl="$root/rtl/etpu.sv"
+etpu_tb="$root/tb/tb_etpu.sv"
+
+if grep -n 'negedge' $rtl $tt_src $bridge_rtl "$root/tb/tb_protocol_emulator.sv" "$bridge_tb" "$tt_tb" "$sram_macro_tb" "$etpu_rtl" "$etpu_tb"; then
   echo "negedge found: all state changes must be on posedge clk"
   exit 1
 fi
@@ -44,8 +49,10 @@ verilator --lint-only -Wall --top-module br_sram_macro $root/rtl/br_sram_macro.s
 (cd "$tmp" && yosys -q -p "read_verilog -sv $rtl; synth -top protocol_emulator; check -assert")
 (cd "$tmp" && yosys -q -p "read_verilog -sv $rtl $tt_src; synth -top tt_um_protocol_emulator; check -assert")
 (cd "$tmp" && yosys -q -p "read_verilog -sv $bridge_rtl; synth -top br_efpga -flatten; check -assert")
+verilator --lint-only -Wall --top-module etpu "$etpu_rtl"
+(cd "$tmp" && yosys -q -p "read_verilog -sv $etpu_rtl; synth -top etpu; check -assert")
 
-cargo build -q --manifest-path "$root/Cargo.toml"
+cargo build -q --manifest-path "$root/Cargo.toml" -p protocol_emulator -p etpu
 iverilog -g2012 -o "$build/tb.vvp" $rtl "$root/tb/tb_protocol_emulator.sv"
 iverilog -g2012 -o "$build/tt.vvp" $rtl $tt_src "$tt_tb"
 iverilog -g2012 -o "$build/bridge.vvp" $bridge_rtl "$bridge_tb"
@@ -93,6 +100,22 @@ for hex in "$root"/examples/*.hex; do
       failed=$((failed + 1))
     fi
   done
+done
+
+# The eTPU runs each operation file through the Rust model and checks {valid, data} every clock.
+etpu_build="$root/target/etpu"
+etpu_rust="$root/target/x86_64-unknown-linux-musl/debug/etpu"
+iverilog -g2012 -o "$etpu_build/tb.vvp" "$etpu_rtl" "$etpu_tb"
+for ops in "$root"/crates/etpu/tests/vectors/*.ops; do
+  name=$(basename "$ops" .ops)
+  rm -rf "$tmp/etpu_$name"
+  "$etpu_rust" "$ops" --hex "$tmp/etpu_$name" >/dev/null
+  runs=$((runs + 1))
+  if ! vvp -n "$etpu_build/tb.vvp" +OPS="$tmp/etpu_$name/ops.hex" +EXPECTED="$tmp/etpu_$name/expected.hex" \
+    2>/dev/null | grep -qx PASS; then
+    echo "MISMATCH: eTPU RTL on $name.ops"
+    failed=$((failed + 1))
+  fi
 done
 
 if [ "$failed" -ne 0 ]; then

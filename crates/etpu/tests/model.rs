@@ -42,6 +42,27 @@ fn matmul_vector_matches_hand_computed_outputs() {
 }
 
 #[test]
+fn edges_vector_matches_hand_computed_outputs() {
+    let text = include_str!("vectors/edges.ops");
+    let ops = parse_ops(text).expect("the vector file parses");
+    let got = run(&ops);
+    let want = [
+        out(false, 0),
+        out(false, 0),
+        out(false, 0),
+        out(true, 128),
+        out(true, 0),
+        out(false, 0),
+        out(false, 0),
+        out(false, 0),
+        out(false, 0),
+        out(true, 32_258),
+        out(true, 0),
+    ];
+    assert_eq!(got, want);
+}
+
+#[test]
 fn read_clears_accumulators_after_the_last_row() {
     let ops = [
         Op::Load(pack(1, 1)),
