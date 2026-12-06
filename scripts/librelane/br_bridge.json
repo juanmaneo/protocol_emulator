@@ -1,0 +1,42 @@
+{
+  "DESIGN_NAME": "br_bridge",
+  "VERILOG_FILES": [
+    "dir::../../rtl/br_efpga.sv",
+    "dir::../../rtl/br_sram_macro.sv",
+    "dir::../../rtl/br_bridge.sv"
+  ],
+  "PDK": "ihp-sg13cmos5l",
+  "STD_CELL_LIBRARY": "sg13cmos5l_stdcell",
+  "CLOCK_PORT": "clk",
+  "CLOCK_PERIOD": 20,
+  "FP_SIZING": "relative",
+  "FP_CORE_UTIL": 40,
+  "PL_TARGET_DENSITY_PCT": 60,
+  "RUN_LINTER": 0,
+  "RUN_KLAYOUT_XOR": 0,
+  "RUN_MAGIC_DRC": 0,
+  "RUN_KLAYOUT_DRC": 1,
+  "KLAYOUT_DRC_RUNSET": "pdk_dir::libs.tech/klayout/tech/drc/ihp-sg13cmos5l.drc",
+  "GRT_ALLOW_CONGESTION": 1,
+  "PDN_MACRO_CONNECTIONS": [
+    "sram\\.u_macro VPWR VGND VDD! VSS!",
+    "sram\\.u_macro VPWR VGND VDDARRAY! VSS!"
+  ],
+  "MACROS": {
+    "RM_IHPSG13_1P_64x16_c2": {
+      "gds": ["dir::../../target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_64x16_c2.gds"],
+      "lef": ["dir::../../target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_64x16_c2.lef"],
+      "lib": {
+        "nom_typ_1p20V_25C": ["dir::../../target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_64x16_c2_typ_1p20V_25C.lib"],
+        "nom_fast_1p32V_m40C": ["dir::../../target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_64x16_c2_fast_1p32V_m55C.lib"],
+        "nom_slow_1p08V_125C": ["dir::../../target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_64x16_c2_slow_1p08V_125C.lib"]
+      },
+      "instances": {
+        "sram.u_macro": {
+          "location": [20, 20],
+          "orientation": "N"
+        }
+      }
+    }
+  }
+}

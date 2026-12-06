@@ -1,8 +1,10 @@
-# Post-route timing for br_efpga, split into register-to-register and pin-to-pin paths.
-# Run inside the dev image after `librelane` has written target/librelane/runs/br_efpga/final.
+# Post-route timing for a bridge run, split into register-to-register and pin-to-pin paths.
+# Run inside the dev image after `librelane` has written target/librelane/runs/<DESIGN>/final.
+# Set DESIGN (br_efpga or br_bridge), RUN (the run's final dir) and LIB (liberty of the corner).
 read_liberty $::env(LIB)
-read_db $::env(RUN)/odb/br_efpga.odb
-read_sdc $::env(RUN)/sdc/br_efpga.sdc
+foreach lib $::env(EXTRA_LIBS) { read_liberty $lib }
+read_db $::env(RUN)/odb/$::env(DESIGN).odb
+read_sdc $::env(RUN)/sdc/$::env(DESIGN).sdc
 set_propagated_clock [all_clocks]
 
 puts "== register to register =="

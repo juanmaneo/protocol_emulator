@@ -131,15 +131,18 @@ measured or sourced numbers. "Assumed" means a guess to be replaced.
 | Four tiny CPUs, SRAM instruction memory | 450,124 | derived: 4 × 112,531 |
 | Four bridge SRAMs (64 × 16) | 60,960 | derived: 4 × 15,240, same datasheet |
 | One bridge fabric (`N_LUT = 8`) | 85,754 | measured, LibreLane on CMOS5L ([verification.md](verification.md#bridge-fabric)) |
+| One bridge, fabric plus SRAM macro | 102,400 | measured: 87,160 standard cells + 15,240 macro ([verification.md](verification.md#fabric-with-the-sram-macro)) |
 
 Four tiny CPUs give exactly the 32-bit register file: 4 × 8 registers × 8 bits is the same 256
 bits as 8 × 32. So the registers do not widen. The cost is four copies of the decoder, program
 counter and instruction memory.
 
-The bridge fabric is the only new block that has been hardened so far. With `N_EXT = 8`,
-`N_LUT = 8` and `N_OUT = 8` it takes 85,754 µm² of standard cells. Of its 680 flops, 672 hold
-the configuration and 8 are LUT output registers. Setup and hold are met at the 20 ns period.
-The run used the generic SDC, so these are not final numbers.
+The bridge is hardened with the real SRAM macro, so the bridge block exists on CMOS5L. With
+`N_EXT = 8`, `N_LUT = 8` and `N_OUT = 8` the fabric takes 85,754 µm² of standard cells. Of its
+680 flops, 672 hold the configuration and 8 are LUT output registers. With the macro on the same
+die, the run has 87,160 µm² of standard cells, 15,240 µm² of macro, and passes LVS, antenna and
+KLayout DRC. Setup and hold are met at the 20 ns period. The run used the generic SDC, so these
+are not final numbers.
 
 Totals for the four CPUs and the four bridge SRAMs, without the fabrics, TPUs or routing:
 
@@ -150,7 +153,7 @@ Totals for the four CPUs and the four bridge SRAMs, without the fabrics, TPUs or
 
 Reading the table: the flop version fits at 60% density, but only 74,074 µm² is left for four
 bridge fabrics, four TPUs and routing. At 80% there is 315,708 µm² left. The SRAM version leaves
-213,818 µm² at 60%, but it depends on the 15,240 µm² macro, which has not been checked for CMOS5L.
+213,818 µm² at 60%. The 15,240 µm² macro is now hardened in a bridge run, so the figure is measured.
 
 Sharing one program counter, decoder and instruction memory across the four cells would remove
 three copies of the 50,176 µm² flop memory, about 150,528 µm². That is the main reason to
@@ -163,7 +166,7 @@ consider a shared fetch block.
 | Four lock-step CPUs, or one shared fetch block? | Four copies cost about 150,000 µm² more of flops. Shared fetch needs a control block the grid does not have yet. This doc assumes four copies. |
 | Instruction memory: flops or SRAM? | The largest single area choice. The SRAM read is registered, so the fetch path has to allow for one more cycle. |
 | Flag return timing | C and Z go forward and back in one EX cycle. The length of that path is not measured yet. |
-| LUT4s and SRAM per bridge | Sets the fabric size, and so the bridge area, which is the biggest unmeasured number. |
+| LUT4s and SRAM per bridge | Sets the fabric size. One bridge with `N_LUT = 8` and one macro is measured; a larger fabric is not. |
 | Where the bridges get pins | `pins_in` and `pins_out` run along the U. A bridge needs one of those buses. |
 | What the TPU blocks do | Not defined yet. |
 | Final clock | 50 MHz is the working target. The real number comes from the worst post-route path, and the bridge run has no real SDC yet. |

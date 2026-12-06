@@ -39,6 +39,7 @@ verilator --lint-only -Wall --top-module protocol_emulator $rtl
 verilator --lint-only -Wall --top-module tt_um_protocol_emulator $rtl $tt_src
 verilator --lint-only -Wall --top-module br_efpga $root/rtl/br_efpga.sv
 verilator --lint-only -Wall --top-module br_sram $root/rtl/br_sram.sv
+verilator --lint-only -Wall --top-module br_bridge $root/rtl/br_efpga.sv $root/rtl/br_sram_macro.sv $root/rtl/br_bridge.sv $root/scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv
 verilator --lint-only -Wall --top-module br_sram_macro $root/rtl/br_sram_macro.sv $root/scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv
 (cd "$tmp" && yosys -q -p "read_verilog -sv $rtl; synth -top protocol_emulator; check -assert")
 (cd "$tmp" && yosys -q -p "read_verilog -sv $rtl $tt_src; synth -top tt_um_protocol_emulator; check -assert")

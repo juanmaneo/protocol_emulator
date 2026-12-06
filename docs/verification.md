@@ -116,8 +116,8 @@ What is checked:
   stub only has the macro's ports, so the lint can resolve the module. It is not the macro, and
   its output is not a simulation or synthesis result.
 
-Not checked yet: the wrapper through LibreLane as a blackboxed macro, and the post-route timing
-of the read path.
+`scripts/librelane/br_bridge.json` hardens the fabric and the wrapped macro together. See
+[the bridge section](#bridge-fabric). The read path is checked there too.
 
 ## Bridge fabric
 
@@ -139,8 +139,33 @@ The run is in `target/librelane/runs/br_efpga`. The post-route check is
 | Hold slack, slow corner | 0.65 ns |
 | Register-to-register worst arrival | about 4.6 ns (own STA run, no parasitics) |
 
-The fabric is a single block, so the 85,754 µm² figure is the fabric alone. The `design__instance__area`
-figure of 173,239 µm² includes 87,485 µm² of fill cells, which is not logic.
+The fabric is a single block, so the 85,754 µm² figure is the fabric alone. The core is 173,239 µm²;
+the instance total also counts fill cells, which are not logic.
+
+### Fabric with the SRAM macro
+
+`scripts/librelane/br_bridge.json` puts `br_efpga` and `br_sram_macro` on one die, with the real
+CMOS5L 64 × 16 macro (its LEF, GDS and liberty, not the stub). The run is in
+`target/librelane/runs/br_bridge`. Global routing needs `GRT_ALLOW_CONGESTION`, as before.
+
+| Metric | Result |
+| --- | ---: |
+| Macro `RM_IHPSG13_1P_64x16_c2` | 15,240 µm² |
+| Standard-cell area (fabric and SRAM logic) | 87,160 µm² |
+| Die / core | 232,825 / 212,724 µm² |
+| Utilization (standard cells, core) | 44.1% |
+| LVS, antenna, KLayout DRC, illegal overlap | all passed, 0 errors |
+| Setup slack, fallback SDC, slow corner | 5.98 ns |
+| Hold slack, fast corner | 0.12 ns |
+| SRAM clock to `sram_rdata`, typical corner | 3.13 ns macro delay, 12.1 ns slack |
+
+Magic DRC is off for this run (`RUN_MAGIC_DRC: 0`). Magic reads the macro's LEF abstract, not
+the GDS, and reported 7,817 errors. Most sit on the macro's own obstructions (Metal2 spacing,
+`Can't overlap those layers`) and some fall outside it. KLayout DRC runs on the real GDS with the
+PDK runset (`ihp-sg13cmos5l.drc`), and it reports 0 errors. I have not yet checked the Magic
+errors against the GDS, so the KLayout count is the result to rely on.
+
+The fabric-only run had 51 max-fanout violations. The bridge has 52, so the macro adds one.
 
 The flow used the generic fallback SDC, which adds 4 ns of input and 4 ns of output delay to every
 port. The worst setup path is therefore the combinational `ext_in` to `ext_out` route through the
