@@ -27,8 +27,10 @@ mkdir -p "$build"
 
 bridge_rtl="$root/rtl/br_efpga.sv $root/rtl/br_sram.sv"
 bridge_tb="$root/tb/tb_bridge.sv"
+sram_macro_tb="$root/tb/tb_br_sram_macro.sv"
+sram_macro_pdk="$root/target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog"
 
-if grep -n 'negedge' $rtl $tt_src $bridge_rtl "$root/tb/tb_protocol_emulator.sv" "$bridge_tb" "$tt_tb"; then
+if grep -n 'negedge' $rtl $tt_src $bridge_rtl "$root/tb/tb_protocol_emulator.sv" "$bridge_tb" "$tt_tb" "$sram_macro_tb"; then
   echo "negedge found: all state changes must be on posedge clk"
   exit 1
 fi
@@ -37,6 +39,7 @@ verilator --lint-only -Wall --top-module protocol_emulator $rtl
 verilator --lint-only -Wall --top-module tt_um_protocol_emulator $rtl $tt_src
 verilator --lint-only -Wall --top-module br_efpga $root/rtl/br_efpga.sv
 verilator --lint-only -Wall --top-module br_sram $root/rtl/br_sram.sv
+verilator --lint-only -Wall --top-module br_sram_macro $root/rtl/br_sram_macro.sv $root/scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv
 (cd "$tmp" && yosys -q -p "read_verilog -sv $rtl; synth -top protocol_emulator; check -assert")
 (cd "$tmp" && yosys -q -p "read_verilog -sv $rtl $tt_src; synth -top tt_um_protocol_emulator; check -assert")
 (cd "$tmp" && yosys -q -p "read_verilog -sv $bridge_rtl; synth -top br_efpga -flatten; check -assert")
@@ -47,6 +50,13 @@ iverilog -g2012 -o "$build/tt.vvp" $rtl $tt_src "$tt_tb"
 iverilog -g2012 -o "$build/bridge.vvp" $bridge_rtl "$bridge_tb"
 if ! vvp -n "$build/bridge.vvp" | grep -qx PASS; then
   echo "bridge testbench failed"
+  exit 1
+fi
+# The macro's behavioural core is the PDK's own model. It needs target/pdk (scripts/tt_precheck.sh).
+iverilog -g2012 -DFUNCTIONAL -o "$build/sram_macro.vvp" $root/rtl/br_sram.sv $root/rtl/br_sram_macro.sv "$sram_macro_tb" \
+  "$sram_macro_pdk/RM_IHPSG13_1P_64x16_c2.v" "$sram_macro_pdk/RM_IHPSG13_1P_core_behavioral.v"
+if ! vvp -n "$build/sram_macro.vvp" | grep -qx PASS; then
+  echo "SRAM macro wrapper testbench failed"
   exit 1
 fi
 

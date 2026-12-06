@@ -88,9 +88,10 @@ the Rust and RTL trap behaviour is in [isa.md](isa.md), section 5.
 
 ## SRAM
 
-The bridge SRAM model (`rtl/br_sram.sv`) is a 64 × 16 single-port memory with a one-cycle read,
-modelled on an IHP single-port macro. The macro is not instantiated yet; the model is only for
-simulation.
+The bridge SRAM model (`rtl/br_sram.sv`) is a 64 × 16 single-port memory with a one-cycle read.
+The hardware version is `rtl/br_sram_macro.sv`, a wrapper around the IHP macro
+`RM_IHPSG13_1P_64x16_c2`. The wrapper maps `ce` onto `A_MEN` and `A_REN`, `we` onto `A_WEN`,
+and ties `A_DLY` high.
 
 What is checked:
 
@@ -107,9 +108,16 @@ What is checked:
   and hold arcs on the address, data and enable pins are small or negative. At the 50 MHz
   working target (20 ns period) the read fits in one cycle, with the caveat that the worst path
   is only known after place and route.
+- `tb/tb_br_sram_macro.sv` runs random reads and writes through `br_sram` and through the
+  wrapper, with the PDK's functional core in place of the macro. The outputs must match on every
+  cycle. It prints `PASS` when they do. `scripts/sv_check.sh` runs it, and it needs the PDK in
+  `target/pdk`.
+- Verilator lints the wrapper against `scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv`. That
+  stub only has the macro's ports, so the lint can resolve the module. It is not the macro, and
+  its output is not a simulation or synthesis result.
 
-The `br_sram.sv` model has one `ce` and one `we` input, not the macro's three enables. A
-hardened bridge has to map it onto the macro pins.
+Not checked yet: the wrapper through LibreLane as a blackboxed macro, and the post-route timing
+of the read path.
 
 ## Bridge fabric
 
