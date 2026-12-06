@@ -126,12 +126,12 @@ The spec, with each number marked by where it came from:
 | Throughput | 4 MACs per cycle, 8 ops per cycle; 400 MOPS at 50 MHz | derived, optimistic: the bridge SRAM read is one 16-bit word, so operand bandwidth limits this |
 | Area | about 20,000 µm² each | assumed, not hardened. Replace with a LibreLane run of one eTPU |
 
-The diagram links each eTPU to one bridge. TPU 0 and TPU 1 reach the North bridge, and TPU 2 and
-TPU 3 reach the South bridge. The East and West bridges have no eTPU next to them. Confirm this
-before the RTL is written, because it decides which bridge carries each eTPU's operands.
+Each eTPU touches two bridges. eTPU 0 reaches the North and East bridges, eTPU 1 the North and
+West, eTPU 2 the South and East, and eTPU 3 the South and West. Every bridge touches the CPU and
+two eTPUs, so an eTPU can take its operands from either of its two bridges.
 
-The operand port is not designed. The eTPU has no SRAM of its own. It gets operands from a
-neighbouring bridge, and the bridge fabric has to move the words. Choosing which bridge and how
+The operand port is not designed. The eTPU has no SRAM of its own. It gets operands from one of
+its neighbouring bridges, and the bridge fabric has to move the words. Choosing which bridge and how
 the fabric carries the words is the next design step.
 
 ## Grid routing
