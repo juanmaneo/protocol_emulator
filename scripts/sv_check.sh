@@ -25,19 +25,30 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 mkdir -p "$build"
 
-if grep -n 'negedge' $rtl $tt_src "$root/tb/tb_protocol_emulator.sv" "$tt_tb"; then
+bridge_rtl="$root/rtl/br_efpga.sv $root/rtl/br_sram.sv"
+bridge_tb="$root/tb/tb_bridge.sv"
+
+if grep -n 'negedge' $rtl $tt_src $bridge_rtl "$root/tb/tb_protocol_emulator.sv" "$bridge_tb" "$tt_tb"; then
   echo "negedge found: all state changes must be on posedge clk"
   exit 1
 fi
 
 verilator --lint-only -Wall --top-module protocol_emulator $rtl
 verilator --lint-only -Wall --top-module tt_um_protocol_emulator $rtl $tt_src
+verilator --lint-only -Wall --top-module br_efpga $root/rtl/br_efpga.sv
+verilator --lint-only -Wall --top-module br_sram $root/rtl/br_sram.sv
 (cd "$tmp" && yosys -q -p "read_verilog -sv $rtl; synth -top protocol_emulator; check -assert")
 (cd "$tmp" && yosys -q -p "read_verilog -sv $rtl $tt_src; synth -top tt_um_protocol_emulator; check -assert")
+(cd "$tmp" && yosys -q -p "read_verilog -sv $bridge_rtl; synth -top br_efpga -flatten; check -assert")
 
 cargo build -q --manifest-path "$root/Cargo.toml"
 iverilog -g2012 -o "$build/tb.vvp" $rtl "$root/tb/tb_protocol_emulator.sv"
 iverilog -g2012 -o "$build/tt.vvp" $rtl $tt_src "$tt_tb"
+iverilog -g2012 -o "$build/bridge.vvp" $bridge_rtl "$bridge_tb"
+if ! vvp -n "$build/bridge.vvp" | grep -qx PASS; then
+  echo "bridge testbench failed"
+  exit 1
+fi
 
 rust="$root/target/x86_64-unknown-linux-musl/debug/protocol_emulator"
 runs=0
