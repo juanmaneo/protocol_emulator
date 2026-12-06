@@ -83,8 +83,7 @@ lists the repository tasks, and `cargo xtask examples` regenerates the `.hex` li
 - [docs/verification.md](docs/verification.md): every check, its gate and its command.
 - [docs/arty_a7.md](docs/arty_a7.md): the Arty A7-35T test board and the FPGA flow.
 - [docs/benchmark.md](docs/benchmark.md): speed of the Rust and OCaml models.
-- [docs/architecture.md](docs/architecture.md): proposed 32-bit cascadable fabric, with area estimates (not implemented).
-
+- [docs/architecture.md](docs/architecture.md): proposal for a 32-bit grid of four tiny CPUs with eFPGA bridges and TPU blocks. Not implemented.
 - [tiny_tapeout/docs/info.md](tiny_tapeout/docs/info.md): the Tiny Tapeout datasheet, including
   how a program is loaded.
 
@@ -103,6 +102,10 @@ Verified:
 
 Not yet verified or implemented:
 
+- The bridge eFPGA (`rtl/br_efpga.sv`) and SRAM model (`rtl/br_sram.sv`) pass `scripts/sv_check.sh`
+  in simulation only. They are not in the submitted design, and they have not been through LibreLane.
+- The SRAM macro for the bridges is not checked for CMOS5L. See [docs/verification.md](docs/verification.md#sram).
+- The clock target is not settled: `tiny_tapeout/info.yaml` says 10 MHz and `config.json` sets a 50 MHz period.
 - The NIC100 Ethernet demo is not implemented; the current Arty top leaves JA/JB unused.
 
 ## License
