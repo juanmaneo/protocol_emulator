@@ -2,3 +2,8 @@
 _build/
 bisect*.coverage
 __pycache__/
+*.fst
+*.fst.hier
+test/sim_build
+test/results.xml
+test/gate_level_netlist.v
