@@ -42,9 +42,10 @@ setup() {
     uv pip install -q --python "$venv/bin/python" -r "$tools/requirements.txt" \
         "librelane==$librelane_version" "ciel>=3.2.0,<4"
 
-    if [ ! -d "$PDK_ROOT/ciel/$pdk/versions/$pdk_commit" ]; then
-        "$venv/bin/ciel" fetch --pdk-root "$PDK_ROOT" --pdk-family "$pdk" "$pdk_commit"
-        "$venv/bin/ciel" enable --pdk-root "$PDK_ROOT" --pdk-family "$pdk" "$pdk_commit"
+    # ciel stores the CMOS5L variant under the ihp-sg13 family.
+    if [ ! -d "$PDK_ROOT/ciel/ihp-sg13/versions/$pdk_commit" ]; then
+        "$venv/bin/ciel" fetch --pdk-root "$PDK_ROOT" --pdk-family ihp-sg13 "$pdk_commit"
+        "$venv/bin/ciel" enable --pdk-root "$PDK_ROOT" --pdk-family ihp-sg13 "$pdk_commit"
     fi
 }
 

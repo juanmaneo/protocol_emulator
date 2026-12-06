@@ -104,7 +104,7 @@ Not yet verified or implemented:
 
 - The bridge eFPGA (`rtl/br_efpga.sv`) and SRAM model (`rtl/br_sram.sv`) pass `scripts/sv_check.sh`
   in simulation only. They are not in the submitted design, and they have not been through LibreLane.
-- The SRAM macro for the bridges is not checked for CMOS5L. See [docs/verification.md](docs/verification.md#sram).
+- The bridge SRAM is modelled on the CMOS5L macro `RM_IHPSG13_1P_64x16_c2`, which is checked against the PDK datasheet and LEF. It is not yet instantiated. See [docs/verification.md](docs/verification.md#sram).
 - The clock is a working 50 MHz target (`config.json` sets a 20 ns period). The final value comes from the worst path after place and route.
 - The NIC100 Ethernet demo is not implemented; the current Arty top leaves JA/JB unused.
 

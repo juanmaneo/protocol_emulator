@@ -99,11 +99,17 @@ What is checked:
   from the PDK datasheet and the walkthrough at
   [kdp1965.github.io/ihp-um-janestreet-prism](https://kdp1965.github.io/ihp-um-janestreet-prism/ihp_sram_macro.html).
   Its area is about 0.08 mm² (79,720 µm² in the recorded table).
-- The 64 × 16 macro name, its 15,240 µm² area and its CMOS5L availability are **not checked**.
-  Read the PDK's `libs.ref/sg13cmos5l_sram/` before the bridge uses it. Its size is smaller than
-  the 512 × 32 macro, which is the main reason to use it.
+- The 64 × 16 macro `RM_IHPSG13_1P_64x16_c2` is in the CMOS5L SRAM library, checked from the
+  PDK pinned in `scripts/tt_precheck.sh` (commit `89d42ee6`). Area is 64.36 × 236.80 µm², which is
+  15,240.45 µm². It has one port, 6 address bits, 16 data bits, `A_MEN`, `A_REN` and `A_WEN`, and
+  a mandatory `A_DLY` tied to 1.
+- The slow corner (1.08 V, 125 °C) gives clock to data out of about 4.9 to 5.1 ns. The setup
+  and hold arcs on the address, data and enable pins are small or negative. At the 50 MHz
+  working target (20 ns period) the read fits in one cycle, with the caveat that the worst path
+  is only known after place and route.
 
-The PDK is not on the development host, so no SRAM view has been opened.
+The `br_sram.sv` model has one `ce` and one `we` input, not the macro's three enables. A
+hardened bridge has to map it onto the macro pins.
 
 ## Tiny Tapeout
 

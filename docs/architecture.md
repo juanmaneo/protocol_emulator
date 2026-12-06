@@ -125,11 +125,11 @@ measured or sourced numbers. "Assumed" means a guess to be replaced.
 | Usable area at 80% density | 966,536 | derived: 0.80 × 1,208,170 |
 | One tiny CPU, standard cells | 147,467 | measured, 30 November 2026 run |
 | Instruction memory flops in one CPU (64 × 16) | about 50,176 | derived: 1,024 × 49 µm² (mapped average) |
-| Instruction memory SRAM in one CPU (64 × 16) | 15,240 | macro size in [verification.md](verification.md#sram), not checked |
+| Instruction memory SRAM in one CPU (64 × 16) | 15,240 | measured from the CMOS5L PDK datasheet and LEF ([verification.md](verification.md#sram)) |
 | One tiny CPU, SRAM instruction memory | about 112,531 | derived: 147,467 − 50,176 + 15,240. Upper bound, since the read mux stays |
 | Four tiny CPUs, flop instruction memory | 589,868 | derived: 4 × 147,467. Upper bound, since nothing is shared |
 | Four tiny CPUs, SRAM instruction memory | 450,124 | derived: 4 × 112,531 |
-| Four bridge SRAMs (64 × 16) | 60,960 | derived: 4 × 15,240 |
+| Four bridge SRAMs (64 × 16) | 60,960 | derived: 4 × 15,240, same datasheet |
 | One bridge fabric | not known | 2,322 generic cells for `N_LUT = 8`; no mapped area yet |
 
 Four tiny CPUs give exactly the 32-bit register file: 4 × 8 registers × 8 bits is the same 256

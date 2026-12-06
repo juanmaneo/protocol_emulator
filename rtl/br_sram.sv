@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 `timescale 1ns/1ps
 
-// Single-port bridge SRAM model, 64 words of 16 bits. Its interface and one-cycle read match
-// the IHP SG13G2 macro RM_IHPSG13_1P_64x16_c2 (see docs/verification.md). The macro is not
-// instantiated here: this behavioural model is for simulation and for the eFPGA bridge. A
-// hardened design must replace it with the macro and tie the macro's A_DLY input high.
+// Single-port bridge SRAM model, 64 words of 16 bits, with a one-cycle read. It is modelled on
+// the IHP CMOS5L macro RM_IHPSG13_1P_64x16_c2 (see docs/verification.md). The macro is not
+// instantiated here. The macro has separate A_MEN, A_REN and A_WEN pins and a mandatory A_DLY pin
+// that must be tied to 1, so a hardened bridge must map this model onto those pins.
 module br_sram #(
     parameter int WORDS = 64,
     parameter int WIDTH = 16
