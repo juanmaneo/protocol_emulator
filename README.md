@@ -83,6 +83,7 @@ lists the repository tasks, and `cargo xtask examples` regenerates the `.hex` li
 - [docs/verification.md](docs/verification.md): every check, its gate and its command.
 - [docs/arty_a7.md](docs/arty_a7.md): the Arty A7-35T test board and the FPGA flow.
 - [docs/benchmark.md](docs/benchmark.md): speed of the Rust and OCaml models.
+- [docs/architecture.md](docs/architecture.md): proposed 32-bit cascadable fabric, with area estimates (not implemented).
 
 - [tiny_tapeout/docs/info.md](tiny_tapeout/docs/info.md): the Tiny Tapeout datasheet, including
   how a program is loaded.
