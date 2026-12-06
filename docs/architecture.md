@@ -56,6 +56,46 @@ The pieces:
 The bridges are internal. The Tiny Tapeout template fixes the pin map, so they cannot have pins
 of their own.
 
+## Bridge block
+
+A bridge is an eFPGA fabric and a 64 × 16 SRAM macro, wrapped in `rtl/br_bridge.sv`. The two
+blocks have separate ports and no wiring between them yet. The bridge top only places them side by
+side, so the fabric cannot reach the SRAM until that wiring is decided.
+
+```text
++------------------------------------------------------+
+|  bridge (br_bridge)                                  |
+|                                                      |
+|  +--------------------+    +----------------------+  |
+|  |  eFPGA             |    |  SRAM 64 x 16        |  |
+|  |  (br_efpga)        |    |  (br_sram_macro)     |  |
+|  |                    |    |                      |  |
+|  |  8 LUT4 + flops    |    |  one port            |  |
+|  |  switch matrix     |    |                      |  |
+|  |  scan config       |    |                      |  |
+|  +--------------------+    +----------------------+  |
+|                                                      |
++------------------------------------------------------+
+   ^ ext_in[7:0]   ^ ext_out[7:0]   ^ cfg_*             ^ sram_*
+   (eFPGA)         (eFPGA)          (eFPGA)            (SRAM)
+```
+
+Ports of the bridge:
+
+| Port | Width | Goes to | Meaning |
+| --- | ---: | --- | --- |
+| `ext_in` | 8 | eFPGA | external inputs, bus lines 1 to 8 |
+| `ext_out` | 8 | eFPGA | external outputs, from the switch matrix |
+| `cfg_shift`, `cfg_in`, `cfg_update` | 1 each | eFPGA | scan-load the configuration |
+| `sram_ce`, `sram_we` | 1 each | SRAM | enable and write enable |
+| `sram_addr` | 6 | SRAM | word address, 0 to 63 |
+| `sram_wdata` | 16 | SRAM | write data |
+| `sram_rdata` | 16 | SRAM | read data, registered |
+| `clk`, `rst_n` | 1 each | both | clock and reset |
+
+The bridge has no pins of its own. Its `ext_in` and `ext_out` have to be connected to one of the
+buses along the U, which is an open decision below.
+
 ## Grid routing
 
 The four tiny CPUs sit in a U. CPU 0 holds bits 7:0, CPU 1 bits 15:8, CPU 2 bits 23:16 and
