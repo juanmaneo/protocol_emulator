@@ -16,7 +16,7 @@ has been through the flow.
 | Instruction memory | 64 words of 16 bits, flip-flops |
 | Standard-cell area | 147,467 µm² |
 
-I call this the tiny CPU. It is the unit the 32-bit machine is built from.
+This is the tiny CPU. Four of them, in a 2 × 2 grid, make the 32-bit CPU. Confirmed by the owner.
 
 ## Target
 
@@ -170,8 +170,7 @@ consider a shared fetch block.
 
 ## Next steps
 
-1. Confirm that the tiny CPU is the 8-bit core (two nibble slices), and that the four of them run
-   in lock-step.
+1. Decide whether the four tiny CPUs each carry a full program memory, or share one fetch block.
 2. Map one bridge through LibreLane with the IHP PDK. That replaces the cell count with an area.
 3. Define the TPU blocks and the bridge configuration format.
 4. Pick the clock target and rerun the hardening flow.
