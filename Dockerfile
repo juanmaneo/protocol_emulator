@@ -72,6 +72,7 @@ RUN apt-get update \
       ca-certificates curl git \
       build-essential cmake pkg-config zlib1g-dev libffi-dev libgmp-dev \
       verilator iverilog yosys \
+      dash zsh shellcheck shfmt \
       g++ clang clang-format clang-tidy \
       opam \
       musl-tools hyperfine \
@@ -107,7 +108,7 @@ WORKDIR /home/dev
 RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
       | sh -s -- -y --profile minimal --default-toolchain "${RUST_VERSION}" \
  && /home/dev/.cargo/bin/rustup component add rustfmt clippy llvm-tools-preview \
- && /home/dev/.cargo/bin/rustup target add x86_64-unknown-linux-musl
+ && /home/dev/.cargo/bin/rustup target add x86_64-unknown-linux-musl x86_64-unknown-linux-gnu
 
 # Coverage driver for `cargo xtask coverage` (version matches the host)
 RUN /home/dev/.cargo/bin/cargo install --locked --version 0.9.1 cargo-llvm-cov

@@ -4,5 +4,5 @@
 channel = "1.100.0"
 profile = "minimal"
 components = ["rustfmt", "clippy", "llvm-tools-preview"]
-# .cargo/config.toml builds for musl by default, so rustup must install that target too.
-targets = ["x86_64-unknown-linux-musl"]
+# The workspace defaults to musl; Marlin's dynamic Verilator backend uses the native GNU target.
+targets = ["x86_64-unknown-linux-musl", "x86_64-unknown-linux-gnu"]

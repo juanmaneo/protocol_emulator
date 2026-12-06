@@ -7,6 +7,7 @@ are the conformance vectors. The checks run in the dev container (see the
 | Check | Command | Covers | Gate |
 | --- | --- | --- | --- |
 | Rust tests | `cargo test` | ISA, pipeline, CLI, examples, protocol models | all pass |
+| Workspace Rust tests | `cargo test --locked --workspace --exclude hw_marlin` | all non-hardware Rust crates | all pass |
 | Rust coverage | `cargo xtask coverage` | `crates/protocol_emulator/src/` | 100% lines, regions and functions |
 | Partitioner tests | `cargo test -p partitioner` | placement, cost and search on the grid in [architecture.md](architecture.md) | all pass, clippy clean |
 | OCaml tests | `cd ocaml && dune test --force` | ISA, slices, pipeline, CLI | all pass |
@@ -18,7 +19,9 @@ are the conformance vectors. The checks run in the dev container (see the
 | SystemC tests | `make -C systemc test` | unit tests and scenario traces | all pass |
 | SystemC compilers | `make -C systemc test-compilers` | `test` with g++ and clang++ | both pass, at or above the minimum versions in `systemc/Makefile` |
 | Compiler matrix | `scripts/compiler_matrix.sh` | the version gate against gcc 13 to 16 and clang 17 to 19 | the gate, the build and the tests agree in every row |
-| RTL | `scripts/sv_check.sh` | core, Tiny Tapeout wrapper, bridge fabric and eTPU | lint, synthesis check, identical traces, bridge and eTPU testbenches pass |
+| eTPU Rust model | `cargo test --locked -p etpu` | cycle model, operation parser and signed/wrap boundary cases | all pass |
+| eTPU RTL with Marlin | `cargo test --locked -p hw_marlin --test etpu --target x86_64-unknown-linux-gnu` | eTPU RTL versus Rust model through Marlin and Verilator | every cycle matches |
+| RTL | `scripts/sv_check.sh` | core, Tiny Tapeout wrapper, bridge fabric, SRAM arbiter and eTPU | lint, synthesis check, identical traces, and all testbenches pass |
 | FPGA OLED simulation | `scripts/fpga_test.sh` | full SSD1331 command and pixel stream from the Arty top | Icarus decodes every OLED byte and both refreshes |
 | FPGA synthesis | `scripts/fpga_synth.sh` | SystemVerilog for the Arty A7-35T | Verilator lint and Yosys `check -assert` pass |
 | FPGA implementation | `VIVADO_ROOT=... scripts/fpga_vivado.sh` | hierarchical Yosys netlist for the Arty A7-35T | Vivado: DRC clean, 100 MHz timing met, bitstream generated |
@@ -133,6 +136,10 @@ What is checked:
 - Verilator lints the wrapper against `scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv`. That
   stub only has the macro's ports, so the lint can resolve the module. It is not the macro, and
   its output is not a simulation or synthesis result.
+- `rtl/br_sram_arbiter.sv` is linted and synthesized on its own. `tb/tb_br_sram_arbiter.sv`
+  checks reset and idle behavior, simultaneous requests from all four clients, round-robin
+  progress, SRAM reads and writes, and response tags on back-to-back cycles. This only verifies
+  the standalone contract; the arbiter is not yet connected to `br_bridge` or hardened.
 
 `scripts/librelane/br_bridge.json` hardens the fabric and the wrapped macro together. See
 [the bridge section](#bridge-fabric). The read path is checked there too.

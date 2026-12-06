@@ -5,7 +5,7 @@
 #
 # 0. No negedge in rtl/, tb/ or tiny_tapeout/: every state change is on the rising edge of clk.
 # 1. Verilator lint (-Wall) and a Yosys synthesis with `check -assert`, for the core, the
-#    wrapper, the bridge and the eTPU.
+#    wrapper, the bridge, the standalone SRAM arbiter and the eTPU.
 # 1b. Icarus simulation of rtl/etpu.sv on each crates/etpu/tests/vectors/*.ops, cycle for cycle
 #    against the Rust model's `--hex` output.
 # 2. Icarus Verilog simulation of every examples/*.hex with several pin inputs. stdout and
@@ -29,13 +29,15 @@ mkdir -p "$build"
 
 bridge_rtl="$root/rtl/br_efpga.sv $root/rtl/br_sram.sv"
 bridge_tb="$root/tb/tb_bridge.sv"
+arbiter_rtl="${root}/rtl/br_sram_arbiter.sv"
+arbiter_tb="${root}/tb/tb_br_sram_arbiter.sv"
 sram_macro_tb="$root/tb/tb_br_sram_macro.sv"
 sram_macro_pdk="$root/target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog"
 
 etpu_rtl="$root/rtl/etpu.sv"
 etpu_tb="$root/tb/tb_etpu.sv"
 
-if grep -n 'negedge' $rtl $tt_src $bridge_rtl "$root/tb/tb_protocol_emulator.sv" "$bridge_tb" "$tt_tb" "$sram_macro_tb" "$etpu_rtl" "$etpu_tb"; then
+if grep -n 'negedge' $rtl $tt_src $bridge_rtl "${arbiter_rtl}" "$root/tb/tb_protocol_emulator.sv" "$bridge_tb" "${arbiter_tb}" "$tt_tb" "$sram_macro_tb" "$etpu_rtl" "$etpu_tb"; then
   echo "negedge found: all state changes must be on posedge clk"
   exit 1
 fi
@@ -44,11 +46,13 @@ verilator --lint-only -Wall --top-module protocol_emulator $rtl
 verilator --lint-only -Wall --top-module tt_um_protocol_emulator $rtl $tt_src
 verilator --lint-only -Wall --top-module br_efpga $root/rtl/br_efpga.sv
 verilator --lint-only -Wall --top-module br_sram $root/rtl/br_sram.sv
+verilator --lint-only -Wall --top-module br_sram_arbiter "${arbiter_rtl}"
 verilator --lint-only -Wall --top-module br_bridge $root/rtl/br_efpga.sv $root/rtl/br_sram_macro.sv $root/rtl/br_bridge.sv $root/scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv
 verilator --lint-only -Wall --top-module br_sram_macro $root/rtl/br_sram_macro.sv $root/scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv
 (cd "$tmp" && yosys -q -p "read_verilog -sv $rtl; synth -top protocol_emulator; check -assert")
 (cd "$tmp" && yosys -q -p "read_verilog -sv $rtl $tt_src; synth -top tt_um_protocol_emulator; check -assert")
 (cd "$tmp" && yosys -q -p "read_verilog -sv $bridge_rtl; synth -top br_efpga -flatten; check -assert")
+(cd "$tmp" && yosys -q -p "read_verilog -sv ${arbiter_rtl}; synth -top br_sram_arbiter; check -assert")
 verilator --lint-only -Wall --top-module etpu "$etpu_rtl"
 (cd "$tmp" && yosys -q -p "read_verilog -sv $etpu_rtl; synth -top etpu; check -assert")
 
@@ -58,6 +62,14 @@ iverilog -g2012 -o "$build/tt.vvp" $rtl $tt_src "$tt_tb"
 iverilog -g2012 -o "$build/bridge.vvp" $bridge_rtl "$bridge_tb"
 if ! vvp -n "$build/bridge.vvp" | grep -qx PASS; then
   echo "bridge testbench failed"
+  exit 1
+fi
+iverilog -g2012 -s tb_br_sram_arbiter -o "${build}/br_sram_arbiter.vvp" \
+  "${arbiter_rtl}" "${root}/rtl/br_sram.sv" "${arbiter_tb}"
+vvp -n "${build}/br_sram_arbiter.vvp" >"${tmp}/br_sram_arbiter.log"
+if ! grep -qx PASS "${tmp}/br_sram_arbiter.log"; then
+  cat "${tmp}/br_sram_arbiter.log"
+  printf '%s\n' "SRAM arbiter testbench failed"
   exit 1
 fi
 # The macro's behavioural core is the PDK's own model. It needs target/pdk (scripts/tt_precheck.sh).

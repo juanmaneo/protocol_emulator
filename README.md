@@ -42,9 +42,12 @@ lists the checks.
 
 ## Development environment
 
-The [Dockerfile](Dockerfile) builds the dev image with every toolchain: Rust (pinned in
-`rust-toolchain.toml`, with the musl target), OCaml 5.3 with dune and Hardcaml, SystemC 3.0.3,
-g++, clang++, clang-format, clang-tidy, Verilator, Icarus Verilog, Yosys, hyperfine, `uv`, and
+The [Dockerfile](Dockerfile) builds the dev image with Rust (pinned in `rust-toolchain.toml`,
+with musl as the default target and GNU for Marlin's dynamic Verilator backend), OCaml 5.3 with
+dune and Hardcaml, SystemC 3.0.3, Veryl, Spade, g++, clang++,
+clang-format, clang-tidy, Verilator, Icarus Verilog, Yosys, shellcheck, shfmt, dash, zsh,
+hyperfine, `uv` and Python test tools.
+Marlin is a Rust dependency used to drive Verilated hardware from tests. The image also includes
 LibreLane 3.1.0.dev4 with its matching EDA tools. The Tiny Tapeout flow script
 (`scripts/tt_precheck.sh`) uses the same pinned LibreLane version and its own precheck environment.
 Run LibreLane's built-in smoke test with `librelane --smoke-test` inside the image.
@@ -104,11 +107,18 @@ Verified:
 Not yet verified or implemented:
 
 - The bridge (`rtl/br_bridge.sv`) with its eFPGA and SRAM macro has been hardened with LibreLane on
-  CMOS5L. It is not in the submitted design. See [docs/verification.md](docs/verification.md#bridge-fabric).
-- The eTPU has no RTL yet, and the grid is not in RTL.
+  CMOS5L. A standalone four-client SRAM arbiter is now in RTL and simulation, but is not wired into
+  that hardened bridge yet. Neither is in the submitted design. See
+  [docs/verification.md](docs/verification.md#bridge-fabric).
+- The eTPU has a Rust model, SystemVerilog RTL, cycle-by-cycle Marlin checks, and standalone
+  CMOS5L hardening. The 32-bit grid and the bridge-to-eTPU/CPU memory path are not in RTL yet.
 - The partitioner places programs and buffers, but it is not tied to the RTL, so its cost figures are
   estimates until the grid is built.
 - The clock is a working 50 MHz target (`config.json` sets a 20 ns period). The final value comes from the worst path after place and route.
+- USB support currently stops at the USB 1.1 low-speed ACK waveform. Full-speed is not feasible at
+  the current 50 MHz timing resolution; high-speed, SuperSpeed and USB4 need PHY/SerDes hardware.
+  The timing analysis and USB-IF source are in
+  [docs/protocols.md](docs/protocols.md#usb-11-low-speed-ack).
 - The NIC100 Ethernet demo is not implemented; the current Arty top leaves JA/JB unused.
 
 ## License

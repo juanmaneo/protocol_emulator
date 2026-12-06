@@ -114,7 +114,18 @@ Open points, not verified against the MIPI I3C specification:
 - At the current optimistic 50 MHz target, each bit is 33 CPU cycles (660 ns, about 1.515 Mbit/s). This is about 1.01% above the nominal 1.5 Mbit/s low-speed rate. The exact interval is checked in `proto_usb_ls.rs`.
 - This is a logic-level waveform only. Board hardware must provide USB low-speed pull-up/open-drain behavior and suitable electrical protection; the example does not receive tokens, wait for a host, or implement retries.
 
-This is the first USB increment, not general USB support. Full-speed timing needs a separate feasibility check against the CPU cycle granularity. High-speed USB, SuperSpeed, and USB4 require PHY/SerDes hardware that this bit-banging core does not provide.
+This is the first USB increment, not general USB support. Full-speed is not feasible with the current
+50 MHz timing base. The USB 2.0 specification sets a 12.000 Mb/s full-speed transmit rate (±0.25%
+for full-speed-only functions) and limits source jitter to ±2 ns between consecutive differential
+transitions and ±1 ns for paired transitions (sections 7.1.11 and 7.1.13.1.1). At 50 MHz, pin
+changes are quantized to 20 ns: four-cycle and five-cycle bit intervals are 80 ns and 100 ns,
+corresponding to 12.5 Mb/s and 10 Mb/s. Mixing those intervals can approximate an average but
+cannot meet the per-transition timing limits. A compliant full-speed example needs a finer,
+deterministic timing source or a USB PHY; this CPU cannot provide it as-is. The specification is
+available from the [USB-IF USB 2.0 document archive](https://www.usb.org/sites/default/files/usb_20_20250603.zip).
+
+High-speed USB, SuperSpeed, and USB4 also require PHY/SerDes hardware that this bit-banging core
+does not provide.
 
 ## Wait and echo
 

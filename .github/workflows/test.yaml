@@ -9,19 +9,21 @@ jobs:
         with:
           submodules: recursive
 
-      # Install the toolchain pinned in rust-toolchain.toml, with its components and the musl target.
-      # The Rust model is the reference for the cocotb test, so it runs first.
+      # Install the toolchain pinned in rust-toolchain.toml, with both the default musl target
+      # and the GNU target used by Marlin's dynamically loaded Verilator model.
       - name: Install the pinned Rust toolchain
         shell: bash
         run: |
           rustup show
           rustc --version
+          rustup target add x86_64-unknown-linux-gnu
 
-      - name: Build and test the Rust model
+      - name: Build and test the Rust models
         shell: bash
         run: |
           cargo build --locked
-          cargo test --locked --workspace
+          cargo test --locked --workspace --exclude hw_marlin
+          cargo test --locked -p hw_marlin --test etpu --target x86_64-unknown-linux-gnu
 
       - name: Install iverilog
         shell: bash

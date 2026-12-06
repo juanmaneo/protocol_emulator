@@ -94,6 +94,26 @@ Ports of the bridge:
 The bridge has no pins of its own. Its `ext_in` and `ext_out` have to be connected to one of the
 buses along the U, which is an open decision below.
 
+### Local SRAM arbitration
+
+Each bridge's SRAM is local to that bridge. The CPU, its two neighboring eTPUs, and the local eFPGA
+can request accesses, but the SRAM macro itself remains reachable only through the bridge. The
+standalone prototype in `rtl/br_sram_arbiter.sv` defines the first arbitration contract; it is not
+wired into `br_bridge.sv` yet.
+
+The arbiter has four clients. Client 0 is the CPU, clients 1 and 2 are the two neighboring eTPUs,
+and client 3 is the local eFPGA. A request carries a read/write bit, a 6-bit word address, and
+16-bit write data. On each rising edge, a request is accepted when its `req_valid` and one-hot
+`req_ready` bits are both high. Round-robin selection starts at client 0 after reset and advances
+after every accepted request. With all four clients continuously requesting, each gets one SRAM
+access every four cycles. There is no request queue and no response backpressure.
+
+The selected request drives the single SRAM port. One cycle later, `rsp_valid` identifies the
+requesting client and `rsp_data` carries the SRAM's registered data. Responses may be returned on
+consecutive cycles, with one-hot tags tracking the corresponding accepted requests. Reset is
+active-low and synchronous. This is a point-to-point SRAM interface, not an eFPGA crossbar: the
+current 8-bit `ext_in`/`ext_out` fabric is not used to carry the 16-bit memory request and response.
+
 ## eTPU
 
 An eTPU is a small tensor unit for inference. It is a matrix multiplier with a sequencer around

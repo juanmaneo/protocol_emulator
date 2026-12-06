@@ -5,6 +5,7 @@ xtask = "run --quiet --package xtask --"
 # target/x86_64-unknown-linux-musl/. Every toolchain that builds this repo needs the musl
 # target: rust-toolchain.toml lists it for the pinned toolchain, and the MSRV toolchain needs
 # `rustup target add x86_64-unknown-linux-musl --toolchain <MSRV>`, where <MSRV> is the
-# workspace `rust-version` in Cargo.toml.
+# workspace `rust-version` in Cargo.toml. Marlin's dynamic Verilator backend uses the GNU target
+# explicitly because musl cannot load its generated shared library.
 [build]
 target = "x86_64-unknown-linux-musl"
