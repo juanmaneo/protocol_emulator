@@ -106,13 +106,13 @@ Unused bits are ignored by the decoder. Assemblers should write them as zero.
 
 Five stages, one instruction per cycle when there are no stalls.
 
-| Stage | Work |
-| --- | --- |
-| IF | Fetch `imem[pc]`, `pc <- pc + 1`. |
-| ID | Decode. An illegal word is recorded, not trapped. |
-| EX | Read operands (with forwarding), run the ALU, update Q, Z and C, sample pins for IN, WAIT and JMP, resolve JMP. |
-| MEM | OUT drives pins_out. The register write is passed to WB. |
-| WB | Write the register file. This happens first in each cycle. |
+| Stage | Work | Visible effect for an instruction fetched in cycle t |
+| --- | --- | --- |
+| t: IF | Fetch `imem[pc]`, `pc <- pc + 1`. | |
+| t+1: ID | Decode. An illegal word is recorded, not trapped. | |
+| t+2: EX | Read operands (with forwarding), run the ALU, update Q, Z and C, sample pins for IN, WAIT and JMP, resolve JMP. | Q, Z, C change at the end of the cycle. IN samples pins. |
+| t+3: MEM | OUT drives pins_out. The register write is passed to WB. | OUT changes pins_out at the end of the cycle. |
+| t+4: WB | Write the register file. This happens first in each cycle. | Register written at the start of the cycle. |
 
 ### 4.1 Forwarding
 
@@ -127,16 +127,6 @@ Most instructions take one cycle. The exceptions are:
 - WAIT: the instruction stays in EX and IF/ID hold. The condition is tested each cycle. When it holds, WAIT completes and the next instruction enters EX in the following cycle. A WAIT that holds at once takes one cycle, and each stalled cycle adds one.
 - DLY n: the instruction stays in EX for `n + 1` cycles.
 - Taken JMP (resolved in EX): the word in ID and the word in IF are squashed, and fetch restarts at `addr`. The jump takes three cycles in total: itself and the two squashed slots. A not-taken jump takes one.
-
-### 4.3 Timing of an instruction fetched in cycle t
-
-| Cycle | Stage | Visible effect |
-| --- | --- | --- |
-| t | IF | |
-| t+1 | ID | |
-| t+2 | EX | Q, Z, C change at the end of the cycle. IN samples pins. |
-| t+3 | MEM | OUT changes pins_out at the end of the cycle. |
-| t+4 | WB | Register written at the start of the cycle. |
 
 ## 5. Traps
 
