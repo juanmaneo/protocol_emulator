@@ -1,0 +1,6 @@
+# A UART sender on CPU 0 feeds a frame buffer, and a kernel reads the buffer.
+program uart ../../../../examples/uart_tx.asm
+buffer frame 64
+kernel mac 16
+edge uart frame 8
+edge frame mac 4

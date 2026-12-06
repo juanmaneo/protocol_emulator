@@ -41,6 +41,11 @@ are the conformance vectors. The checks run in the dev container (see the
   local search and the text output. Unit tests sit beside each module.
 - `crates/partitioner/tests/grid.rs`: whole programs on the grid. It checks the 64-word limit and
   the CPU-0 pin rule, and that the listing runs on the core model the same as `examples/uart_tx.hex`.
+- `crates/partitioner/tests/cli.rs`: the `partitioner` binary on the graph files in
+  `tests/fixtures/`. It checks the files written and the failure messages.
+- The binary takes a graph file and writes `placement.txt`, `routes.txt`, `cost.txt` and one
+  `cpu<N>.hex` per CPU: `cargo run -p partitioner -- <graph> [out-dir]`. The default output
+  directory is `target/partitioner`.
 
 ## OCaml model
 

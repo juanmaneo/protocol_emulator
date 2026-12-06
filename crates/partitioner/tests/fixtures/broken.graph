@@ -1,0 +1,2 @@
+# The source below does not assemble, so the error must name the task `broken`.
+program broken broken.asm

@@ -11,5 +11,6 @@ publish = false
 workspace = true
 
 [dependencies]
+anyhow = "1.0.105"
 protocol_emulator = { path = "../protocol_emulator" }
 thiserror = "2.0.21"

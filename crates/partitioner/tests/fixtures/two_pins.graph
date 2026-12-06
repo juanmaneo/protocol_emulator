@@ -1,0 +1,2 @@
+program a ../../../../examples/uart_tx.asm
+program b ../../../../examples/spi_master.asm

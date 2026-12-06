@@ -8,6 +8,7 @@
 //! and any limit that the placement breaks.
 
 pub mod cost;
+pub mod graph;
 pub mod hardware;
 pub mod output;
 pub mod placement;
@@ -35,4 +36,8 @@ pub enum PartitionError {
     InvalidLink { index: usize },
     #[error("task {task} has no site with room for it")]
     Unplaceable { task: String },
+    #[error("{path}: {reason}")]
+    Io { path: String, reason: String },
+    #[error("line {line}: {reason}")]
+    Syntax { line: usize, reason: String },
 }
