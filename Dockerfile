@@ -146,10 +146,12 @@ COPY --from=uv /uv /uvx /usr/local/bin/
 COPY scripts/dev-container-entrypoint.sh /usr/local/bin/dev-container-entrypoint
 USER dev
 
-# cocotb and pytest for test/, at the versions pinned in test/requirements.txt
-COPY test/requirements.txt /tmp/requirements.txt
+# cocotb and pytest for test/, at the versions pinned in test/requirements.txt, and the
+# Python linters and type checker for the same files, pinned in test/requirements-dev.txt
+COPY test/requirements.txt test/requirements-dev.txt /tmp/
 RUN uv venv --python /usr/bin/python3 /home/dev/.venv \
- && uv pip install --python /home/dev/.venv/bin/python --requirements /tmp/requirements.txt
+ && uv pip install --python /home/dev/.venv/bin/python \
+      --requirements /tmp/requirements.txt --requirements /tmp/requirements-dev.txt
 
 # OCaml build output goes under the Cargo target directory, so `cargo clean` removes it too.
 ENV DUNE_BUILD_DIR=/work/target/ocaml
