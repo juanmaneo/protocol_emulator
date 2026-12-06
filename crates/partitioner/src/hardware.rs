@@ -41,7 +41,7 @@ pub enum Side {
 impl Side {
     pub const ALL: [Side; BRIDGES] = [Side::North, Side::East, Side::West, Side::South];
 
-    const fn ordinal(self) -> usize {
+    pub const fn ordinal(self) -> usize {
         match self {
             Side::North => 0,
             Side::East => 1,

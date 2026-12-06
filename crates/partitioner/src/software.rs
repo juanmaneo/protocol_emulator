@@ -21,7 +21,7 @@ pub struct PinUse {
 /// Holds an assembled program and the pins it touches.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {
-    words: Vec<u16>,
+    listing: Vec<Assembled>,
     pins: PinUse,
 }
 
@@ -44,7 +44,6 @@ impl Program {
             });
         }
         let mut pins = PinUse::default();
-        let mut words = Vec::with_capacity(listing.len());
         for item in listing {
             let instr = isa::decode(item.word).map_err(|_| PartitionError::IllegalWord {
                 task: task.to_owned(),
@@ -56,13 +55,19 @@ impl Program {
                 Instr::In { .. } => pins.input = true,
                 _ => {}
             }
-            words.push(item.word);
         }
-        Ok(Self { words, pins })
+        Ok(Self {
+            listing: listing.to_vec(),
+            pins,
+        })
     }
 
-    pub fn words(&self) -> &[u16] {
-        &self.words
+    pub fn words(&self) -> impl ExactSizeIterator<Item = u16> + '_ {
+        self.listing.iter().map(|item| item.word)
+    }
+
+    pub fn listing(&self) -> &[Assembled] {
+        &self.listing
     }
 
     pub const fn pins(&self) -> PinUse {

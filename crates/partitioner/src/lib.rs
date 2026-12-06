@@ -7,7 +7,10 @@
 //! partitioner puts every task on a site, routes each edge over the links and reports the traffic
 //! and any limit that the placement breaks.
 
+pub mod cost;
 pub mod hardware;
+pub mod placement;
+pub mod search;
 pub mod software;
 
 use protocol_emulator::asm::AsmError;
