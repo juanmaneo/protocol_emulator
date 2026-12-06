@@ -9,6 +9,10 @@ if [ -r /opt/librelane/path ]; then
     export PATH
 fi
 
+# LibreLane ships its own Python, which must not shadow the cocotb venv.
+PATH=/home/dev/.venv/bin:$PATH
+export PATH
+
 if [ "$#" -eq 0 ]; then
     set -- bash
 fi

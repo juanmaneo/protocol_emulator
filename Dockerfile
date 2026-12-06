@@ -11,6 +11,10 @@ ARG RUST_VERSION=1.100.0
 ARG LIBRELANE_VERSION=3.1.0.dev4
 ARG USER_UID=1000
 ARG USER_GID=1000
+# Spade lives on Codeberg. Both revisions are commit hashes, so a moved tag cannot change the build.
+ARG SPADE_REV=423b451b3ed90cd004b6ebd9aae045109c62087b
+ARG SWIM_REV=e47c7138c38b1f36055f337452564bbf91fa5349
+ARG VERYL_VERSION=0.23.0
 
 # ---------------------------------------------------------------------------
 # Stage 1: pinned LibreLane runtime and its EDA tools
@@ -71,6 +75,7 @@ RUN apt-get update \
       g++ clang clang-format clang-tidy \
       opam \
       musl-tools hyperfine \
+      python3 python3-dev libssl-dev \
  && rm -rf /var/lib/apt/lists/*
 
 # The user's UID/GID must match the host so bind-mounted files stay writable.
@@ -90,6 +95,9 @@ FROM base AS dev
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG OCAML_VERSION
 ARG RUST_VERSION
+ARG SPADE_REV
+ARG SWIM_REV
+ARG VERYL_VERSION
 
 USER dev
 WORKDIR /home/dev
@@ -104,6 +112,14 @@ RUN curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
 # Coverage driver for `cargo xtask coverage` (version matches the host)
 RUN /home/dev/.cargo/bin/cargo install --locked --version 0.9.1 cargo-llvm-cov
 
+# Veryl HDL. The Veryl version of the design is written in it.
+RUN /home/dev/.cargo/bin/cargo install --locked --version "${VERYL_VERSION}" veryl
+
+# Spade build tool (swim) and the Spade compiler it drives. The crates.io package named swim is an
+# unrelated web framework, so both come from Codeberg.
+RUN /home/dev/.cargo/bin/cargo install --locked --git https://codeberg.org/spade-lang/swim --rev "${SWIM_REV}" swim
+RUN /home/dev/.cargo/bin/cargo install --locked --git https://codeberg.org/spade-lang/spade --rev "${SPADE_REV}" spade-lang
+
 # OCaml switch (separate layers so the slow compiler build is cached)
 RUN opam init --bare --yes --disable-sandboxing --no-setup \
  && opam switch create default "ocaml-base-compiler.${OCAML_VERSION}" --yes
@@ -114,7 +130,7 @@ RUN opam install --yes dune hardcaml ppx_hardcaml hardcaml_waveterm ppx_expect
 # Branch coverage for the OCaml model (`scripts/coverage_ocaml.sh`)
 RUN opam install --yes bisect_ppx
 
-ENV PATH=/home/dev/.cargo/bin:/home/dev/.opam/default/bin:$PATH
+ENV PATH=/home/dev/.venv/bin:/home/dev/.cargo/bin:/home/dev/.opam/default/bin:$PATH
 
 USER root
 # /usr/local/lib is on the default linker search path of both g++ and clang++, so the
@@ -128,6 +144,11 @@ COPY --from=librelane /tmp/librelane-path /opt/librelane/path
 COPY --from=uv /uv /uvx /usr/local/bin/
 COPY scripts/dev-container-entrypoint.sh /usr/local/bin/dev-container-entrypoint
 USER dev
+
+# cocotb and pytest for test/, at the versions pinned in test/requirements.txt
+COPY test/requirements.txt /tmp/requirements.txt
+RUN uv venv --python /usr/bin/python3 /home/dev/.venv \
+ && uv pip install --python /home/dev/.venv/bin/python --requirements /tmp/requirements.txt
 
 # OCaml build output goes under the Cargo target directory, so `cargo clean` removes it too.
 ENV DUNE_BUILD_DIR=/work/target/ocaml
