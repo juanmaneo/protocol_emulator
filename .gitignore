@@ -19,3 +19,5 @@ veryl/dependencies/
 veryl/.build/
 veryl/protocol_emulator.f
 spade/build/
+/.cache/
+/.local/
