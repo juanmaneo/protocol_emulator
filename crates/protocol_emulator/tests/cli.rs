@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Runs the `protocol_emulator` command-line tool and checks its stdout, stderr and exit status.
 
+// Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
+#![allow(clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use std::fs;

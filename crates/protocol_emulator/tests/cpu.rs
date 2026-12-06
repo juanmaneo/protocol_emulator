@@ -1,5 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
+// Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
+#![allow(clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use common::loaded_cpu;

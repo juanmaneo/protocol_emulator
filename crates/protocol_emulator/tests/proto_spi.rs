@@ -7,6 +7,9 @@
 //! the way a logic analyser would decode it: a frame is a run of CS# low, and each
 //! rising edge of SCK samples MOSI.
 
+// Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
+#![allow(clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use common::{assert_only_driven, program, run_closed_loop};
@@ -46,7 +49,7 @@ struct Slave {
 impl Slave {
     /// Returns a slave that has seen no frame. CS# starts high, so the first frame starts from
     /// an idle bus.
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             frame: 0,
             bit: 0,
@@ -56,7 +59,7 @@ impl Slave {
     }
 
     /// Returns the MISO level for the current bit of the reply, most significant bit first.
-    fn reply_bit(&self) -> u8 {
+    const fn reply_bit(&self) -> u8 {
         let byte = REPLIES[self.frame % REPLIES.len()];
         if (byte >> (7 - self.bit)) & 1 == 1 {
             MISO
@@ -66,7 +69,7 @@ impl Slave {
     }
 
     /// Returns pins_in for the next cycle, given the pins_out of the cycle that just ran.
-    fn respond(&mut self, pins_out: u8) -> u8 {
+    const fn respond(&mut self, pins_out: u8) -> u8 {
         let selected = pins_out & CS_N == 0;
         let was_selected = self.prev & CS_N == 0;
         let sck_fell = self.prev & SCK != 0 && pins_out & SCK == 0;

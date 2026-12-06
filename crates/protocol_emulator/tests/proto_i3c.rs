@@ -9,6 +9,9 @@
 //! target NACKs the first header, as a busy device would, so the master must send STOP
 //! and retry.
 
+// Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
+#![allow(clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use common::bus::{Condition, Lines, SCL, SDA, trace_conditions};
@@ -73,7 +76,7 @@ struct Target {
 
 impl Target {
     /// Returns an idle target that will NACK its first matching header, as a busy device does.
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             phase: Phase::Idle,
             busy_nacks: BUSY_NACKS,
@@ -168,7 +171,7 @@ impl Target {
 
     /// Returns whether the target ACKs a header with `value`. A busy target NACKs the first
     /// matching header, so the master must retry.
-    fn acknowledges(&mut self, value: u8) -> bool {
+    const fn acknowledges(&mut self, value: u8) -> bool {
         if value != WRITE_HEADER {
             false
         } else if self.busy_nacks > 0 {
@@ -191,7 +194,7 @@ fn simulate() -> (Vec<u8>, Vec<Event>) {
 }
 
 /// Returns the header event of the write transaction, with the ACK result `acked`.
-fn header(acked: bool) -> Event {
+const fn header(acked: bool) -> Event {
     Event::Header {
         value: WRITE_HEADER,
         acked,
@@ -200,7 +203,7 @@ fn header(acked: bool) -> Event {
 
 /// Returns the data event for `value` as a correct master sends it, with parity bit `t` set to
 /// make an odd count of ones.
-fn data(value: u8) -> Event {
+const fn data(value: u8) -> Event {
     Event::Data {
         value,
         t: value.count_ones() % 2 == 0,

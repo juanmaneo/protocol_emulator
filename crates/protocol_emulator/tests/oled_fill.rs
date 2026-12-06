@@ -6,6 +6,9 @@
 //! The decoder reads the trace like a logic analyser: a transfer is a run of CS# low, and each
 //! rising edge of SCK samples MOSI and D/C#.
 
+// Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
+#![allow(clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use std::fs;

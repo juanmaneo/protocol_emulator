@@ -3,6 +3,9 @@
 //! Checks the cycle-accurate behaviour of `examples/uart_tx.asm`. The transmitter sends "Hi"
 //! as 8N1 frames on TXD (pin 0), back to back, and repeats the pair forever.
 
+// Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
+#![allow(clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use common::{
@@ -23,7 +26,7 @@ const MESSAGE: &[u8; 2] = b"Hi";
 const FRAMES: usize = 10;
 
 /// Returns the first cycle (1-based) of frame `index`, so each check starts on a frame edge.
-fn frame_start(index: usize) -> usize {
+const fn frame_start(index: usize) -> usize {
     FIRST_START + index * FRAME
 }
 

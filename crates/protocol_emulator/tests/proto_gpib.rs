@@ -5,6 +5,9 @@
 //! A listener model answers DAV with NRFD and NDAC after configurable delays. The
 //! traces are then checked against the source handshake rules.
 
+// Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
+#![allow(clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use std::ops::Range;
@@ -54,7 +57,7 @@ struct Listener {
 
 impl Listener {
     /// Returns a listener that has latched no byte, with NDAC high because it starts released.
-    fn new(delays: Delays) -> Self {
+    const fn new(delays: Delays) -> Self {
         Self {
             delays,
             dav: false,
@@ -129,7 +132,7 @@ fn talk(delays: Delays, cycles: usize) -> Run {
 
 /// Returns whether pin `bit` is high in `pins`, so the checks can name signals instead of
 /// masking bits.
-fn high(pins: u8, bit: u8) -> bool {
+const fn high(pins: u8, bit: u8) -> bool {
     pins & bit != 0
 }
 

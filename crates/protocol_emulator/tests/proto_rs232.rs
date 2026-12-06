@@ -3,6 +3,9 @@
 //! Checks the cycle-accurate behaviour of `examples/rs232_echo.asm`. A frame sent on RXD
 //! (pin 0) must come back on TXD (pin 0) with the same byte and the same bit period.
 
+// Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
+#![allow(clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use common::{
@@ -28,7 +31,7 @@ fn frame_bits(byte: u8) -> [u8; 10] {
 }
 
 /// Returns the first cycle (1-based) of frame `index` on RXD, which is the cycle of its start bit.
-fn frame_start(index: usize) -> usize {
+const fn frame_start(index: usize) -> usize {
     FIRST_START + index * SPACING
 }
 
@@ -62,7 +65,7 @@ fn run(bytes: &[u8], glitch: bool, noise: u8) -> Vec<u8> {
 
 /// Returns the level of TXD in `cycle` (1-based). The trace is zero-based, so this hides the
 /// offset that the 1-based cycle numbers would otherwise need.
-fn txd(trace: &[u8], cycle: usize) -> u8 {
+const fn txd(trace: &[u8], cycle: usize) -> u8 {
     trace[cycle - 1]
 }
 

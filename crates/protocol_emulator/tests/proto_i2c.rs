@@ -7,6 +7,9 @@
 //! receives bytes and pulls SDA low to acknowledge. It NACKs the first address it sees,
 //! as a device does while it is busy, so the master must send STOP and retry.
 
+// Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
+#![allow(clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use common::bus::{Condition, Lines, SCL, SDA, trace_conditions};
@@ -59,7 +62,7 @@ struct Eeprom {
 
 impl Eeprom {
     /// Returns an idle EEPROM with BUSY_NACKS matching addresses still to refuse.
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             phase: Phase::Idle,
             count: 0,
@@ -160,7 +163,7 @@ fn simulate() -> (Vec<u8>, Vec<Event>) {
 }
 
 /// Returns a byte that the device ACKs, which is what a successful transaction produces.
-fn byte(value: u8) -> Event {
+const fn byte(value: u8) -> Event {
     Event::Byte { value, acked: true }
 }
 

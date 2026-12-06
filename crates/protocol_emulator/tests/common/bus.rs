@@ -30,7 +30,7 @@ impl Lines {
 
     /// Returns the levels that `pins_out` produces on the bus. A target can only pull SDA low,
     /// because the bus is open-drain, so `sda_pulled_low` overrides the master's release.
-    pub fn from_pins(pins_out: u8, sda_pulled_low: bool) -> Self {
+    pub const fn from_pins(pins_out: u8, sda_pulled_low: bool) -> Self {
         Self {
             scl: pins_out & SCL != 0,
             sda: pins_out & SDA != 0 && !sda_pulled_low,
@@ -45,7 +45,7 @@ impl Lines {
 
     /// Returns the START or STOP that the move to `next` makes. SCL must be high on both sides,
     /// because the bus protocol defines only SDA changes made while SCL is high as conditions.
-    pub fn condition_to(self, next: Lines) -> Option<Condition> {
+    pub const fn condition_to(self, next: Lines) -> Option<Condition> {
         if !(self.scl && next.scl) || self.sda == next.sda {
             None
         } else if next.sda {

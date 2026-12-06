@@ -3,6 +3,9 @@
 //! Each `examples/<name>.asm` must assemble to exactly the words listed in
 //! `examples/<name>.hex`. After editing a source, run `cargo xtask examples <name>`.
 
+// Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
+#![allow(clippy::expect_used, clippy::panic)]
+
 mod common;
 
 use common::{example_names, example_path, hex_words, program};
