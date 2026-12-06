@@ -121,10 +121,11 @@ What is checked:
   from the PDK datasheet and the walkthrough at
   [kdp1965.github.io/ihp-um-janestreet-prism](https://kdp1965.github.io/ihp-um-janestreet-prism/ihp_sram_macro.html).
   Its area is about 0.08 mm² (79,720 µm² in the recorded table).
-- The 64 × 16 macro `RM_IHPSG13_1P_64x16_c2` is in the CMOS5L SRAM library, checked from the
-  PDK pinned in `scripts/tt_precheck.sh` (commit `89d42ee6`). Area is 64.36 × 236.80 µm², which is
-  15,240.45 µm². It has one port, 6 address bits, 16 data bits, `A_MEN`, `A_REN` and `A_WEN`, and
-  a mandatory `A_DLY` tied to 1.
+- The 64 × 16 macro `RM_IHPSG13_1P_64x16_c2` is in the CMOS5L SRAM library. Its recorded geometry
+  (64.36 × 236.80 µm², or 15,240.45 µm²) was checked against the older PDK snapshot
+  `89d42ee6`. The current flow pins PDK commit `e73adb4045731ddec21634146d536380057f6a26`;
+  recheck the macro geometry against that snapshot before treating this area as current. It has one
+  port, 6 address bits, 16 data bits, `A_MEN`, `A_REN` and `A_WEN`, and a mandatory `A_DLY` tied to 1.
 - The slow corner (1.08 V, 125 °C) gives clock to data out of about 4.9 to 5.1 ns. The setup
   and hold arcs on the address, data and enable pins are small or negative. At the 50 MHz
   working target (20 ns period) the read fits in one cycle, with the caveat that the worst path
@@ -147,10 +148,11 @@ What is checked:
 ## Bridge fabric
 
 `rtl/br_efpga.sv` with `N_EXT = 8`, `N_LUT = 8`, `N_OUT = 8` was hardened alone with
-LibreLane 3.1.0.dev4 on the CMOS5L PDK. The run used 20 ns, and the config is
-`scripts/librelane/br_efpga.json`. Run it in the dev image with the PDK mounted at `/pdk`.
-The run is in `target/librelane/runs/br_efpga`. The post-route check is
-`scripts/librelane/br_efpga_sta.tcl`.
+LibreLane 3.1.0.dev4 and the older CMOS5L PDK snapshot `89d42ee6`. This is historical run data;
+it has not yet been rerun with the current image pins (LibreLane 3.1.0.dev8 and PDK
+`e73adb4045731ddec21634146d536380057f6a26`). The run used 20 ns, and the config is
+`scripts/librelane/br_efpga.json`. The run is in `target/librelane/runs/br_efpga`. The post-route
+check is `scripts/librelane/br_efpga_sta.tcl`.
 
 | Metric | Result |
 | --- | ---: |
@@ -199,7 +201,9 @@ period. A real SDC for the grid will replace these constraints.
 
 ## eTPU hardening
 
-`rtl/etpu.sv` was hardened alone with LibreLane 3.1.0.dev4 on the CMOS5L PDK. The config is
+`rtl/etpu.sv` was hardened alone with LibreLane 3.1.0.dev4 and the older CMOS5L PDK snapshot
+`89d42ee6`. This is historical run data; it has not yet been rerun with the current image pins
+(LibreLane 3.1.0.dev8 and PDK `e73adb4045731ddec21634146d536380057f6a26`). The config is
 `scripts/librelane/etpu.json`, with 20 ns, the same utilization and density as the bridge, and
 KLayout DRC on. The run is in `target/librelane/runs/etpu`, and the log is `target/librelane/etpu.log`.
 
@@ -223,7 +227,8 @@ and the accumulator in one cycle.
 
 `scripts/tt_precheck.sh` copies `tiny_tapeout/` and `LICENSE` from the working tree into
 `target/tt-build`. It follows the RTL symlinks in `tiny_tapeout/src/`, and warns when
-`tiny_tapeout/`, `rtl/` or `LICENSE` have uncommitted changes. The precheck reports are in
+`tiny_tapeout/`, `rtl/` or `LICENSE` have uncommitted changes. It refuses to overwrite an existing
+`target/tt-build`; move that directory aside before starting a new build. The precheck reports are in
 `target/tt-support-tools/precheck/reports`.
 
 `tt_precheck.sh` and `compiler_matrix.sh` run their containers with the engine named by
@@ -232,7 +237,10 @@ LibreLane takes about an hour to harden the design, most of it in the Magic DRC 
 
 ### Recorded CMOS5L result (30 November 2026)
 
-`build` and `precheck` passed for the 8 × 4 IHP CMOS5L target, with a 20 ns clock period from
+This result used the older LibreLane 3.1.0.dev4 and PDK snapshot `89d42ee6`; it is historical
+until `build` and `precheck` pass again with the current image pins (LibreLane 3.1.0.dev8 and PDK
+`e73adb4045731ddec21634146d536380057f6a26`). The prior `build` and `precheck` passed for the
+8 × 4 IHP CMOS5L target, with a 20 ns clock period from
 the resolved project config. The reports are in the ignored `target/` artifacts. The values are
 recorded here so they stay available after a cleanup.
 

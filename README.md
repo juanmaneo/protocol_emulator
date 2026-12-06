@@ -46,24 +46,46 @@ The [Dockerfile](Dockerfile) builds the dev image with Rust (pinned in `rust-too
 with musl as the default target and GNU for Marlin's dynamic Verilator backend), OCaml 5.3 with
 dune and Hardcaml, SystemC 3.0.3, Veryl, Spade, g++, clang++,
 clang-format, clang-tidy, Verilator, Icarus Verilog, Yosys, shellcheck, shfmt, dash, zsh,
-hyperfine, `uv` and Python test tools.
-Marlin is a Rust dependency used to drive Verilated hardware from tests. The image also includes
-LibreLane 3.1.0.dev4 with its matching EDA tools. The Tiny Tapeout flow script
-(`scripts/tt_precheck.sh`) uses the same pinned LibreLane version and its own precheck environment.
-Run LibreLane's built-in smoke test with `librelane --smoke-test` inside the image.
+hyperfine, the Docker CLI, `uv` and Python test tools.
+Marlin is a Rust dependency used to drive Verilated hardware from tests. The image follows the
+Tiny Tapeout `ttihp27a` toolchain for the IHP CMOS5L target: LibreLane 3.1.0.dev8, Icarus Verilog
+13.0, Python 3.11.14, `tt-support-tools` commit `53ac72e47ea11d042505263ca35e0a7683d12a86`,
+and PDK commit `e73adb4045731ddec21634146d536380057f6a26`. These pins are defined in the root
+[Dockerfile](Dockerfile) and shared with `scripts/tt_precheck.sh` through environment variables.
+Tiny Tapeout hardening and precheck launch pinned containers through the Docker CLI. When running
+those commands inside the dev image, mount the host Docker socket and mount the project at the same
+absolute path used on the host; nested containers need to access those source and PDK paths.
+Run LibreLane's built-in smoke test with `librelane --smoke-test` inside the image. Run
+`scripts/tt_precheck.sh build` to harden locally, `scripts/tt_precheck.sh precheck` to run the
+Tiny Tapeout precheck, or omit the argument to run both. If a build or venv setup is interrupted,
+preserve its artifacts and retry with separate paths, for example:
+`TT_BUILD_DIR=target/tt-build-retry TT_VENV_DIR=target/tt-venv-retry scripts/tt_precheck.sh build`.
 
-Build from the repository root. The UID and GID must match the host so bind mounts stay
-writable. `buildah bud` and `docker build` take the same arguments:
+Build from the repository root. Match the image UID and GID to the host so bind mounts stay
+writable. The Dockerfile is designed for Docker, Podman and Buildah:
 
 ```sh
+docker build -t protocol-emulator-dev --build-arg USER_UID=$(id -u) --build-arg USER_GID=$(id -g) .
 podman build -t protocol-emulator-dev --build-arg USER_UID=$(id -u) --build-arg USER_GID=$(id -g) .
 ```
 
-Run with the project mounted at `/work`. On SELinux hosts (Fedora, RHEL), add `:Z` to the
-volume option:
+For normal development, mount the project at `/work`. On SELinux hosts (Fedora, RHEL), add `:Z`
+to the volume option:
 
 ```sh
+docker run --rm -it -v "$PWD":/work protocol-emulator-dev
 podman run --rm -it --userns=keep-id -v "$PWD":/work protocol-emulator-dev
+```
+
+To run `scripts/tt_precheck.sh` from inside Docker, give the container access to the host Docker
+socket and mount the repository at its absolute host path so LibreLane's nested container can read
+it. The socket grants host-level control to the container:
+
+```sh
+docker run --rm -it --user "$(id -u):$(id -g)" \
+  --group-add "$(stat -c '%g' /var/run/docker.sock)" \
+  -e HOME="$PWD" -v /var/run/docker.sock:/var/run/docker.sock \
+  -v "$PWD:$PWD" -w "$PWD" protocol-emulator-dev
 ```
 
 Build output from both languages goes under `target/`, so `cargo clean` removes it. The image
@@ -95,17 +117,21 @@ lists the repository tasks, and `cargo xtask examples` regenerates the `.hex` li
 
 Verified:
 
-- The Tiny Tapeout IHP CMOS5L 8x4 design hardens and passes precheck. Area, timing and the SRAM
-  evaluation are recorded in [docs/verification.md](docs/verification.md#recorded-cmos5l-result-30-november-2026).
+- A historical Tiny Tapeout IHP CMOS5L 8x4 run passed hardening and precheck with earlier tool
+  and PDK pins. Its area and timing are recorded in
+  [docs/verification.md](docs/verification.md#recorded-cmos5l-result-30-november-2026); the run
+  needs to be repeated with the current pins before those results are treated as current.
 - The Arty A7-35T bitstream was programmed and the OLED was verified on hardware. It displays
   `SPI DEMO` and continuously refreshed SPI traces that move from left to right; see
   [docs/arty_a7.md](docs/arty_a7.md).
-- The Docker dev image builds with LibreLane 3.1.0.dev4, its EDA toolchain, and `uv`;
-  `librelane --version` and `librelane --smoke-test` pass in the image. The LibreLane version
-  matches `scripts/tt_precheck.sh`.
+- The Docker dev image builds with LibreLane 3.1.0.dev8, its EDA toolchain, and `uv`;
+  `librelane --version` and `librelane --smoke-test` pass in the image. The image and
+  `scripts/tt_precheck.sh` share the current Tiny Tapeout IHP CMOS5L tool and PDK pins.
 
 Not yet verified or implemented:
 
+- A fresh Tiny Tapeout hardening and precheck with the current Dockerfile pins (LibreLane 3.1.0.dev8
+  and PDK commit `e73adb4045731ddec21634146d536380057f6a26`).
 - The bridge (`rtl/br_bridge.sv`) with its eFPGA and SRAM macro has been hardened with LibreLane on
   CMOS5L. A standalone four-client SRAM arbiter is now in RTL and simulation, but is not wired into
   that hardened bridge yet. Neither is in the submitted design. See

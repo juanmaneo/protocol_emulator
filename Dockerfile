@@ -8,7 +8,12 @@
 ARG SYSTEMC_VERSION=3.0.3
 ARG OCAML_VERSION=5.3.0
 ARG RUST_VERSION=1.100.0
-ARG LIBRELANE_VERSION=3.1.0.dev4
+ARG LIBRELANE_VERSION=3.1.0.dev8
+ARG IVERILOG_VERSION=13.0
+ARG IVERILOG_DEB_SHA256=888bca6b06289ea8b55368d43db38dc88932938319ab40d45a763ce5114e8505
+ARG TEST_PYTHON_VERSION=3.11.14
+ARG TT_SUPPORT_TOOLS_COMMIT=53ac72e47ea11d042505263ca35e0a7683d12a86
+ARG TT_PDK_VERSION=e73adb4045731ddec21634146d536380057f6a26
 ARG USER_UID=1000
 ARG USER_GID=1000
 # Spade lives on Codeberg. Both revisions are commit hashes, so a moved tag cannot change the build.
@@ -20,7 +25,6 @@ ARG VERYL_VERSION=0.23.0
 # Stage 1: pinned LibreLane runtime and its EDA tools
 # ---------------------------------------------------------------------------
 FROM ghcr.io/librelane/librelane:${LIBRELANE_VERSION} AS librelane
-RUN printf '%s\n' "$PATH" > /tmp/librelane-path
 
 FROM ghcr.io/astral-sh/uv:0.10.10 AS uv
 
@@ -66,18 +70,24 @@ FROM docker.io/library/debian:trixie-slim AS base
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG USER_UID
 ARG USER_GID
+ARG IVERILOG_VERSION
+ARG IVERILOG_DEB_SHA256
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git \
       build-essential cmake pkg-config zlib1g-dev libffi-dev libgmp-dev \
-      verilator iverilog yosys \
+      verilator yosys \
       dash zsh shellcheck shfmt \
       g++ clang clang-format clang-tidy \
       opam \
       musl-tools hyperfine \
       python3 python3-dev libssl-dev \
- && rm -rf /var/lib/apt/lists/*
+ && curl -fsSLo /tmp/iverilog.deb \
+      "https://github.com/TinyTapeout/iverilog/releases/download/v${IVERILOG_VERSION}/iverilog_${IVERILOG_VERSION}-1_amd64.deb" \
+ && printf '%s  %s\n' "${IVERILOG_DEB_SHA256}" /tmp/iverilog.deb | sha256sum -c - \
+ && apt-get install -y --no-install-recommends /tmp/iverilog.deb \
+ && rm -rf /var/lib/apt/lists/* /tmp/iverilog.deb
 
 # The user's UID/GID must match the host so bind-mounted files stay writable.
 RUN groupadd --gid "${USER_GID}" dev \
@@ -99,6 +109,15 @@ ARG RUST_VERSION
 ARG SPADE_REV
 ARG SWIM_REV
 ARG VERYL_VERSION
+ARG LIBRELANE_VERSION
+ARG TEST_PYTHON_VERSION
+ARG TT_SUPPORT_TOOLS_COMMIT
+ARG TT_PDK_VERSION
+
+ENV TT_SUPPORT_TOOLS_COMMIT=${TT_SUPPORT_TOOLS_COMMIT} \
+    TT_PDK_VERSION=${TT_PDK_VERSION} \
+    TT_LIBRELANE_VERSION=${LIBRELANE_VERSION} \
+    TT_TEST_PYTHON_VERSION=${TEST_PYTHON_VERSION}
 
 USER dev
 WORKDIR /home/dev
@@ -134,14 +153,23 @@ RUN opam install --yes bisect_ppx
 ENV PATH=/home/dev/.venv/bin:/home/dev/.cargo/bin:/home/dev/.opam/default/bin:$PATH
 
 USER root
+# tt-support-tools imports CairoSVG even when it only hardens. The Docker CLI lets LibreLane
+# launch its pinned tool container through a host-mounted Docker socket.
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends libcairo2 docker-cli \
+ && rm -rf /var/lib/apt/lists/*
+
 # /usr/local/lib is on the default linker search path of both g++ and clang++, so the
 # archive needs no -L flag in the SystemC build.
 COPY --from=libbacktrace-build /opt/libbacktrace/libstdc++_libbacktrace.a /usr/local/lib/
 
 # The pinned LibreLane image provides the verified tool versions and their runtime closure.
 # Its PATH is loaded by the entrypoint so LibreLane can find all EDA tools in this Debian image.
+# The PATH is checked in because a RUN in this image fails under podman: its /etc/group has
+# a line longer than Go's bufio.Scanner token limit. scripts/librelane-path matches the pinned
+# image's PATH, so update it together with LIBRELANE_VERSION.
 COPY --from=librelane /nix/store /nix/store
-COPY --from=librelane /tmp/librelane-path /opt/librelane/path
+COPY scripts/librelane-path /opt/librelane/path
 COPY --from=uv /uv /uvx /usr/local/bin/
 COPY scripts/dev-container-entrypoint.sh /usr/local/bin/dev-container-entrypoint
 USER dev
@@ -149,7 +177,8 @@ USER dev
 # cocotb and pytest for test/, at the versions pinned in test/requirements.txt, and the
 # Python linters and type checker for the same files, pinned in test/requirements-dev.txt
 COPY test/requirements.txt test/requirements-dev.txt /tmp/
-RUN uv venv --python /usr/bin/python3 /home/dev/.venv \
+RUN uv python install "${TEST_PYTHON_VERSION}" \
+ && uv venv --python "${TEST_PYTHON_VERSION}" /home/dev/.venv \
  && uv pip install --python /home/dev/.venv/bin/python \
       --requirements /tmp/requirements.txt --requirements /tmp/requirements-dev.txt
 

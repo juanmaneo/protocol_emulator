@@ -29,9 +29,7 @@ module arty_a7_top #(
   localparam int DEBUG_PHASE_BIT = 26;
 
   // Hold reset through configuration and keep this CDC synchronizer out of SRL extraction.
-  /* verilator lint_off PROCASSINIT */
   (* async_reg = "true", init = 4'b1111, keep = "true" *) logic [3:0] reset_pipe = '1;
-  /* verilator lint_on PROCASSINIT */
   logic reset;
   logic [DEBUG_PHASE_BIT:0] debug_count;
   logic [6:0] load_count;
