@@ -1,0 +1,5 @@
+; SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+; SPDX-License-Identifier: Apache-2.0
+(test
+ (name test_transpiler)
+ (libraries sv_transpiler))

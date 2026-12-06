@@ -91,6 +91,26 @@ docker run --rm -it --user "$(id -u):$(id -g)" \
 Build output from both languages goes under `target/`, so `cargo clean` removes it. The image
 sets `DUNE_BUILD_DIR` to `target/ocaml`. A `dune build` run outside the image must set it too.
 
+## OCaml SystemVerilog transpiler
+
+An experimental OCaml compiler lives in `ocaml/transpiler`. It parses a deliberately small
+SystemVerilog subset and emits Veryl or Spade source; unsupported constructs return an explicit
+error instead of being copied through with potentially changed semantics. The initial slice covers
+simple modules with scalar/packed ports, logic declarations, and continuous assignments. It does
+does not yet lower clocked processes, parameters, packages, signed ports, or signed arithmetic.
+
+From the `ocaml/` directory in the dev container:
+
+```sh
+opam exec -- dune build @all
+opam exec -- dune runtest
+opam exec -- dune exec ./transpiler/bin/main.exe -- veryl ../rtl/pe_alu_slice.sv ../target/pe_alu_slice.veryl
+```
+
+Spade lowering is currently limited to simple combinational modules with boolean ports and
+expressions. The transpiler is being expanded in small verified steps before it becomes the source
+of the separate `veryl/` and `spade/` implementations.
+
 ## Software models
 
 ```sh
