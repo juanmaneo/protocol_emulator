@@ -26,8 +26,8 @@ and `bit_period_off_by_one_fails_to_decode` (UART and RS-232).
 
 ## Start-up
 
-Cycles 1 to 6 after reset are pipeline fill (see [isa.md](isa.md)). The first pin change in
-the examples is at cycle 6 or later: the UART idles high at cycle 6, and SPI and I2C drive
+The pipeline fill is described in [isa.md](isa.md#4-pipeline). The first pin change in the
+examples is at cycle 6 or later: the UART idles high at cycle 6, and SPI and I2C drive
 their idle levels at cycle 7. A peer must ignore the pins before cycle 7.
 
 ## UART and RS-232
