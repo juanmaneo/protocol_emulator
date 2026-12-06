@@ -1,16 +1,21 @@
 # SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 # SPDX-License-Identifier: Apache-2.0
 
-# Runs every examples/*.hex on the Tiny Tapeout wrapper and checks each cycle against the
-# Rust CLI, which is the reference model. The CLI prints `cycle pc pins_out` per cycle and
-# stops at a trap with exit status 1. Build it first with `cargo build --locked`.
+# Runs every examples/*.hex on the Tiny Tapeout wrapper and checks each cycle
+# against the Rust CLI, which is the reference model. The CLI prints
+# `cycle pc pins_out` per cycle and stops at a trap with exit status 1. The
+# test builds it with `cargo build --locked`, so the CI job needs only a Rust
+# toolchain.
 
 import os
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
+from typing import cast
 
 import cocotb
 from cocotb.clock import Clock
+from cocotb.handle import HierarchyObject, LogicArrayObject, LogicObject
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -27,7 +32,43 @@ IMEM_WORDS = 64
 NOP_WORD = 0xE000
 
 
-def load_listing(path):
+@dataclass(frozen=True)
+class Ports:
+    # cocotb types every child of a HierarchyObject as a generic handle, so
+    # the ports are cast once here, where the top-level names are known.
+    clk: LogicObject
+    rst_n: LogicObject
+    ena: LogicObject
+    ui_in: LogicArrayObject
+    uo_out: LogicArrayObject
+    uio_in: LogicArrayObject
+    uio_out: LogicArrayObject
+
+    @classmethod
+    def of(cls, dut: HierarchyObject) -> "Ports":
+        return cls(
+            clk=cast(LogicObject, dut.clk),
+            rst_n=cast(LogicObject, dut.rst_n),
+            ena=cast(LogicObject, dut.ena),
+            ui_in=cast(LogicArrayObject, dut.ui_in),
+            uo_out=cast(LogicArrayObject, dut.uo_out),
+            uio_in=cast(LogicArrayObject, dut.uio_in),
+            uio_out=cast(LogicArrayObject, dut.uio_out),
+        )
+
+
+def build_rust_cli() -> None:
+    run = subprocess.run(
+        ["cargo", "build", "--locked", "--quiet"],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 0, f"cargo build failed: {run.stderr}"
+
+
+def load_listing(path: Path) -> list[int]:
     words = []
     for line in path.read_text().splitlines():
         code = line.split("#", 1)[0].strip()
@@ -37,7 +78,7 @@ def load_listing(path):
     return words + [NOP_WORD] * (IMEM_WORDS - len(words))
 
 
-def rust_trace(hex_path, pins):
+def rust_trace(hex_path: Path, pins: str) -> tuple[list[str], bool]:
     run = subprocess.run(
         [RUST_CLI, hex_path, str(CYCLES), pins],
         capture_output=True,
@@ -48,65 +89,77 @@ def rust_trace(hex_path, pins):
     return run.stdout.splitlines(), run.returncode == 1
 
 
-def observe(dut):
-    uio = int(dut.uio_out.value)
-    return (uio >> 1) & 1, uio >> 2, int(dut.uo_out.value)
+def observe(ports: Ports) -> tuple[int, int, int]:
+    uio = int(ports.uio_out.value)
+    return (uio >> 1) & 1, uio >> 2, int(ports.uo_out.value)
 
 
-async def reset_and_load(dut, words, pins):
+async def reset_and_load(ports: Ports, words: list[int], pins: str) -> None:
     # Leave the ReadOnly phase of the previous check before driving any input.
-    await FallingEdge(dut.clk)
-    dut.ena.value = 1
-    dut.rst_n.value = 0
-    dut.uio_in.value = 0
-    dut.ui_in.value = 0
-    await ClockCycles(dut.clk, 2)
+    await FallingEdge(ports.clk)
+    ports.ena.value = 1
+    ports.rst_n.value = 0
+    ports.uio_in.value = 0
+    ports.ui_in.value = 0
+    await ClockCycles(ports.clk, 2)
 
-    # Load high byte, then low byte, for each word. Inputs change on the falling edge, so
-    # each rising edge samples a stable value.
-    await FallingEdge(dut.clk)
-    dut.rst_n.value = 1
-    dut.uio_in.value = 1
+    # Load high byte, then low byte, for each word. Inputs change on the
+    # falling edge, so each rising edge samples a stable value.
+    await FallingEdge(ports.clk)
+    ports.rst_n.value = 1
+    ports.uio_in.value = 1
     for word in words:
-        dut.ui_in.value = word >> 8
-        await FallingEdge(dut.clk)
-        dut.ui_in.value = word & 0xFF
-        await FallingEdge(dut.clk)
+        ports.ui_in.value = word >> 8
+        await FallingEdge(ports.clk)
+        ports.ui_in.value = word & 0xFF
+        await FallingEdge(ports.clk)
 
     # The core starts at the next rising edge, which is cycle 1.
-    dut.uio_in.value = 0
-    dut.ui_in.value = int(pins, 16)
+    ports.uio_in.value = 0
+    ports.ui_in.value = int(pins, 16)
 
 
-async def check_run(dut, name, words, pins):
+async def check_run(ports: Ports, name: str, words: list[int], pins: str) -> None:
     expected, rust_trapped = rust_trace(EXAMPLES / name, pins)
-    assert rust_trapped or len(expected) == CYCLES, f"{name} pins={pins}: short Rust trace"
-    await reset_and_load(dut, words, pins)
+    assert rust_trapped or len(expected) == CYCLES, (
+        f"{name} pins={pins}: short Rust trace"
+    )
+    await reset_and_load(ports, words, pins)
 
     for cycle, line in enumerate(expected, start=1):
-        await RisingEdge(dut.clk)
+        await RisingEdge(ports.clk)
         await ReadOnly()
-        trap, pc, pins_out = observe(dut)
-        assert not trap, f"{name} pins={pins}: DUT trapped at cycle {cycle}, Rust did not"
+        trap, pc, pins_out = observe(ports)
+        assert not trap, (
+            f"{name} pins={pins}: DUT trapped at cycle {cycle}, Rust did not"
+        )
         got = f"{cycle} {pc:02X} {pins_out:02X}"
-        assert got == line, f"{name} pins={pins}: cycle {cycle} DUT {got!r}, Rust {line!r}"
+        assert got == line, (
+            f"{name} pins={pins}: cycle {cycle} DUT {got!r}, Rust {line!r}"
+        )
 
     if rust_trapped:
-        await RisingEdge(dut.clk)
+        await RisingEdge(ports.clk)
         await ReadOnly()
-        trap, _, _ = observe(dut)
-        assert trap, f"{name} pins={pins}: Rust trapped after cycle {len(expected)}, DUT did not"
+        trap, _, _ = observe(ports)
+        assert trap, (
+            f"{name} pins={pins}: Rust trapped after cycle {len(expected)}, DUT did not"
+        )
 
-    dut._log.info(f"{name} pins={pins}: {len(expected)} cycles match, trap={rust_trapped}")
-
+    cocotb.log.info(
+        f"{name} pins={pins}: {len(expected)} cycles match, trap={rust_trapped}"
+    )
 
 
 @cocotb.test()
-async def examples_match_rust_model(dut):
-    assert RUST_CLI.exists(), f"missing {RUST_CLI}; run `cargo build --locked` first"
-    cocotb.start_soon(Clock(dut.clk, 10, unit="ns").start())
+async def examples_match_rust_model(dut: HierarchyObject) -> None:
+    build_rust_cli()
+    assert RUST_CLI.exists(), f"cargo build did not produce {RUST_CLI}"
+    ports = Ports.of(dut)
+    # Clock.start() runs its own driver task in cocotb 2.x.
+    Clock(ports.clk, 10, unit="ns").start()
 
     for hex_path in sorted(EXAMPLES.glob("*.hex")):
         words = load_listing(hex_path)
         for pins in PINS:
-            await check_run(dut, hex_path.name, words, pins)
+            await check_run(ports, hex_path.name, words, pins)
