@@ -1,9 +1,16 @@
 /target
 _build/
 bisect*.coverage
-__pycache__/
+.DS_Store
+.idea
+*.vcd
 *.fst
 *.fst.hier
+runs
+tt_submission
+src/user_config.json
+src/config_merged.json
+__pycache__/
 test/sim_build
 test/results.xml
 test/gate_level_netlist.v
