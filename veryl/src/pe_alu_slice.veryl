@@ -1,0 +1,26 @@
+module pe_alu_slice (
+    fn  : input  logic<3>,
+    r   : input  logic<4>,
+    s   : input  logic<4>,
+    cin : input  logic   ,
+    f   : output logic<4>,
+    cout: output logic   ,
+) {
+    var s_inv  : logic<4>;
+    var sum    : logic<5>;
+    var f_logic: logic<4>;
+
+    assign s_inv   = if (((fn == pe_pkg::ALU_SUB) || (fn == pe_pkg::ALU_SBC))) ? ~s : s;
+    assign sum     = (({1'b0, r} + {1'b0, s_inv}) + {4'b0, cin});
+    assign f_logic = if ((fn == pe_pkg::ALU_AND)) ?
+        (r & s)
+    : if ((fn == pe_pkg::ALU_OR)) ?
+        (r | s)
+    : if ((fn == pe_pkg::ALU_XOR)) ?
+        (r ^ s)
+    :
+        (r & ~s)
+    ;
+    assign f       = if (fn[2]) ? f_logic : sum[3:0];
+    assign cout    = if (fn[2]) ? cin : sum[4];
+}
