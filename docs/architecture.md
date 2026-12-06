@@ -1,96 +1,178 @@
-# Architecture proposal: 32-bit cascadable fabric
+# Proposed architecture: 32-bit cascadable fabric
 
-Status: proposal. Nothing in this document is implemented, and the submitted design in
-`rtl/` and `tiny_tapeout/` is unchanged. Each number is marked as **measured** (from
-[verification.md](verification.md)), **derived** (arithmetic on measured numbers), or
-**assumed** (a guess that must be replaced by a measurement).
+This is a proposal. Nothing here is in `tiny_tapeout/`, which still holds the submitted core.
+The only new hardware is the bridge fabric in `rtl/br_efpga.sv` and `rtl/br_sram.sv`. Neither
+has been through the flow.
 
-## Current design (measured)
+## Current core
 
-| Property | Value | Source |
+[isa.md](isa.md) defines the core. The numbers below come from
+[verification.md](verification.md#recorded-cmos5l-result-30-november-2026).
+
+| Property | Value |
+| --- | --- |
+| Datapath | 8 bits: two 4-bit slices (`SLICES = 2`) |
+| Registers | 8 of 8 bits |
+| Instruction memory | 64 words of 16 bits, flip-flops |
+| Standard-cell area | 147,467 µm² |
+
+I call this the tiny CPU. It is the unit the 32-bit machine is built from.
+
+## Target
+
+Four tiny CPUs form the 32-bit CPU in the middle. Four TPU blocks sit at the corners, and four
+bridges sit between them. Each bridge is a small eFPGA with some SRAM.
+
+```text
++---------------+        +---------------+        +---------------+
+|    TPU 0      |<------>| North bridge  |<------>|    TPU 1      |
++---------------+        +---------------+        +---------------+
+                                 ^
+                                 v
++---------------+        +---------------+        +---------------+
+| East bridge   |<------>|  32-bit CPU   |<------>| West bridge   |
++---------------+        +---------------+        +---------------+
+                                 ^
+                                 v
++---------------+        +---------------+        +---------------+
+|    TPU 2      |<------>| South bridge  |<------>|    TPU 3      |
++---------------+        +---------------+        +---------------+
+```
+
+The pieces:
+
+- **32-bit CPU.** Four identical tiny CPUs, each with an 8-bit datapath, running in lock-step.
+  Each one holds its own copy of the program unless the open decision below says otherwise.
+- **Bridges.** Each bridge is an eFPGA plus a 64 × 16 SRAM. The fabric is LUT4 cells, a switch
+  matrix and a scan-loaded configuration. LUT inputs read the registered LUT value, so the fabric
+  has no combinational loop. A LUT-to-LUT path costs one cycle.
+- **TPU blocks.** Designed in this project. Their function is not defined yet.
+- **Cascading.** Several of these chained together, in the spirit of the LIP6 TSAR project.
+- **Clock.** [info.yaml](../tiny_tapeout/info.yaml) says 10 MHz, and
+  [config.json](../tiny_tapeout/src/config.json) sets a 20 ns period, which is 50 MHz. The two
+  have to agree before any timing claim is made, and the flow has to be rerun after the change.
+
+The bridges are internal. The Tiny Tapeout template fixes the pin map, so they cannot have pins
+of their own.
+
+## Grid routing
+
+The four tiny CPUs sit in a U. CPU 0 holds bits 7:0, CPU 1 bits 15:8, CPU 2 bits 23:16 and
+CPU 3 bits 31:24. The open side of the U faces the E bridge, and the top, right and bottom
+sides face the N, W and S bridges. The middle is empty, so the bridge wiring has room.
+
+```text
++----------------------+                    +----------------------+
+|  tiny CPU 0          |<------ L1 -------->|  tiny CPU 1          |
+|  bits 7:0            |                    |  bits 15:8           |
++----------------------+                    +----------------------+
+                                                     ^
+                                                     |
+                                                    L2
+                                                     |
+                                                     v
++----------------------+                    +----------------------+
+|  tiny CPU 3          |<------ L3 -------->|  tiny CPU 2          |
+|  bits 31:24          |                    |  bits 23:16          |
++----------------------+                    +----------------------+
+```
+
+The links:
+
+| Link | Bit boundary | What crosses it |
 | --- | --- | --- |
-| Datapath | 8 bits: `SLICES = 2` slices of 4 bits | `rtl/protocol_emulator.sv`, `main.rs` |
-| Registers | 8 × datapath width | `rtl/pe_pkg.sv` (`NUM_REGS = 8`) |
-| Instruction memory | 64 × 16 bits, flip-flops | `rtl/pe_pkg.sv` (`IMEM_WORDS = 64`) |
-| Pipeline | 5 stages | `docs/isa.md` |
-| Standard-cell area | 147,467 µm² | [verification.md](verification.md) |
-| Core area (8×4 tiles) | 1,208,170 µm² | [verification.md](verification.md) |
+| L1 | CPU 0 and CPU 1, bits 7 and 8 | carry, shift bits, zero and flag return |
+| L2 | CPU 1 and CPU 2, bits 15 and 16 | the same set |
+| L3 | CPU 2 and CPU 3, bits 23 and 24 | the same set |
 
-The datapath is 8 bits, not 16 bits as earlier described.
+Each link has these wires:
 
-## Proposed target
+| Wires | Direction | Source in `rtl/protocol_emulator.sv` |
+| --- | --- | --- |
+| 1 carry | towards CPU 3 | `carry[k]` |
+| 4 shift | both ways (ALU and Q, left and right) | `alu_f << 1`, `alu_f >> 1`, `q << 1`, `q >> 1` |
+| 1 zero, reduced | towards CPU 3 | `zf_n = (alu_f == '0)`, ANDed along the chain |
+| 2 flag return | towards CPU 0 | global C (`alu_cout`) and global Z, sent back to every cell |
 
-The design goal, as stated by the owner:
+That is 8 wires per link, 24 for the whole U. The carry runs once from CPU 0 to CPU 3, and the
+carry-out of CPU 3 is the C flag. Every cell needs the same C and Z, because every cell has to
+take the same branch. The flag return is how that happens.
 
-- **32-bit CPU.** Replace the 2-slice datapath with a 32-bit datapath. The wording "4 slices in a
-  square matrix" is read here as four 8-bit slices in a 2 × 2 arrangement (4 × 8 = 32). This
-  reading is not confirmed. Eight 4-bit slices would also give 32 bits, but they do not form a
-  square matrix.
-- **Fabric.** Four TPU blocks (new, to be designed) at the corners, four bridges (North, East,
-  South, West) with SRAM, and the CPU at the centre:
+Shared buses run along the U as well:
 
-  ```text
-  +---------------+        +---------------+        +---------------+
-  |   TPU 0       |<------>| North Bridge  |<------>|   TPU 1       |
-  +---------------+        +---------------+        +---------------+
-                                   ^
-                                   v
-  +---------------+        +---------------+        +---------------+
-  | East Bridge   |<------>|  32-bit CPU   |<------>| West Bridge   |
-  +---------------+        +---------------+        +---------------+
-                                   ^
-                                   v
-  +---------------+        +---------------+        +---------------+
-  |   TPU 2       |<------>| South Bridge  |<------>|   TPU 3       |
-  +---------------+        +---------------+        +---------------+
-  ```
+| Bus | Wires | Reaches |
+| --- | ---: | --- |
+| `pins_in` | 8 | every cell, for `JMP` and `WAIT` conditions; CPU 0 also takes it for `IN` |
+| `pins_out` | 8 | driven by CPU 0 only, since `OUT` reads bits 7:0 |
+| Instruction memory write port | 16 data, 6 address, 1 enable | every cell's copy of the program |
 
-- **Bridges.** Each bridge is a small eFPGA (LUT fabric with routing and configuration) plus SRAM.
-  None of this exists in the repository. Designing it is a large task.
-- **Cascadable,** in the spirit of the LIP6 TSAR project: several tiles can be chained.
-- **Clock.** `tiny_tapeout/info.yaml` says 10 MHz and `config.json` sets a 20 ns period
-  (50 MHz). The period must be settled and the flow rerun before any timing claim.
+Two details follow from the ISA. `IN` and `LDI` write the full 32-bit register. CPU 0 takes the
+8-bit value and CPUs 1 to 3 write zeros, so every cell still performs a write.
 
-## Area estimate
+The carry now ripples through eight nibble slices in one EX cycle, and the zero reduction and
+flag return follow in the same cycle. The current core ripples through two. This combined path
+decides whether the clock target holds, so it is the first timing number to measure.
 
-All figures are in µm². They are estimates only, to test whether the proposal fits.
+## Area
+
+Figures are in µm². "Measured" means it came out of the flow. "Derived" means arithmetic on
+measured or sourced numbers. "Assumed" means a guess to be replaced.
 
 | Item | Estimate | Basis |
 | --- | ---: | --- |
-| Usable area at 60% density | 724,902 | derived: 0.60 × core |
-| Usable area at 80% density | 966,536 | derived: 0.80 × core |
-| Current design | 147,467 | measured |
-| 64 × 16 instruction flops | ~50,000 | derived from the mapped sequential average (~49 µm² per cell) |
-| 8 × 8 register flops | ~3,100 | derived: 64 bits at ~49 µm² |
-| 64 × 32 instruction flops | ~100,000 | derived: 2,048 bits at ~49 µm² |
-| 64 × 32 instruction SRAM | ~30,500 | derived: two `RM_IHPSG13_1P_64x16_c2` (15,240 each) |
-| 8 × 32 register flops | ~12,500 | derived: 256 bits at ~49 µm² |
-| Rest of CPU (ALU, pipeline, muxes), today | ~94,000 | derived: 147,467 − 50,000 − 3,100 |
-| Rest of CPU, 32-bit | 94,000–188,000 | **assumed**: between 1× and 2× today |
-| Four bridges, 16 LUT4s each | 256,000–384,000 | **assumed**: 4,000–6,000 µm² per LUT4 |
-| Four bridge SRAMs, 64 × 16 | 60,960 | derived: 4 × 15,240 |
+| Usable area at 60% density | 724,902 | derived: 0.60 × 1,208,170 (core) |
+| Usable area at 80% density | 966,536 | derived: 0.80 × 1,208,170 |
+| One tiny CPU, standard cells | 147,467 | measured, 30 November 2026 run |
+| Instruction memory flops in one CPU (64 × 16) | about 50,176 | derived: 1,024 × 49 µm² (mapped average) |
+| Instruction memory SRAM in one CPU (64 × 16) | 15,240 | macro size in [verification.md](verification.md#sram), not checked |
+| One tiny CPU, SRAM instruction memory | about 112,531 | derived: 147,467 − 50,176 + 15,240. Upper bound, since the read mux stays |
+| Four tiny CPUs, flop instruction memory | 589,868 | derived: 4 × 147,467. Upper bound, since nothing is shared |
+| Four tiny CPUs, SRAM instruction memory | 450,124 | derived: 4 × 112,531 |
+| Four bridge SRAMs (64 × 16) | 60,960 | derived: 4 × 15,240 |
+| One bridge fabric | not known | 2,322 generic cells for `N_LUT = 8`; no mapped area yet |
 
-The 32-bit CPU alone comes to roughly 137,000–300,500 µm² (SRAM or flop instruction memory).
-With the four bridges (256,000–384,000 for LUTs plus 60,960 for SRAM), the total is roughly
-454,000–745,000 µm². The low end fits the 724,902 µm² usable at 60% density. The high end fits
-only at about 80% density (966,536 µm²). Routing, bridge configuration storage and the TPUs are
-not included, so the real total will be higher. The bridge LUT cost decides which end applies.
+Four tiny CPUs give exactly the 32-bit register file: 4 × 8 registers × 8 bits is the same 256
+bits as 8 × 32. So the registers do not widen. The cost is four copies of the decoder, program
+counter and instruction memory.
 
-## Decisions and open questions
+The bridge fabric is the only new block that has been synthesised. Yosys reports 2,322 generic
+cells for `br_efpga` with `N_EXT = 8`, `N_LUT = 8` and `N_OUT = 8`. Of those, 680 are flops:
+672 hold the configuration (the scan chain and the active copy) and 8 are LUT output registers.
+A cell count is not an area. It has to go through the IHP mapping first.
+
+Totals for the four CPUs and the four bridge SRAMs, without the fabrics, TPUs or routing:
+
+| Option | Four CPUs | Four bridge SRAMs | Total | Left at 60% | Left at 80% |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Flop instruction memory | 589,868 | 60,960 | 650,828 | 74,074 | 315,708 |
+| SRAM instruction memory | 450,124 | 60,960 | 511,084 | 213,818 | 455,452 |
+
+Reading the table: the flop version fits at 60% density, but only 74,074 µm² is left for four
+bridge fabrics, four TPUs and routing. At 80% there is 315,708 µm² left. The SRAM version leaves
+213,818 µm² at 60%, but it depends on the 15,240 µm² macro, which has not been checked for CMOS5L.
+
+Sharing one program counter, decoder and instruction memory across the four cells would remove
+three copies of the 50,176 µm² flop memory, about 150,528 µm². That is the main reason to
+consider a shared fetch block.
+
+## Open decisions
 
 | Question | Why it matters |
 | --- | --- |
-| Is the 32-bit datapath four 8-bit slices (2 × 2), or eight 4-bit slices? | Sets the ALU and register width. |
-| Instruction memory: flops (~100,000) or SRAM (~30,500)? | Largest single area choice. SRAM needs one-cycle read changes (see [verification.md](verification.md)). |
-| LUT4s per bridge, and SRAM size per bridge? | The bridge LUT cost is the largest unmeasured number. |
-| What do the TPU blocks do? | Not yet defined; they are new designs. |
-| Which clock target: 10 MHz or 50 MHz? | Changes the timing budget. Requires a flow rerun. |
-| Tile budget: is this the full 8×4 design, or a subset? | Sets the usable area. |
+| Four lock-step CPUs, or one shared fetch block? | Four copies cost about 150,000 µm² more of flops. Shared fetch needs a control block the grid does not have yet. This doc assumes four copies. |
+| Instruction memory: flops or SRAM? | The largest single area choice. The SRAM read is registered, so the fetch path has to allow for one more cycle. |
+| Flag return timing | C and Z go forward and back in one EX cycle. The length of that path is not measured yet. |
+| LUT4s and SRAM per bridge | Sets the fabric size, and so the bridge area, which is the biggest unmeasured number. |
+| Where the bridges get pins | `pins_in` and `pins_out` run along the U. A bridge needs one of those buses. |
+| What the TPU blocks do | Not defined yet. |
+| 10 MHz or 50 MHz | Sets the timing budget and needs a flow rerun. |
+| Full 8 × 4 tile budget or a subset | Sets the usable area. |
 
 ## Next steps
 
-1. Measure one bridge (8 LUT4s, routing, one 64 × 16 SRAM) through LibreLane with the IHP PDK
-   pinned by the Tiny Tapeout precheck. This replaces the 4,000–6,000 µm² assumption.
-2. Define the TPU blocks and the bridge configuration format.
-3. Fix the clock target, then rerun the hardening flow.
-4. Only then change the RTL, starting with the 32-bit datapath.
+1. Confirm that the tiny CPU is the 8-bit core (two nibble slices), and that the four of them run
+   in lock-step.
+2. Map one bridge through LibreLane with the IHP PDK. That replaces the cell count with an area.
+3. Define the TPU blocks and the bridge configuration format.
+4. Pick the clock target and rerun the hardening flow.
+5. Change the RTL to a 32-bit grid only after the steps above.
