@@ -245,10 +245,24 @@ Sharing one program counter, decoder and instruction memory across the four cell
 three copies of the 50,176 µm² flop memory, about 150,528 µm². That is the main reason to
 consider a shared fetch block.
 
+## Placement rules
+
+The partitioner in `crates/partitioner` places software on this grid. Two rules come from the
+hardware and are not open:
+
+- A program has at most 64 words, the instruction memory of one tiny CPU. The assembler rejects a
+  longer one.
+- Only tiny CPU 0 drives `pins_out` and takes `pins_in` for `IN`. A program that uses `OUT` or
+  `IN` therefore has to sit on CPU 0. Two such programs cannot share the grid.
+
+The second rule means one pin-driving program at a time, which most of the examples are. That is
+the main limit on how much the grid can run in parallel. See the open decisions below.
+
 ## Open decisions
 
 | Question | Why it matters |
 | --- | --- |
+| Pin-driving programs on one grid | Only CPU 0 drives the pins, so the grid runs one `OUT` program at a time. Most examples use `OUT`. Options: give every CPU a pin bus, or accept it. |
 | Four lock-step CPUs, or one shared fetch block? | Four copies cost about 150,000 µm² more of flops. Shared fetch needs a control block the grid does not have yet. This doc assumes four copies. |
 | Instruction memory: flops or SRAM? | The largest single area choice. Flops do not fit at 80% density with the bridge fabrics. The SRAM read is registered, so the fetch path has to allow for one more cycle. |
 | Density target and bridge size | Four bridge fabrics take 348,640 µm². Lowering `N_LUT`, or using fewer bridges, is the lever. Density is set by the flow config. |

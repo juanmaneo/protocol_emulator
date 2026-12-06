@@ -83,7 +83,8 @@ lists the repository tasks, and `cargo xtask examples` regenerates the `.hex` li
 - [docs/verification.md](docs/verification.md): every check, its gate and its command.
 - [docs/arty_a7.md](docs/arty_a7.md): the Arty A7-35T test board and the FPGA flow.
 - [docs/benchmark.md](docs/benchmark.md): speed of the Rust and OCaml models.
-- [docs/architecture.md](docs/architecture.md): proposal for a 32-bit grid of four tiny CPUs with eFPGA bridges and TPU blocks. Not implemented.
+- [docs/architecture.md](docs/architecture.md): proposal for a 32-bit grid of four tiny CPUs with eFPGA bridges and eTPUs. Not implemented.
+- `crates/partitioner`: places software on that grid and writes the placement, routes and per-CPU listings. The checks are in [docs/verification.md](docs/verification.md#partitioner).
 - [tiny_tapeout/docs/info.md](tiny_tapeout/docs/info.md): the Tiny Tapeout datasheet, including
   how a program is loaded.
 
@@ -102,9 +103,11 @@ Verified:
 
 Not yet verified or implemented:
 
-- The bridge eFPGA (`rtl/br_efpga.sv`) and SRAM model (`rtl/br_sram.sv`) pass `scripts/sv_check.sh`
-  in simulation only. They are not in the submitted design, and they have not been through LibreLane.
-- The bridge SRAM is modelled on the CMOS5L macro `RM_IHPSG13_1P_64x16_c2`, which is checked against the PDK datasheet and LEF. It is not yet instantiated. See [docs/verification.md](docs/verification.md#sram).
+- The bridge (`rtl/br_bridge.sv`) with its eFPGA and SRAM macro has been hardened with LibreLane on
+  CMOS5L. It is not in the submitted design. See [docs/verification.md](docs/verification.md#bridge-fabric).
+- The eTPU has no RTL yet, and the grid is not in RTL.
+- The partitioner places programs and buffers, but it is not tied to the RTL, so its cost figures are
+  estimates until the grid is built.
 - The clock is a working 50 MHz target (`config.json` sets a 20 ns period). The final value comes from the worst path after place and route.
 - The NIC100 Ethernet demo is not implemented; the current Arty top leaves JA/JB unused.
 

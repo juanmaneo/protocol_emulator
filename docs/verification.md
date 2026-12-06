@@ -8,6 +8,7 @@ are the conformance vectors. The checks run in the dev container (see the
 | --- | --- | --- | --- |
 | Rust tests | `cargo test` | ISA, pipeline, CLI, examples, protocol models | all pass |
 | Rust coverage | `cargo xtask coverage` | `crates/protocol_emulator/src/` | 100% lines, regions and functions |
+| Partitioner tests | `cargo test -p partitioner` | placement, cost and search on the grid in [architecture.md](architecture.md) | all pass, clippy clean |
 | OCaml tests | `cd ocaml && dune test --force` | ISA, slices, pipeline, CLI | all pass |
 | OCaml coverage | `scripts/coverage_ocaml.sh` | `src/`, `bin/`, `hardcaml/src/` and `hardcaml/bin/`, except `hardcaml/src/ports.ml` | 100% of every file and the project, no zero-count point |
 | Cross-model traces | `scripts/diff_traces.sh` | Rust, OCaml, Hardcaml and SystemC | stdout, stderr and exit status identical to Rust |
@@ -33,6 +34,13 @@ are the conformance vectors. The checks run in the dev container (see the
 - `crates/protocol_emulator/tests/examples.rs`: every `examples/*.hex` must equal the assembly of its `.asm`.
 - `crates/protocol_emulator/tests/proto_*.rs`: one file per protocol, checked cycle by cycle
   (see [protocols.md](protocols.md)).
+
+## Partitioner
+
+- `crates/partitioner/src/`: the grid, the task graph, the cost rules, the greedy placement, the
+  local search and the text output. Unit tests sit beside each module.
+- `crates/partitioner/tests/grid.rs`: whole programs on the grid. It checks the 64-word limit and
+  the CPU-0 pin rule, and that the listing runs on the core model the same as `examples/uart_tx.hex`.
 
 ## OCaml model
 
