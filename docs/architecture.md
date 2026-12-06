@@ -1,7 +1,8 @@
 # Proposed architecture: 32-bit cascadable fabric
 
 This is a proposal. Nothing here is in `tiny_tapeout/`, which still holds the submitted core.
-The bridge (`rtl/br_bridge.sv`) has been hardened with LibreLane. The eTPU has no RTL yet.
+The bridge (`rtl/br_bridge.sv`) and one eTPU (`rtl/etpu.sv`) have been hardened with LibreLane.
+The grid is not in RTL yet.
 
 ## Current core
 
@@ -96,8 +97,8 @@ buses along the U, which is an open decision below.
 ## eTPU
 
 An eTPU is a small tensor unit for inference. It is a matrix multiplier with a sequencer around
-it. The first version is small enough to fit next to a bridge, and every number in the spec below
-is a proposal until a LibreLane run of one eTPU replaces the area guess.
+it. The first version is small enough to fit next to a bridge. The area and timing come from a
+LibreLane run of one eTPU, and the rest of the spec is still a proposal.
 
 The first version keeps the matrix unit and drops the rest:
 
@@ -124,7 +125,7 @@ The spec, with each number marked by where it came from:
 | Scalar unit | the sequencer: loop counts and addresses | proposal |
 | Memory | none of its own. Reads and writes go through a bridge | owner: the SRAM is reachable only from the bridge next to it |
 | Throughput | 4 MACs per cycle, 8 ops per cycle; 400 MOPS at 50 MHz | derived, optimistic: the bridge SRAM read is one 16-bit word, so operand bandwidth limits this |
-| Area | about 20,000 µm² each | assumed, not hardened. Replace with a LibreLane run of one eTPU |
+| Area | 54,013 µm² each | measured, standard cells only, generic SDC. See [verification.md](verification.md#etpu-hardening) |
 
 Each eTPU touches two bridges. eTPU 0 reaches the North and East bridges, eTPU 1 the North and
 West, eTPU 2 the South and East, and eTPU 3 the South and West. Every bridge touches the CPU and
@@ -210,8 +211,8 @@ measured or sourced numbers. "Assumed" means a guess to be replaced.
 | Four bridge SRAMs (64 × 16) | 60,960 | derived: 4 × 15,240, same datasheet |
 | One bridge fabric, with the SRAM macro's standard cells | 87,160 | measured: LibreLane on CMOS5L ([verification.md](verification.md#fabric-with-the-sram-macro)) |
 | Four bridge fabrics | 348,640 | derived: 4 × 87,160. The fabric-only run gives 85,754, so this is slightly high |
-| One eTPU | about 20,000 | assumed, not hardened |
-| Four eTPUs | about 80,000 | derived: 4 × 20,000 |
+| One eTPU | 54,013 | measured, LibreLane on CMOS5L ([verification.md](verification.md#etpu-hardening)) |
+| Four eTPUs | 216,052 | derived: 4 × 54,013 |
 
 Four tiny CPUs give exactly the 32-bit register file: 4 × 8 registers × 8 bits is the same 256
 bits as 8 × 32. So the registers do not widen. The cost is four copies of the decoder, program
@@ -221,25 +222,20 @@ Each bridge has 680 flops, 672 of them holding the configuration and 8 LUT outpu
 bridge is hardened with the real SRAM macro. The run used the generic SDC, so the timing is not
 final.
 
-Totals, before and after the bridge fabrics. The SRAM and flop columns are the CPUs and their
-memory:
+Totals for the whole grid, in µm²:
 
-| Option | Four CPUs | Four bridge SRAMs | Four bridge fabrics | Total | Left at 60% | Left at 80% |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Flop instruction memory | 589,868 | 60,960 | 348,640 | 999,468 | −274,566 | −32,932 |
-| SRAM instruction memory | 450,124 | 60,960 | 348,640 | 859,724 | −134,822 | 106,812 |
+| Option | Four CPUs | Four bridge SRAMs | Four bridge fabrics | Four eTPUs | Total | Left at 60% | Left at 80% |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Flop instruction memory | 589,868 | 60,960 | 348,640 | 216,052 | 1,215,520 | −490,618 | −248,984 |
+| SRAM instruction memory | 450,124 | 60,960 | 348,640 | 216,052 | 1,075,776 | −350,874 | −109,240 |
 
-Adding the eTPUs at the assumed 80,000 µm²:
+With one eTPU the SRAM option leaves 52,799 µm² at 80%. Two eTPUs miss by 1,214 µm². The
+flop option misses at both densities, even with one eTPU. These are derived sums, not a place and
+route of the whole grid.
 
-| Option | Left at 60% | Left at 80% |
-| --- | ---: | ---: |
-| Flop instruction memory | −354,566 | −112,932 |
-| SRAM instruction memory | −214,822 | 26,812 |
-
-Reading the tables: the grid does not fit at 60% density under either option. At 80% the flop
-version does not fit even without the eTPUs. The SRAM version fits at 80% without the eTPUs, with
-106,812 µm² left for routing. With four eTPUs that falls to 26,812 µm², which is too little for
-routing. The eTPU figure is an assumption, so this conclusion depends on it.
+Reading the table: the grid does not fit at 60% density under either option. At 80% it fits only
+with the SRAM option and at most one eTPU. The eTPU figure is measured, so this is now a real
+limit and not an estimate.
 
 Sharing one program counter, decoder and instruction memory across the four cells would remove
 three copies of the 50,176 µm² flop memory, about 150,528 µm². That is the main reason to
@@ -266,7 +262,8 @@ the main limit on how much the grid can run in parallel. See the open decisions 
 | Four lock-step CPUs, or one shared fetch block? | Four copies cost about 150,000 µm² more of flops. Shared fetch needs a control block the grid does not have yet. This doc assumes four copies. |
 | Instruction memory: flops or SRAM? | The largest single area choice. Flops do not fit at 80% density with the bridge fabrics. The SRAM read is registered, so the fetch path has to allow for one more cycle. |
 | Density target and bridge size | Four bridge fabrics take 348,640 µm². Lowering `N_LUT`, or using fewer bridges, is the lever. Density is set by the flow config. |
-| How many eTPUs | Four at the assumed size use about 80,000 µm². Two, or one, would leave room for routing. |
+| How many eTPUs | Four measured eTPUs take 216,052 µm². One fits at 80% with the SRAM option, two miss by 1,214 µm². |
+| eTPU timing path | The worst path runs from `op_data` through the multiply and the accumulate, in one cycle, into `acc`. It arrives at 15.6 ns in the slow corner, 4 ns of which is the generic input delay. An input register would split it, at the cost of one cycle of latency in the RTL and the Rust model. |
 | eTPU operand path | The eTPU has no memory of its own. The bridge fabric has to carry its operands, and that design is not started. |
 | Where the bridges get pins | `pins_in` and `pins_out` run along the U. A bridge needs one of those buses. |
 | Flag return timing | C and Z go forward and back in one EX cycle. The length of that path is not measured yet. |
@@ -277,8 +274,7 @@ the main limit on how much the grid can run in parallel. See the open decisions 
 
 1. Decide the area question: instruction memory, density, bridge size and eTPU count. The table
    above says the current plan does not fit at 60%.
-2. Harden one eTPU with LibreLane to replace the assumed 20,000 µm².
-3. Design the eTPU operand path through the bridge fabric.
-4. Decide whether the four tiny CPUs each carry a full program memory, or share one fetch block.
-5. Harden the grid and set the clock from the worst post-route path.
-6. Change the RTL to a 32-bit grid only after the steps above.
+2. Design the eTPU operand path through the bridge fabric.
+3. Decide whether the four tiny CPUs each carry a full program memory, or share one fetch block.
+4. Harden the grid and set the clock from the worst post-route path.
+5. Change the RTL to a 32-bit grid only after the steps above.

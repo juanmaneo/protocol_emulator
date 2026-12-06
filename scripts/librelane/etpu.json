@@ -1,0 +1,15 @@
+{
+  "DESIGN_NAME": "etpu",
+  "VERILOG_FILES": ["dir::../../rtl/etpu.sv"],
+  "PDK": "ihp-sg13cmos5l",
+  "STD_CELL_LIBRARY": "sg13cmos5l_stdcell",
+  "CLOCK_PORT": "clk",
+  "CLOCK_PERIOD": 20,
+  "FP_SIZING": "relative",
+  "FP_CORE_UTIL": 40,
+  "PL_TARGET_DENSITY_PCT": 60,
+  "RUN_LINTER": 0,
+  "RUN_KLAYOUT_XOR": 0,
+  "RUN_KLAYOUT_DRC": 1,
+  "KLAYOUT_DRC_RUNSET": "pdk_dir::libs.tech/klayout/tech/drc/ihp-sg13cmos5l.drc"
+}

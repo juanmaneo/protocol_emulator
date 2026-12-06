@@ -190,6 +190,28 @@ port. The worst setup path is therefore the combinational `ext_in` to `ext_out` 
 switch matrix, not a clock limit. Register-to-register paths arrive in about 4.6 ns against a 20 ns
 period. A real SDC for the grid will replace these constraints.
 
+## eTPU hardening
+
+`rtl/etpu.sv` was hardened alone with LibreLane 3.1.0.dev4 on the CMOS5L PDK. The config is
+`scripts/librelane/etpu.json`, with 20 ns, the same utilization and density as the bridge, and
+KLayout DRC on. The run is in `target/librelane/runs/etpu`, and the log is `target/librelane/etpu.log`.
+
+| Metric | Result |
+| --- | ---: |
+| Standard-cell area | 54,013 µm² |
+| Sequential cells | 130, 6,369 µm² |
+| Multi-input combinational cells | 3,365, 34,303 µm² |
+| Buffers, inverters and clock cells | 1,250, 13,341 µm² |
+| Fill cells | 7,392, 64,867 µm² (not logic, counted in the instance total) |
+| Core area | 118,879 µm² |
+| LVS, antenna, KLayout DRC, Magic DRC | all passed, 0 errors |
+| Setup slack, fallback SDC, slow corner | 4.41 ns |
+| Hold slack, slow corner | 0.63 ns |
+
+The fallback SDC gives every input a 4 ns delay, so the worst setup path is an input port to
+the accumulator, not a register-to-register path. It runs `op_data`, the multiplier, the adder
+and the accumulator in one cycle.
+
 ## Tiny Tapeout
 
 `scripts/tt_precheck.sh` copies `tiny_tapeout/` and `LICENSE` from the working tree into
