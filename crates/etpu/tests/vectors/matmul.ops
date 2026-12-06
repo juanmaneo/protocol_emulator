@@ -1,0 +1,12 @@
+# Opcode and data word, both in hex. Load two weight rows, stream two activation pairs, read
+# both rows out, then check that ReLU clamps negative sums to zero.
+1 FE03   # row 0 weights [3, -2]
+1 0401   # row 1 weights [1, 4]
+2 FF05   # activations [5, -1]: acc0 = 17, acc1 = 1
+2 02FD   # activations [-3, 2]: acc0 = 4, acc1 = 6
+3 0000   # read row 0: 4
+3 0000   # read row 1: 6, accumulators clear
+2 00FF   # activations [-1, 0]: acc0 = -3, acc1 = -1
+3 0000   # read row 0: 0 (ReLU)
+3 0000   # read row 1: 0 (ReLU)
+0 0000   # nop: valid drops, data holds

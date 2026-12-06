@@ -1,0 +1,139 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+//! Software model of the eTPU: a 2 × 2 INT8 weight-stationary MAC array with 32-bit accumulators,
+//! a ReLU on the read-out and a small sequencer. It is the reference for `rtl/etpu.sv`, and the
+//! two agree cycle for cycle on every trace in `tests/vectors/`.
+
+/// Holds the rows and columns of the MAC array.
+pub const DIM: usize = 2;
+
+/// Names one operation on the `op` port. The codes match the localparams in `rtl/etpu.sv`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Op {
+    /// Does nothing. The output holds.
+    Nop,
+    /// Loads the next weight row. The word holds two INT8 weights, the first in the low byte.
+    Load(u16),
+    /// Streams one activation pair. The word holds two INT8 activations, the first in the low
+    /// byte, and adds one step of both dot products to the accumulators.
+    Stream(u16),
+    /// Returns the ReLU of the next accumulator row. After the second row, the accumulators clear.
+    Read,
+}
+
+impl Op {
+    /// Returns the two-bit code on the `op` port.
+    pub const fn code(self) -> u8 {
+        match self {
+            Op::Nop => 0,
+            Op::Load(_) => 1,
+            Op::Stream(_) => 2,
+            Op::Read => 3,
+        }
+    }
+
+    /// Returns the 16-bit `op_data` word. Operations that take no data drive zero.
+    pub const fn data(self) -> u16 {
+        match self {
+            Op::Nop | Op::Read => 0,
+            Op::Load(word) | Op::Stream(word) => word,
+        }
+    }
+
+    /// Builds an operation from its code and data, or returns `None` if the pair is not valid.
+    pub const fn from_parts(code: u8, data: u16) -> Option<Op> {
+        match (code, data) {
+            (0, 0) => Some(Op::Nop),
+            (1, _) => Some(Op::Load(data)),
+            (2, _) => Some(Op::Stream(data)),
+            (3, 0) => Some(Op::Read),
+            _ => None,
+        }
+    }
+}
+
+/// Holds what the `out_valid` and `out_data` pins show after a clock edge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Output {
+    pub valid: bool,
+    pub data: u32,
+}
+
+/// Holds the state of the unit. `Default` is the power-on state, with every weight and
+/// accumulator at zero.
+#[derive(Clone, Debug, Default)]
+pub struct Etpu {
+    weights: [[i8; DIM]; DIM],
+    acc: [i32; DIM],
+    load_row: usize,
+    read_row: usize,
+    out: Output,
+}
+
+/// Returns the ReLU of an accumulator value as the 32-bit word on `out_data`.
+const fn relu(value: i32) -> u32 {
+    if value < 0 { 0 } else { value as u32 }
+}
+
+impl Etpu {
+    /// Advances the unit by one clock with `op` on the port, and returns the output registers
+    /// after that edge. Accumulator arithmetic wraps in 32 bits.
+    pub fn step(&mut self, op: Op) -> Output {
+        self.out.valid = false;
+        match op {
+            Op::Nop => {}
+            Op::Load(word) => {
+                let [first, second] = word.to_le_bytes();
+                self.weights[self.load_row] = [first as i8, second as i8];
+                self.load_row = (self.load_row + 1) % DIM;
+            }
+            Op::Stream(word) => {
+                let [a0, a1] = word.to_le_bytes().map(|byte| i32::from(byte as i8));
+                for (acc, row) in self.acc.iter_mut().zip(self.weights) {
+                    let [w0, w1] = row.map(i32::from);
+                    *acc = acc.wrapping_add(w0 * a0).wrapping_add(w1 * a1);
+                }
+            }
+            Op::Read => {
+                self.out = Output {
+                    valid: true,
+                    data: relu(self.acc[self.read_row]),
+                };
+                self.read_row = (self.read_row + 1) % DIM;
+                if self.read_row == 0 {
+                    self.acc = [0; DIM];
+                }
+            }
+        }
+        self.out
+    }
+}
+
+/// Parses an operation file. Each line holds an opcode and a data word, both in hex, and `#`
+/// starts a comment. Blank lines are skipped.
+pub fn parse_ops(text: &str) -> Result<Vec<Op>, String> {
+    text.lines()
+        .enumerate()
+        .filter_map(|(index, line)| {
+            let line = line.split('#').next().unwrap_or_default();
+            let fields: Vec<&str> = line.split_whitespace().collect();
+            match fields.as_slice() {
+                [] => None,
+                [code, data] => {
+                    Some(parse_line(code, data).map_err(|e| format!("line {}: {e}", index + 1)))
+                }
+                _ => Some(Err(format!(
+                    "line {}: expected an opcode and a data word",
+                    index + 1
+                ))),
+            }
+        })
+        .collect()
+}
+
+fn parse_line(code: &str, data: &str) -> Result<Op, String> {
+    let code_value = u8::from_str_radix(code, 16).map_err(|e| format!("opcode {code}: {e}"))?;
+    let data_value = u16::from_str_radix(data, 16).map_err(|e| format!("data {data}: {e}"))?;
+    Op::from_parts(code_value, data_value)
+        .ok_or_else(|| format!("no operation with opcode {code_value:X} and data {data_value:04X}"))
+}
