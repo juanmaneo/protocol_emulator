@@ -69,12 +69,13 @@ fn main() -> ExitCode {
     }
 }
 
-/// Returns the repository root. xtask sits one directory below it, so the root comes from the
-/// manifest and not from the working directory.
+/// Returns the repository root. xtask sits two directories below it, in `crates/`, so the root
+/// comes from the manifest and not from the working directory.
 fn workspace_root() -> Result<&'static Path> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
-        .context("xtask is a workspace member, so its manifest has a parent")
+        .and_then(Path::parent)
+        .context("xtask is a workspace member under crates/, so its manifest has two parents")
 }
 
 /// Measures 100% line, region and function coverage and checks that every source file is in the
@@ -109,7 +110,7 @@ fn coverage() -> Result<()> {
 
     let report =
         fs::read_to_string(&lcov).with_context(|| format!("cannot read {}", lcov.display()))?;
-    let sources = source_files(&root.join("src"))
+    let sources = source_files(&root.join("crates/protocol_emulator/src"))
         .context("cannot list sources")?
         .into_iter()
         .map(|path| -> Result<PathBuf> { Ok(path.strip_prefix(root)?.to_path_buf()) })

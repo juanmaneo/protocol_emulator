@@ -17,9 +17,17 @@ pub const BIT: usize = 16;
 /// Holds the cycles in one 8N1 frame: a start bit, eight data bits and a stop bit.
 pub const FRAME: usize = 10 * BIT;
 
+/// Returns the repository root. The crate sits two directories below it, in `crates/`.
+pub fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .expect("repository root")
+}
+
 /// Returns the path of `examples/<name>.<extension>`, so every test finds an example the same way.
 pub fn example_path(name: &str, extension: &str) -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    repo_root()
         .join("examples")
         .join(format!("{name}.{extension}"))
 }
@@ -27,7 +35,7 @@ pub fn example_path(name: &str, extension: &str) -> PathBuf {
 /// Returns the names of the `examples/*.<extension>` files, sorted, so a test that loops over them
 /// runs in a fixed order.
 pub fn example_names(extension: &str) -> Vec<String> {
-    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
+    let dir = repo_root().join("examples");
     let mut names: Vec<String> = fs::read_dir(dir)
         .expect("read examples")
         .map(|entry| entry.expect("directory entry").path())

@@ -7,7 +7,7 @@ are the conformance vectors. The checks below run inside the dev container (see 
 | Check | Command | Covers | Gate |
 | --- | --- | --- | --- |
 | Rust tests | `cargo test` | ISA, pipeline, CLI, examples, protocol models | all pass |
-| Rust coverage | `cargo xtask coverage` | `src/` | 100% lines, regions and functions |
+| Rust coverage | `cargo xtask coverage` | `crates/protocol_emulator/src/` | 100% lines, regions and functions |
 | OCaml tests | `cd ocaml && dune test --force` | ISA, slices, pipeline, CLI | all pass |
 | OCaml coverage | `scripts/coverage_ocaml.sh` | `src/`, `bin/`, `hardcaml/src/` and `hardcaml/bin/`, except `hardcaml/src/ports.ml` | 100% of every file and the project, no zero-count point |
 | Cross-model traces | `scripts/diff_traces.sh` | Rust, OCaml, Hardcaml and SystemC | stdout, stderr and exit status identical to Rust |
@@ -27,12 +27,12 @@ are the conformance vectors. The checks below run inside the dev container (see 
 
 ## Rust model
 
-- `tests/cpu.rs`: the pipeline. Forwarding from MEM, stalls for WAIT and DLY, the taken
+- `crates/protocol_emulator/tests/cpu.rs`: the pipeline. Forwarding from MEM, stalls for WAIT and DLY, the taken
   jump, flags, every ALU source and destination, traps and the precise-trap rule.
-- `tests/cli.rs`: the command line, the trace format, comments and prefixes, input pins,
+- `crates/protocol_emulator/tests/cli.rs`: the command line, the trace format, comments and prefixes, input pins,
   and the error messages and exit status.
-- `tests/examples.rs`: every `examples/*.hex` must equal the assembly of its `.asm`.
-- `tests/proto_*.rs`: one file per protocol, checked cycle by cycle (see
+- `crates/protocol_emulator/tests/examples.rs`: every `examples/*.hex` must equal the assembly of its `.asm`.
+- `crates/protocol_emulator/tests/proto_*.rs`: one file per protocol, checked cycle by cycle (see
   [protocols.md](protocols.md)).
 
 ## OCaml model

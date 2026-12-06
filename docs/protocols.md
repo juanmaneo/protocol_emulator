@@ -20,7 +20,7 @@ numbering. Bits that a program does not use stay 0 on the output.
 | Camera Link base serializer | `camera_link.asm` | bits 0..3 X0..X3, bit 4 CLK | none |
 | Wait and echo (test pattern) | `wait_echo.asm` | copies `pins_in` | `pins_in` |
 
-Each protocol program is checked cycle by cycle in `tests/proto_*.rs`. The test names say
+Each protocol program is checked cycle by cycle in `crates/protocol_emulator/tests/proto_*.rs`. The test names say
 what is checked, for example `each_bit_is_twenty_three_cycles_with_sck_high_for_ten` (SPI)
 and `bit_period_off_by_one_fails_to_decode` (UART and RS-232).
 

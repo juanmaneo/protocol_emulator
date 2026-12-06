@@ -9,7 +9,6 @@
 mod common;
 
 use std::fs;
-use std::path::PathBuf;
 
 use common::{assert_only_driven, run_closed_loop};
 use protocol_emulator::asm::assemble;
@@ -27,7 +26,7 @@ const SCREEN_BYTES: usize = 96 * 64 * 2;
 const EDGE_MARGIN: usize = 8;
 
 fn program() -> Vec<u16> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fpga/oled_fill.asm");
+    let path = common::repo_root().join("fpga/oled_fill.asm");
     let source = fs::read_to_string(&path).expect("read oled_fill.asm");
     assemble(&source)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()))

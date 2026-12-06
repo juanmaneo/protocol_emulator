@@ -3,7 +3,7 @@
 `timescale 1ns/1ps
 
 // Protocol emulator core: five-stage pipeline (IF, ID, EX, MEM, WB) around a bit-sliced
-// datapath. Cycle-for-cycle equivalent to src/cpu.rs. The ISA is specified in docs/isa.md.
+// datapath. Cycle-for-cycle equivalent to crates/protocol_emulator/src/cpu.rs. The ISA is specified in docs/isa.md.
 //
 // Each pipeline latch holds the instruction its stage works on in the current cycle.
 // Register writes happen in WB. EX sees the value WB writes this cycle through a bypass,
