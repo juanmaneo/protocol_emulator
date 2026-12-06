@@ -36,7 +36,7 @@ impl Program {
         Self::from_listing(task, &listing)
     }
 
-    fn from_listing(task: &str, listing: &[Assembled]) -> Result<Self, PartitionError> {
+    pub(crate) fn from_listing(task: &str, listing: &[Assembled]) -> Result<Self, PartitionError> {
         if listing.is_empty() {
             return Err(PartitionError::BadTask {
                 task: task.to_owned(),

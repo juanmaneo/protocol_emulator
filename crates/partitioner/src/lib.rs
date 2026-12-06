@@ -9,6 +9,7 @@
 
 pub mod cost;
 pub mod hardware;
+pub mod output;
 pub mod placement;
 pub mod search;
 pub mod software;
