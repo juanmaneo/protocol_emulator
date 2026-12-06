@@ -1,0 +1,14 @@
+[project]
+name = "protocol_emulator"
+version = "0.1.0"
+authors = ["Juan Manuel CABA <contact@juan.email>"]
+description = "Protocol emulator and eTPU, written in Veryl"
+license = "Apache-2.0"
+repository = "https://github.com/juanmaneo/protocol_emulator"
+
+[build]
+sources = ["src"]
+target = { type = "directory", path = "sv" }
+sourcemap_target = { type = "none" }
+clock_type = "posedge"
+reset_type = "sync_low"
