@@ -48,8 +48,12 @@ with musl as the default target and GNU for Marlin's dynamic Verilator backend),
 dune and Hardcaml, SystemC 3.0.3, Veryl, Spade, g++, clang++,
 clang-format, clang-tidy, Verilator, Icarus Verilog, Yosys, shellcheck, shfmt, dash, zsh,
 hyperfine, the Docker CLI, `uv` and Python test tools.
-Marlin is a Rust dependency used to drive Verilated hardware from tests. The image follows the
-Tiny Tapeout `ttihp27a` toolchain for the IHP CMOS5L target: LibreLane 3.1.0.dev8, Icarus Verilog
+Marlin is a Rust dependency used to drive Verilated hardware from tests. The `hw_marlin` Cargo
+build compiles pinned Verilator v5.054 from source, so its tests do not rely on a runner-installed
+Verilator. It uses Mozilla sccache for Verilator's C++ build when available and compiles directly
+when it is not; the dev image includes pinned sccache and the source-build prerequisites. The image
+follows the Tiny Tapeout
+`ttihp27a` toolchain for the IHP CMOS5L target: LibreLane 3.1.0.dev8, Icarus Verilog
 13.0, Python 3.11.14, `tt-support-tools` commit `53ac72e47ea11d042505263ca35e0a7683d12a86`,
 and PDK commit `e73adb4045731ddec21634146d536380057f6a26`. These pins are defined in the root
 [Dockerfile](Dockerfile) and shared with `scripts/tt_precheck.sh` through environment variables.

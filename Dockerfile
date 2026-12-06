@@ -20,6 +20,7 @@ ARG USER_GID=1000
 ARG SPADE_REV=423b451b3ed90cd004b6ebd9aae045109c62087b
 ARG SWIM_REV=e47c7138c38b1f36055f337452564bbf91fa5349
 ARG VERYL_VERSION=0.23.0
+ARG SCCACHE_VERSION=0.21.0
 
 # ---------------------------------------------------------------------------
 # Stage 1: pinned LibreLane runtime and its EDA tools
@@ -77,6 +78,7 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git \
       build-essential cmake pkg-config zlib1g-dev libffi-dev libgmp-dev \
+      autoconf bison flex help2man perl \
       verilator yosys \
       dash zsh shellcheck shfmt \
       g++ clang clang-format clang-tidy \
@@ -109,6 +111,7 @@ ARG RUST_VERSION
 ARG SPADE_REV
 ARG SWIM_REV
 ARG VERYL_VERSION
+ARG SCCACHE_VERSION
 ARG LIBRELANE_VERSION
 ARG TEST_PYTHON_VERSION
 ARG TT_SUPPORT_TOOLS_COMMIT
@@ -149,6 +152,10 @@ RUN opam install --yes dune hardcaml ppx_hardcaml hardcaml_waveterm ppx_expect
 
 # Branch coverage for the OCaml model (`scripts/coverage_ocaml.sh`)
 RUN opam install --yes bisect_ppx
+
+# Verilator's Makefiles use OBJCACHE for C++ compilation. The Rust build script selects sccache
+# when available and falls back to direct compilation on runners without it.
+RUN /home/dev/.cargo/bin/cargo install --locked --version "${SCCACHE_VERSION}" sccache
 
 ENV PATH=/home/dev/.venv/bin:/home/dev/.cargo/bin:/home/dev/.opam/default/bin:$PATH
 

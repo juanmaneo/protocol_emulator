@@ -58,14 +58,10 @@ fn resolve(var: &str, default: &str) -> PathBuf {
 /// the RTL file is not newer than the cached library.
 fn runtime(rtl: &Path) -> VerilatorRuntime {
     let artifacts = resolve("MARLIN_TEST_BUILD_DIR", "target/marlin");
-    VerilatorRuntime::new(
-        &artifacts,
-        &[rtl],
-        &[],
-        std::iter::empty(),
-        VerilatorRuntimeOptions::default(),
-    )
-    .expect("Verilator builds rtl/etpu.sv")
+    let options = VerilatorRuntimeOptions::default()
+        .verilator_executable(env!("MARLIN_VERILATOR_EXECUTABLE").into());
+    VerilatorRuntime::new(&artifacts, &[rtl], &[], std::iter::empty(), options)
+        .expect("Verilator builds rtl/etpu.sv")
 }
 
 /// Drives the ports of the Verilated `etpu` module and reads its outputs.

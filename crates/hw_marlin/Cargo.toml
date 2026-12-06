@@ -10,6 +10,9 @@ publish = false
 [lints]
 workspace = true
 
+[build-dependencies]
+anyhow = "1.0.105"
+
 [dev-dependencies]
 etpu = { path = "../etpu" }
 marlin = "0.21.1"
