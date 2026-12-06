@@ -8,6 +8,7 @@
 //! and any limit that the placement breaks.
 
 pub mod hardware;
+pub mod software;
 
 use protocol_emulator::asm::AsmError;
 
@@ -24,6 +25,8 @@ pub enum PartitionError {
     },
     #[error("edge {index}: {reason}")]
     BadEdge { index: usize, reason: &'static str },
+    #[error("task {task}: {reason}")]
+    BadTask { task: String, reason: &'static str },
     #[error("link {index} ends at a site that is not in the grid")]
     InvalidLink { index: usize },
     #[error("task {task} has no site with room for it")]
