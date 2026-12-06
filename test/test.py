@@ -1,14 +1,14 @@
 # SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 # SPDX-License-Identifier: Apache-2.0
 
-# Runs every examples/*.hex on the Tiny Tapeout wrapper and checks each cycle
-# against the Rust CLI, which is the reference model. The CLI prints
-# `cycle pc pins_out` per cycle and stops at a trap with exit status 1. The
-# test builds it with `cargo build --locked`, so the CI job needs only a Rust
-# toolchain.
+# Runs every examples/*.hex on the Tiny Tapeout wrapper and checks each
+# cycle against the Rust CLI, the reference model. The CLI prints
+# `cycle pc pins_out` per cycle and stops at a trap with exit status 1.
+# The test builds it with `cargo build --locked`, so the CI job needs
+# only a Rust toolchain.
 
 import os
-import subprocess
+import subprocess  # noqa: S404  -- fixed argv lists, never a shell
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -34,8 +34,8 @@ NOP_WORD = 0xE000
 
 @dataclass(frozen=True)
 class Ports:
-    # cocotb types every child of a HierarchyObject as a generic handle, so
-    # the ports are cast once here, where the top-level names are known.
+    # cocotb types every child of a HierarchyObject as a generic
+    # handle, so the ports are cast once here.
     clk: LogicObject
     rst_n: LogicObject
     ena: LogicObject
@@ -58,8 +58,9 @@ class Ports:
 
 
 def build_rust_cli() -> None:
+    # cargo comes from PATH, as in every other script in this repo.
     run = subprocess.run(
-        ["cargo", "build", "--locked", "--quiet"],
+        ["cargo", "build", "--locked", "--quiet"],  # noqa: S607
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -70,7 +71,7 @@ def build_rust_cli() -> None:
 
 def load_listing(path: Path) -> list[int]:
     words = []
-    for line in path.read_text().splitlines():
+    for line in path.read_text(encoding="utf-8").splitlines():
         code = line.split("#", 1)[0].strip()
         if code:
             words.append(int(code.removeprefix("0x"), 16))
@@ -79,13 +80,13 @@ def load_listing(path: Path) -> list[int]:
 
 
 def rust_trace(hex_path: Path, pins: str) -> tuple[list[str], bool]:
-    run = subprocess.run(
+    run = subprocess.run(  # noqa: S603  -- argv list, no shell
         [RUST_CLI, hex_path, str(CYCLES), pins],
         capture_output=True,
         text=True,
         check=False,
     )
-    assert run.returncode in (0, 1), f"Rust CLI failed: {run.stderr}"
+    assert run.returncode in {0, 1}, f"Rust CLI failed: {run.stderr}"
     return run.stdout.splitlines(), run.returncode == 1
 
 
@@ -95,7 +96,7 @@ def observe(ports: Ports) -> tuple[int, int, int]:
 
 
 async def reset_and_load(ports: Ports, words: list[int], pins: str) -> None:
-    # Leave the ReadOnly phase of the previous check before driving any input.
+    # Leave the ReadOnly phase of the previous check before driving.
     await FallingEdge(ports.clk)
     ports.ena.value = 1
     ports.rst_n.value = 0
@@ -119,7 +120,9 @@ async def reset_and_load(ports: Ports, words: list[int], pins: str) -> None:
     ports.ui_in.value = int(pins, 16)
 
 
-async def check_run(ports: Ports, name: str, words: list[int], pins: str) -> None:
+async def check_run(
+    ports: Ports, name: str, words: list[int], pins: str
+) -> None:
     expected, rust_trapped = rust_trace(EXAMPLES / name, pins)
     assert rust_trapped or len(expected) == CYCLES, (
         f"{name} pins={pins}: short Rust trace"
@@ -143,11 +146,13 @@ async def check_run(ports: Ports, name: str, words: list[int], pins: str) -> Non
         await ReadOnly()
         trap, _, _ = observe(ports)
         assert trap, (
-            f"{name} pins={pins}: Rust trapped after cycle {len(expected)}, DUT did not"
+            f"{name} pins={pins}: Rust trapped after cycle {len(expected)}, "
+            "DUT did not"
         )
 
     cocotb.log.info(
-        f"{name} pins={pins}: {len(expected)} cycles match, trap={rust_trapped}"
+        f"{name} pins={pins}: {len(expected)} cycles match, "
+        f"trap={rust_trapped}"
     )
 
 

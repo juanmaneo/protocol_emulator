@@ -9,11 +9,19 @@ The design is `tt_um_protocol_emulator`, and [Makefile](Makefile) lists its sour
 `tiny_tapeout/info.yaml` order, from `src/`. [tb.v](tb.v) instantiates the same module.
 
 [test.py](test.py) checks every `examples/*.hex` with the four input patterns 00, 02, A5 and FF,
-cycle by cycle, against the Rust CLI, which is the reference model. Build it first:
+cycle by cycle, against the Rust CLI, which is the reference model. The test builds the CLI
+with `cargo build --locked`, so only a Rust toolchain and the Python packages are needed:
 
 ```sh
-cargo build --locked
 pip install -r requirements.txt
+```
+
+The Python checks for `test.py` run with the pinned tools in `requirements-dev.txt`:
+
+```sh
+ruff format --check test.py
+ruff check test.py
+mypy --strict test.py
 ```
 
 ## How to run
