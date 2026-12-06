@@ -111,6 +111,34 @@ What is checked:
 The `br_sram.sv` model has one `ce` and one `we` input, not the macro's three enables. A
 hardened bridge has to map it onto the macro pins.
 
+## Bridge fabric
+
+`rtl/br_efpga.sv` with `N_EXT = 8`, `N_LUT = 8`, `N_OUT = 8` was hardened alone with
+LibreLane 3.1.0.dev4 on the CMOS5L PDK. The run used 20 ns, and the config is
+`scripts/librelane/br_efpga.json`. Run it in the dev image with the PDK mounted at `/pdk`.
+The run is in `target/librelane/runs/br_efpga`. The post-route check is
+`scripts/librelane/br_efpga_sta.tcl`.
+
+| Metric | Result |
+| --- | ---: |
+| Standard-cell area | 85,754 µm² |
+| Sequential cells | 680, 33,312 µm² |
+| Combinational cells | 2,874, 32,318 µm² |
+| Core area | 173,239 µm² |
+| Utilization (standard cells) | 49.5% |
+| LVS, DRC, antenna | all passed |
+| Setup slack, fallback SDC, slow corner | 5.25 ns |
+| Hold slack, slow corner | 0.65 ns |
+| Register-to-register worst arrival | about 4.6 ns (own STA run, no parasitics) |
+
+The fabric is a single block, so the 85,754 µm² figure is the fabric alone. The `design__instance__area`
+figure of 173,239 µm² includes 87,485 µm² of fill cells, which is not logic.
+
+The flow used the generic fallback SDC, which adds 4 ns of input and 4 ns of output delay to every
+port. The worst setup path is therefore the combinational `ext_in` to `ext_out` route through the
+switch matrix, not a clock limit. Register-to-register paths arrive in about 4.6 ns against a 20 ns
+period. A real SDC for the grid will replace these constraints.
+
 ## Tiny Tapeout
 
 `scripts/tt_precheck.sh` copies `tiny_tapeout/` and `LICENSE` from the working tree into

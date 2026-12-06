@@ -130,16 +130,16 @@ measured or sourced numbers. "Assumed" means a guess to be replaced.
 | Four tiny CPUs, flop instruction memory | 589,868 | derived: 4 × 147,467. Upper bound, since nothing is shared |
 | Four tiny CPUs, SRAM instruction memory | 450,124 | derived: 4 × 112,531 |
 | Four bridge SRAMs (64 × 16) | 60,960 | derived: 4 × 15,240, same datasheet |
-| One bridge fabric | not known | 2,322 generic cells for `N_LUT = 8`; no mapped area yet |
+| One bridge fabric (`N_LUT = 8`) | 85,754 | measured, LibreLane on CMOS5L ([verification.md](verification.md#bridge-fabric)) |
 
 Four tiny CPUs give exactly the 32-bit register file: 4 × 8 registers × 8 bits is the same 256
 bits as 8 × 32. So the registers do not widen. The cost is four copies of the decoder, program
 counter and instruction memory.
 
-The bridge fabric is the only new block that has been synthesised. Yosys reports 2,322 generic
-cells for `br_efpga` with `N_EXT = 8`, `N_LUT = 8` and `N_OUT = 8`. Of those, 680 are flops:
-672 hold the configuration (the scan chain and the active copy) and 8 are LUT output registers.
-A cell count is not an area. It has to go through the IHP mapping first.
+The bridge fabric is the only new block that has been hardened so far. With `N_EXT = 8`,
+`N_LUT = 8` and `N_OUT = 8` it takes 85,754 µm² of standard cells. Of its 680 flops, 672 hold
+the configuration and 8 are LUT output registers. Setup and hold are met at the 20 ns period.
+The run used the generic SDC, so these are not final numbers.
 
 Totals for the four CPUs and the four bridge SRAMs, without the fabrics, TPUs or routing:
 
@@ -166,13 +166,12 @@ consider a shared fetch block.
 | LUT4s and SRAM per bridge | Sets the fabric size, and so the bridge area, which is the biggest unmeasured number. |
 | Where the bridges get pins | `pins_in` and `pins_out` run along the U. A bridge needs one of those buses. |
 | What the TPU blocks do | Not defined yet. |
-| Final clock | 50 MHz is the working target. The real number comes from the worst post-route path. |
+| Final clock | 50 MHz is the working target. The real number comes from the worst post-route path, and the bridge run has no real SDC yet. |
 | Full 8 × 4 tile budget or a subset | Sets the usable area. |
 
 ## Next steps
 
 1. Decide whether the four tiny CPUs each carry a full program memory, or share one fetch block.
-2. Map one bridge through LibreLane with the IHP PDK. That replaces the cell count with an area.
-3. Define the TPU blocks and the bridge configuration format.
-4. Harden the grid and set the clock from the worst post-route path.
-5. Change the RTL to a 32-bit grid only after the steps above.
+2. Define the TPU blocks and the bridge configuration format.
+3. Harden the grid and set the clock from the worst post-route path.
+4. Change the RTL to a 32-bit grid only after the steps above.
