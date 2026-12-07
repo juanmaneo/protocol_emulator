@@ -190,10 +190,11 @@ What is checked:
   checks reset and idle behavior, simultaneous requests from all four clients, round-robin
   progress, SRAM reads and writes, and response tags on back-to-back cycles. The arbiter is now
   instantiated in `br_bridge`, and `tb/tb_br_bridge.sv` checks it there, including the write
-  snoop. No hardening of the bridge with the arbiter and cache on the current pins has completed (see [the bridge section](#bridge-fabric)).
+  snoop. The bridge with the arbiter and cache is hardened on the current pins (see
+  [the bridge section](#fabric-with-the-sram-macro)).
 
 `scripts/librelane/br_bridge.json` lists the fabric, the eFPGA SRAM client, the arbiter, the cache and
-the wrapped macro together. The recorded run predates the arbiter. See [the bridge section](#bridge-fabric). The read path is
+the wrapped macro together. See [the bridge section](#fabric-with-the-sram-macro). The read path is
 checked there too.
 
 ## Bridge fabric
@@ -226,14 +227,56 @@ internal outputs). The fabric then had 17 bus lines and 336 configuration bits; 
 
 ### Fabric with the SRAM macro
 
-`scripts/librelane/br_bridge.json` puts `br_efpga` and `br_sram_macro` on one die, with the real
-CMOS5L 64 × 16 macro (its LEF, GDS and liberty, not the stub). The run is in
-`target/librelane/runs/br_bridge`. That run set `GRT_ALLOW_CONGESTION` and `RUN_MAGIC_DRC: 0`;
-the config on disk now sets neither (Magic DRC is on).
+`scripts/librelane/br_bridge.json` hardens the whole bridge on one die: `br_efpga`, the eFPGA SRAM
+client (`br_efpga_client`, arbiter client 3), the arbiter (`br_sram_arbiter`), the 2-line CPU cache
+(`br_cache`, client 0) and `br_sram_macro` with the real CMOS5L 64 × 16 macro (its LEF, GDS and
+liberty, not the stub). Run it with `scripts/librelane/br_bridge_harden.sh <tag>`; scratch goes under
+`target/tmp`. Timing uses `scripts/librelane/br_bridge.sdc`: one 50 MHz clock, 4 ns input and output
+delay (20% of the period), a 6 fF output load and the liberty max fanout of 8.
 
-The results below are from the bridge before the SRAM arbiter was added, when `sram_*` were bridge
-ports. The config now also lists `rtl/br_efpga_client.sv`, `rtl/br_sram_arbiter.sv` and
-`rtl/br_cache.sv`, and the bridge has not been re-hardened with LibreLane since.
+Current result, run `br_bridge_A7` (LibreLane 3.1.0.dev8, PDK `e73adb40`):
+
+| Metric | Result |
+| --- | ---: |
+| Macro `RM_IHPSG13_1P_64x16_c2` | 15,240 µm² |
+| Standard-cell area, fill excluded | 120,649 µm² (7,680 cells) |
+| Timing-repair buffers in that area | 1,457 cells, 19,893 µm² (967 hold buffers) |
+| Die / core | 500 × 510 µm (255,000) / 232,501 µm² |
+| Utilization (instances, core) | 58.4% |
+| Magic DRC, KLayout DRC, LVS, antenna, illegal overlap | all 0 |
+| Max slew, max fanout, max cap violations | all 0 |
+| Setup worst slack, all corners | +5.93 ns, 0 violations |
+| Hold worst slack, all corners | +0.116 ns, 0 violations |
+
+Per block, from `scripts/librelane/br_bridge_block_map.py` (placed cells, area in µm²; the rest of
+the standard-cell area is well-tap cells):
+
+| Block | Cells | Area | Centroid (µm) |
+| --- | ---: | ---: | --- |
+| `br_efpga` | 5,256 | 89,336 | (275, 179) |
+| `br_cache` | 704 | 11,088 | (152, 348) |
+| `br_sram_arbiter` | 728 | 8,310 | (98, 337) |
+| `br_bridge` glue | 332 | 5,255 | (99, 339) |
+| SRAM macro | 1 | 15,240 | (250, 452) |
+
+Magic DRC runs on an abstract view of the macro (`scripts/librelane/maglef/`, built by
+`br_bridge_sram_maglef.tcl`), and KLayout DRC checks the real GDS with the PDK runset.
+
+The flow log keeps two kinds of warning:
+
+- `DRT-0349` (7) comes from the PDK technology LEF, not the design.
+- `RSZ-0065` warns that the 150 µm `DESIGN_REPAIR_MAX_WIRE_LENGTH` and
+  `GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH` are below the 4,688 µm the resizer would choose. The cap is
+  needed: the SRAM address and data pins span the macro's whole bottom edge, and run `br_bridge_A8`
+  without it ended with 12 max-slew violations on those pins (up to 0.75 ns against 0.476 ns), one
+  fanout violation, and a fatal long-wire error.
+
+#### Historical run, before the arbiter
+
+The results below are from the bridge before the SRAM arbiter, the eFPGA client and the cache were
+added, when `sram_*` were bridge ports (LibreLane 3.1.0.dev4, PDK `89d42ee6`, run
+`target/librelane/runs/br_bridge`). That run set `GRT_ALLOW_CONGESTION` and `RUN_MAGIC_DRC: 0`
+and used the generic fallback SDC.
 
 | Metric | Result |
 | --- | ---: |
@@ -246,19 +289,9 @@ ports. The config now also lists `rtl/br_efpga_client.sv`, `rtl/br_sram_arbiter.
 | Hold slack, fast corner | 0.12 ns |
 | SRAM clock to `sram_rdata`, typical corner | 3.13 ns macro delay, 12.1 ns slack |
 
-Magic DRC is off for this run (`RUN_MAGIC_DRC: 0`). Magic reads the macro's LEF abstract, not
-the GDS, and reported 7,817 errors. Most sit on the macro's own obstructions (Metal2 spacing,
-`Can't overlap those layers`) and some fall outside it. KLayout DRC runs on the real GDS with the
-PDK runset (`ihp-sg13cmos5l.drc`), and it reports 0 errors. I have not yet checked the Magic
-errors against the GDS, so the KLayout count is the result to rely on.
-
-The fabric-only run had 51 max-fanout violations. The bridge run had 52, so the macro adds one
-(historical, not re-verified here).
-
-The flow used the generic fallback SDC, which adds 4 ns of input and 4 ns of output delay to every
-port. The worst setup path is therefore the combinational `ext_in` to `ext_out` route through the
-switch matrix, not a clock limit. Register-to-register paths arrive in about 4.6 ns against a 20 ns
-period. A real SDC for the grid will replace these constraints.
+Magic DRC was off for that run. Magic then read the macro's LEF abstract and reported 7,817
+errors on the macro's obstructions; the abstract maglef used by `br_bridge_A7` replaces it. That run
+also had 52 max-fanout violations, which `br_bridge_A7` brings to 0.
 
 ## eTPU hardening
 

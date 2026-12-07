@@ -192,14 +192,14 @@ Not yet verified or implemented:
   `target/tt-support-tools/precheck/reports/` holds no reports in this checkout. A fresh hardening
   and precheck with the current Dockerfile pins (LibreLane 3.1.0.dev8 and PDK commit
   `e73adb4045731ddec21634146d536380057f6a26`) is still needed.
-- The bridge (`rtl/br_bridge.sv`) with its eFPGA and SRAM macro was hardened with LibreLane
-  3.1.0.dev4 on CMOS5L before the four-client SRAM arbiter was wired in. The bridge now has four
-  arbiter clients: client 0 is the CPU cache (`br_cache`) and client 3 is the eFPGA serial client
-  (`br_efpga_client`). The arbiter also broadcasts every accepted write for cache invalidation. The
-  bridge passes lint, synthesis and simulation but has not been re-hardened: the `br_bridge_arbiter`
-  run failed and the `br_bridge_A5` run stopped during detailed routing, with no result. None of this is in the submitted
-  design. See
-  [docs/verification.md](docs/verification.md#bridge-fabric).
+- The bridge (`rtl/br_bridge.sv`) has four SRAM arbiter clients: client 0 is the CPU cache
+  (`br_cache`, 2 lines) and client 3 is the eFPGA serial client (`br_efpga_client`). The arbiter
+  broadcasts every accepted write for cache invalidation. It is hardened with LibreLane 3.1.0.dev8
+  and PDK `e73adb40` (run `br_bridge_A7`, `scripts/librelane/br_bridge_harden.sh`) with a real SDC:
+  DRC, LVS, antenna, slew, fanout and cap are all clean, setup slack +5.93 ns and hold +0.116 ns.
+  The flow keeps one `RSZ-0065` advisory from the 150 µm wire-length cap that the SRAM pins need.
+  None of this is in the submitted design. See
+  [docs/verification.md](docs/verification.md#fabric-with-the-sram-macro).
 - `rtl/br_cache.sv` is a direct-mapped, write-through, no-write-allocate cache of 16-bit SRAM words.
   It invalidates lines on other clients' writes. `br_bridge` instantiates it on client 0, with
   `CPU_CACHE_LINES = 2` by default. It is checked in simulation.
