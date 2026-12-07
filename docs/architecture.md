@@ -362,6 +362,72 @@ The grid plan ripples the carry through eight nibble slices in one EX cycle, and
 flag return follow in the same cycle. The current core (`SLICES = 2`) ripples through two. This combined path
 decides whether the clock target holds, so it is the first timing number to measure.
 
+## Tiny CPU as two 4-bit CPUs
+
+A tiny CPU is two 4-bit CPUs side by side. The low nibble holds bits 3:0 and the high nibble holds
+bits 7:4. They are joined by one nibble link at the bit 3/4 boundary, the same kind of link as L1 to
+L3 but inside one tiny CPU. The 32-bit CPU is eight 4-bit CPUs, in four pairs.
+
+In `rtl/protocol_emulator.sv` with `SLICES = 2`, the split exists only in the datapath. There is one
+decoder, one program counter, one instruction memory and one set of pipeline latches. Two
+`pe_alu_slice` instances (`g_slice`) form the ALU, joined by the `carry` vector. The registers and Q
+are `W = 4 * SLICES` bits wide. There is no separate 4-bit CPU module yet.
+
+```text
++-------------------------------------------------------+
+|  tiny CPU: shared control                             |
+|  decoder, PC, pipeline, DLY, instruction memory,      |
+|  pins_in, pins_out (OUT drives pins from CPU 0)       |
++------------------------+------------------------------+
+|  4-bit CPU, low nibble |  4-bit CPU, high nibble      |
+|  bits 3:0              |  bits 7:4                    |
+|  8 x 4-bit registers, Q, operand muxes, 4-bit ALU     |
++------------------------+------------------------------+
+                  nibble link (bit 3/4)
+```
+
+Each nibble holds its own part of the datapath, so none of it crosses the link:
+
+| Part | Per nibble | Source in `rtl/protocol_emulator.sv` |
+| --- | --- | --- |
+| Register file | 8 × 4 bits | `regs`, `rf_wb` |
+| Q | 4 bits | `q` |
+| Operand muxes and forwarding | 4 bits | `alu_r`, `alu_s`, `op_a`, `op_b`, `op_c` |
+| ALU | `pe_alu_slice` | `g_slice` |
+| Write-back | 4 bits | `wb_val`, `memwb_val` |
+| `IN` and `LDI` data | 4 bits of `pins_in` or `ldi_imm` | `wb_val = W'(pins_in)`, `W'(ldi_imm)` |
+
+The ALU slice is checked exhaustively: `spade/test/tb_alu.sv` compares the Spade and SystemVerilog
+versions over all 4096 input combinations.
+
+The nibble link has 8 wires, the same count as an L1 to L3 link:
+
+| Wires | Direction | What crosses |
+| --- | --- | --- |
+| 1 | low to high | carry: `carry[k+1]` from the low nibble into `cin` of the high nibble |
+| 2 | low to high | bit 3 of the low nibble's `alu_f` and `q`, shifted into bit 0 of the high nibble (`<< 1`) |
+| 2 | high to low | bit 0 of the high nibble's `alu_f` and `q`, shifted into bit 3 of the low nibble (`>> 1`) |
+| 1 | low to high | zero so far: the low nibble's `alu_f == 0`, ANDed with the high nibble |
+| 2 | high to low | C (carry out of the high nibble) and Z (zero over the whole result) |
+
+The low nibble's carry-in comes from control (`alu_cin`), not from the link. The high nibble's carry-out
+is the C flag, and the flags return to the low nibble so every nibble takes the same branch.
+
+Two timing points follow from the code. The carry, the zero chain and the downward shift bits are all
+in the same EX cycle. The downward shift bits come from the high nibble's `alu_f`, which depends on the
+carry from the low nibble, so they arrive as late as the carry. The grid carries the same chain through
+eight nibbles, which is why the grid routing section calls it the first timing number to measure.
+
+Two things do not fit the nibble picture yet:
+
+- `OUT` drives the 8 bits of `pins_out`, and the placement rule puts those pins on tiny CPU 0. The high
+  nibble's bits 7:4 therefore need 4 more wires to the pin driver, which the link table does not list.
+  Either the link carries them, or the high nibble drives `pins_out[7:4]` directly. This is open.
+- Control is shared, so a 4-bit CPU here is a datapath, not a CPU that runs a program alone. To use
+  the 4-bit CPU as a self-contained cascadable block, each nibble needs its own decoder, program
+  counter and instruction memory. That means eight program memories instead of four, which is about
+  200,704 µm² of extra flop memory (derived: 4 × 50,176, before decoders). This is an open decision.
+
 ## Cache hierarchy
 
 The bridge SRAMs are the only data memory, so every cache level holds data read from them.
