@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 // One bridge: the eFPGA fabric next to its 64 x 16 SRAM macro. The two blocks have separate ports
 // and no internal wiring. How they connect is not decided yet, so the top only places them side
 // by side for hardening (see scripts/librelane/br_bridge.json).

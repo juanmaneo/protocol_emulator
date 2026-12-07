@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 // Self-checking test for rtl/etpu.sv. It replays the operations written by
 // `etpu <ops-file> --hex <dir>` and compares {out_valid, out_data} after every clock with the
 // expected words from the Rust model. It prints PASS or FAIL, and exits through $fatal on error.

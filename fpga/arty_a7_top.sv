@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 // Arty A7 top level: the protocol core demonstrates an SPI exchange on JC while the SSD1331 on JD
 // displays the captured CS#, SCK, MOSI and MISO waveforms. OLED initialization remains independent
 // of the core, so the protocol demo cannot interfere with the display's Mode-3 control bus.

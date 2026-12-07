@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 // Protocol emulator core: five-stage pipeline (IF, ID, EX, MEM, WB) around a bit-sliced
 // datapath. Cycle-for-cycle equivalent to crates/protocol_emulator/src/cpu.rs. The ISA is specified in docs/isa.md.
 //

@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 // Constants of the protocol emulator ISA. The specification is docs/isa.md.
 // Every value is listed even when a module uses only some of them.
 /* verilator lint_off UNUSEDPARAM */

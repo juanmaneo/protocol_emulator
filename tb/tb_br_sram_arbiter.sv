@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 module tb_br_sram_arbiter;
   logic clk = 1'b0;
   logic rst_n = 1'b0;

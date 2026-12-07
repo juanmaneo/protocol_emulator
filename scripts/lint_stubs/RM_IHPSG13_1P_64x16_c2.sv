@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 // Stand-in for the IHP CMOS5L macro RM_IHPSG13_1P_64x16_c2, for lint and synthesis checks only.
 // The real module comes from the PDK and is not project RTL. The body only has to use every port
 // and drive the output, so the lint does not warn about the stand-in itself.

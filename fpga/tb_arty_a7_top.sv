@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 // Checks the SSD1331 init framing, SPI-master exchange on JC and the complete captured waveform
 // image streamed over the independent OLED SPI interface.
 module tb_arty_a7_top;

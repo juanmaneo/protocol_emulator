@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 // Round-robin arbitration for four clients sharing one 64 x 16 single-port SRAM.
 // req_ready is the selected client's grant. A request is accepted on a rising edge when
 // req_valid and req_ready are both high. rsp_valid and rsp_data identify the SRAM response

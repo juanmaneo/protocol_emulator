@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 // Maps the br_sram interface onto the IHP CMOS5L macro RM_IHPSG13_1P_64x16_c2. The macro has
 // separate enables, and its A_DLY pin must be tied high. Read and write are both enabled on every
 // access, so a write also returns the new word, the same as br_sram.

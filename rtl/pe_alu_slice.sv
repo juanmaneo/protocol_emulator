@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 // One 4-bit slice of the datapath ALU. Slices are chained through `cin` and `cout`, so
 // the carry ripples from slice 0 upwards. Logic operations pass `cin` through to `cout`;
 // only the top slice's carry is used, and only by arithmetic operations.

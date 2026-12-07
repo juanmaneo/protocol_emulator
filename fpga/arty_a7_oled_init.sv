@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 // Sends the board-specific SSD1331 power-up sequence before the protocol-emulator firmware takes
 // ownership of the OLED pins. Keeping this outside the 64-word instruction memory leaves the core
 // program free to demonstrate the actual pixel stream.

@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 // A deterministic SPI slave and free-running rolling capture for the FPGA demo. The core drives
 // CS#, MOSI and SCK; an LFSR changes the MISO reply on each frame so the echoed MOSI data varies.
 module arty_a7_spi_monitor (

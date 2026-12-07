@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 // Drives the same random accesses into br_sram (the model) and br_sram_macro (the CMOS5L macro
 // through its behavioural core), and checks that the read data matches on every cycle.
 module tb_br_sram_macro;

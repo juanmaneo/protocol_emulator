@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 // eTPU: a 2 x 2 INT8 weight-stationary multiply-accumulate array with 32-bit accumulators and a
 // ReLU on the read-out. It is the RTL of `crates/etpu`, and the two agree cycle for cycle. The
 // operation names and codes are the ones in `crates/etpu/src/lib.rs`.

@@ -1,7 +1,5 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-`timescale 1ns/1ps
-
 // Bridge eFPGA fabric: N_LUT LUT4 cells, each with an optional output flop, driving N_OUT
 // external outputs through one switch matrix. Bus line 0 is a constant zero, lines 1..N_EXT are
 // the external inputs, and the next N_LUT lines are the registered LUT outputs; the bus is
