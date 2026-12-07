@@ -82,8 +82,9 @@ justification.
 
 ### OCaml SystemVerilog transpiler
 
-An experimental transpiler in `ocaml/transpiler` parses a small SystemVerilog subset and emits
-Veryl or Spade source. Unsupported constructs return an explicit error instead of being copied
+The transpiler in `ocaml/transpiler` was written for this project to bootstrap the Veryl and Spade
+translations of the ALU slice; see [README](../README.md#implementations) for why those HDLs are
+used. It parses a small SystemVerilog subset and emits Veryl or Spade source. Unsupported constructs return an explicit error instead of being copied
 through with potentially changed semantics. The first slice covers simple modules with scalar or
 packed ports, logic declarations and continuous assignments. It does not lower clocked processes,
 parameters, packages, signed ports or signed arithmetic.
