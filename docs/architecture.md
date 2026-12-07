@@ -25,17 +25,17 @@ bridges sit between them.
 
 ```text
 +---------------+        +---------------+        +---------------+
-|   eTPU 0      |<------>| North bridge  |<------>|   eTPU 1      |
+|   eTPU 1      |<------>| North bridge  |<------>|   eTPU 0      |
 +---------------+        +---------------+        +---------------+
         ^                        ^                        ^
         v                        v                        v
 +---------------+        +---------------+        +---------------+
-| East bridge   |<------>|  32-bit CPU   |<------>| West bridge   |
+| West bridge   |<------>|  32-bit CPU   |<------>| East bridge   |
 +---------------+        +---------------+        +---------------+
         ^                        ^                        ^
         v                        v                        v
 +---------------+        +---------------+        +---------------+
-|   eTPU 2      |<------>| South bridge  |<------>|   eTPU 3      |
+|   eTPU 3      |<------>| South bridge  |<------>|   eTPU 2      |
 +---------------+        +---------------+        +---------------+
 ```
 
@@ -306,8 +306,8 @@ smaller.
 ## Grid routing
 
 The four tiny CPUs sit in a U. CPU 0 holds bits 7:0, CPU 1 bits 15:8, CPU 2 bits 23:16 and
-CPU 3 bits 31:24. The open side of the U faces the E bridge, and the top, right and bottom
-sides face the N, W and S bridges. The space between the CPUs is free for bridge wiring.
+CPU 3 bits 31:24. The open side of the U faces the W bridge, and the top, right and bottom
+sides face the N, E and S bridges. The space between the CPUs is free for bridge wiring.
 
 ```text
 +----------------------+                    +----------------------+
