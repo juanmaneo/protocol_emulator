@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 // Self-checking test for the br_bridge top: the eFPGA fabric pins and the four-client SRAM
-// arbiter interface in front of the CMOS5L macro wrapper. Simulate with the PDK behavioural
-// macro model (-DFUNCTIONAL). Prints exactly PASS on success.
+// arbiter interface in front of the CMOS5L macro wrapper, with client 0 behind the CPU cache
+// (br_cache, the bridge's default CPU_CACHE_LINES). Simulate with the PDK behavioural macro model
+// (-DFUNCTIONAL). Prints exactly PASS on success.
+//
+// Client 0's req_ready is the cache's: high whenever the cache is idle, whether or not client 0 is
+// requesting. Addresses 10 and 11 must sit on different cache lines, so CPU_CACHE_LINES >= 2.
 module tb_br_bridge;
   localparam int N_EXT = 8;
   localparam int N_LUT = 8;
@@ -30,6 +34,10 @@ module tb_br_bridge;
   logic [5:0]       snoop_addr;
   logic [1:0]       snoop_client;
   int               errors = 0;
+  int               cpu_grants;
+  // Expected ext_out during the SRAM traffic: the XOR configuration with ext_in = 8'h01, until a
+  // reset clears the configuration.
+  logic [N_OUT-1:0] fabric_want = 8'h01;
 
   always #5 clk = ~clk;
 
@@ -56,6 +64,12 @@ module tb_br_bridge;
       .snoop_addr,
       .snoop_client
   );
+
+  // SRAM accesses granted to the cache on arbiter slot 0, so the checks can tell hits from misses.
+  always @(posedge clk) begin
+    if (!rst_n) cpu_grants <= 0;
+    else if (dut.arb_req_valid[0] && dut.arb_req_ready[0]) cpu_grants <= cpu_grants + 1;
+  end
 
   task automatic check_fabric(input string what, input logic [N_OUT-1:0] want);
     if (ext_out !== want) begin
@@ -102,8 +116,28 @@ module tb_br_bridge;
     end
   endtask
 
-  // Checks the combinational grant and snoop, takes the clock edge, checks the tagged response,
-  // then drops the accepted request as a client would.
+  // One cycle with the inputs as they are: checks the combinational grants and snoop, takes the
+  // clock edge, then checks the tagged response and the fabric output.
+  task automatic tick(
+      input string what,
+      input logic [3:0] want_ready,
+      input logic want_snoop,
+      input logic [5:0] want_addr,
+      input logic [1:0] want_client,
+      input logic [3:0] want_rsp,
+      input logic check_data,
+      input logic [15:0] want_data
+  );
+    #1;
+    check_request(what, want_ready, want_snoop, want_addr, want_client);
+    @(posedge clk);
+    #1;
+    check_response(what, want_rsp, check_data, want_data);
+    check_fabric(what, fabric_want);
+  endtask
+
+  // A direct client (1 to 3) access while the cache is idle and client 0 is not requesting:
+  // checks the grant and snoop, takes the edge, checks the response, then drops the request.
   task automatic access(
       input string what,
       input int client,
@@ -111,11 +145,81 @@ module tb_br_bridge;
       input logic [15:0] want_data
   );
     #1;
-    check_request(what, 4'b0001 << client, req_write[client], req_addr[client], client[1:0]);
+    check_request(what, (4'b0001 << client) | 4'b0001, req_write[client], req_addr[client],
+                  client[1:0]);
     @(posedge clk);
     #1;
     check_response(what, 4'b0001 << client, check_data, want_data);
     req_valid[client] = 1'b0;
+  endtask
+
+  // A client 0 access through the cache, with clients 1 to 3 idle. Checks the response latency
+  // (cycles from acceptance), the number of SRAM accesses the cache makes, and that a write, and
+  // only a write, is broadcast once as a snoop from client 0. Ends one cycle after the response,
+  // when the cache is idle again.
+  task automatic cpu_access(
+      input string what,
+      input logic write_request,
+      input logic [5:0] address,
+      input logic [15:0] data,
+      input logic check_data,
+      input logic [15:0] want_data,
+      input int want_latency,
+      input int want_grants
+  );
+    int latency;
+    int grants_before;
+    int snoops;
+
+    grants_before = cpu_grants;
+    snoops = 0;
+    req_valid[0] = 1'b1;
+    req_write[0] = write_request;
+    req_addr[0] = address;
+    req_wdata[0] = data;
+    #1;
+    check_request({what, " accept"}, 4'b0001, 1'b0, '0, '0);
+    @(posedge clk);
+    #1;
+    req_valid[0] = 1'b0;
+    req_write[0] = 1'b0;
+
+    latency = 1;
+    while (rsp_valid[0] !== 1'b1 && latency < 10) begin
+      if (req_ready[0]) begin
+        $display("FAIL %s: ready while a request is outstanding", what);
+        errors++;
+      end
+      if (snoop_valid) begin
+        snoops++;
+        if (snoop_client !== 2'd0 || snoop_addr !== address) begin
+          $display("FAIL %s: snoop addr=%0d client=%0d", what, snoop_addr, snoop_client);
+          errors++;
+        end
+      end
+      @(posedge clk);
+      #1;
+      latency++;
+    end
+
+    check_response(what, 4'b0001, check_data, want_data);
+    if (latency != want_latency) begin
+      $display("FAIL %s: latency got %0d want %0d", what, latency, want_latency);
+      errors++;
+    end
+    if (snoops != (write_request ? 1 : 0)) begin
+      $display("FAIL %s: %0d snoops", what, snoops);
+      errors++;
+    end
+    @(posedge clk);
+    #1;
+    check_response({what, " done"}, 4'b0000, 1'b0, '0);
+    if (cpu_grants - grants_before != want_grants) begin
+      $display("FAIL %s: SRAM accesses got %0d want %0d", what, cpu_grants - grants_before,
+               want_grants);
+      errors++;
+    end
+    check_fabric(what, fabric_want);
   endtask
 
   // LUT 0 computes ext_in[0] ^ ext_in[1] combinationally, and output 0 selects LUT 0.
@@ -155,7 +259,7 @@ module tb_br_bridge;
     rst_n = 1'b1;
     @(posedge clk);
     #1;
-    check_request("idle", '0, 1'b0, '0, '0);
+    check_request("idle", 4'b0001, 1'b0, '0, '0);
     check_response("idle", '0, 1'b0, '0);
 
     ext_in = 8'hFF;
@@ -176,40 +280,78 @@ module tb_br_bridge;
       req_wdata[client] = 16'hA000 + 16'(client * 16'h1111);
     end
 
+    // All four clients write at once. The cache takes client 0's write and only then requests
+    // arbiter slot 0, so round robin (starting at slot 0) serves clients 1, 2, 3, then the cache.
+    // The write misses and does not allocate.
     req_write = 4'b1111;
     req_valid = 4'b1111;
-    for (int client = 0; client < 4; client++) begin
-      access($sformatf("write %0d", client), client, 1'b0, '0);
-      check_fabric($sformatf("during write %0d", client), 8'h01);
-    end
-    #1;
-    check_request("idle after writes", '0, 1'b0, '0, '0);
-    @(posedge clk);
-    #1;
-    check_response("idle after writes", '0, 1'b0, '0);
+    tick("write: cache accepts, client 1 granted", 4'b0011, 1'b1, 6'd11, 2'd1, 4'b0010, 1'b0, '0);
+    req_valid[1:0] = 2'b00;
+    tick("write: client 2 granted", 4'b0100, 1'b1, 6'd12, 2'd2, 4'b0100, 1'b0, '0);
+    req_valid[2] = 1'b0;
+    tick("write: client 3 granted", 4'b1000, 1'b1, 6'd13, 2'd3, 4'b1000, 1'b0, '0);
+    req_valid[3] = 1'b0;
+    tick("write: cache granted slot 0", 4'b0000, 1'b1, 6'd10, 2'd0, 4'b0001, 1'b0, '0);
+    tick("idle after writes", 4'b0000, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
 
+    // All four clients read at once. The cycle the cache accepts a read, the other clients are
+    // held so that the next response cycle is free for a hit. Word 10 misses, and the refill
+    // waits for its round-robin turn after clients 1, 2 and 3.
     req_write = '0;
     req_valid = 4'b1111;
-    for (int client = 0; client < 4; client++) begin
-      access($sformatf("read %0d", client), client, 1'b1,
-             16'hA000 + 16'(client * 16'h1111));
-      check_fabric($sformatf("during read %0d", client), 8'h01);
-    end
+    tick("read: cache accepts, others held", 4'b0001, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
+    req_valid[0] = 1'b0;
+    tick("read: client 1 granted", 4'b0010, 1'b0, '0, '0, 4'b0010, 1'b1, 16'hB111);
+    req_valid[1] = 1'b0;
+    tick("read: client 2 granted", 4'b0100, 1'b0, '0, '0, 4'b0100, 1'b1, 16'hC222);
+    req_valid[2] = 1'b0;
+    tick("read: client 3 granted", 4'b1000, 1'b0, '0, '0, 4'b1000, 1'b1, 16'hD333);
+    req_valid[3] = 1'b0;
+    tick("read: cache refill", 4'b0000, 1'b0, '0, '0, 4'b0001, 1'b1, 16'hA000);
+    tick("idle after reads", 4'b0000, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
+    cpu_access("CPU read hit 10", 1'b0, 6'd10, '0, 1'b1, 16'hA000, 1, 0);
+
+    // Uncontended miss, then hit.
+    cpu_access("CPU read miss 11", 1'b0, 6'd11, '0, 1'b1, 16'hB111, 2, 1);
+    cpu_access("CPU read hit 11", 1'b0, 6'd11, '0, 1'b1, 16'hB111, 1, 0);
+
+    // A hit beside a client 2 read: client 2 is held for the accept cycle, so the hit and the
+    // SRAM response never share rsp_data. Client 0 keeps requesting, and yields the next cycle.
+    req_addr[0] = 6'd11;
+    req_addr[2] = 6'd12;
+    req_write = '0;
+    req_valid = 4'b0101;
+    tick("hit beside client 2", 4'b0001, 1'b0, '0, '0, 4'b0001, 1'b1, 16'hB111);
+    tick("client 0 yields to client 2", 4'b0100, 1'b0, '0, '0, 4'b0100, 1'b1, 16'hC222);
+    req_valid[2] = 1'b0;
+    tick("hit after yielding", 4'b0001, 1'b0, '0, '0, 4'b0001, 1'b1, 16'hB111);
+    req_valid[0] = 1'b0;
+    tick("idle after contended hits", 4'b0001, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
+
+    // Write-through on a hit: the line takes the new word, and so does the SRAM.
+    cpu_access("CPU write hit 11", 1'b1, 6'd11, 16'h1234, 1'b0, '0, 2, 1);
+    cpu_access("CPU read hit after write 11", 1'b0, 6'd11, '0, 1'b1, 16'h1234, 1, 0);
+    req_addr[3] = 6'd11;
+    req_write = '0;
+    req_valid = 4'b1000;
+    access("client 3 reads write-through 11", 3, 1'b1, 16'h1234);
 
     // Client 1 reads word 10 while client 3 overwrites it. Round robin serves client 1 first,
-    // so it sees the old word, and the write is broadcast as a snoop from client 3.
+    // so it sees the old word, and the write is broadcast as a snoop from client 3. The snoop
+    // invalidates the cache's copy of word 10, so client 0 then misses and reads the new word.
+    cpu_access("CPU read hit 10 before shared write", 1'b0, 6'd10, '0, 1'b1, 16'hA000, 1, 0);
     req_addr[1] = 6'd10;
     req_addr[3] = 6'd10;
     req_wdata[3] = 16'h5A5A;
     req_write = 4'b1000;
     req_valid = 4'b1010;
+    #1;
+    check_request("shared read and write", 4'b0011, 1'b0, '0, '0);
     access("shared read", 1, 1'b1, 16'hA000);
     access("shared write", 3, 1'b0, '0);
-    req_addr[0] = 6'd10;
     req_write = '0;
-    req_valid = 4'b0001;
-    access("read after shared write", 0, 1'b1, 16'h5A5A);
-    check_fabric("after SRAM traffic", 8'h01);
+    cpu_access("CPU read after shared write", 1'b0, 6'd10, '0, 1'b1, 16'h5A5A, 2, 1);
+    cpu_access("CPU read hit after refill", 1'b0, 6'd10, '0, 1'b1, 16'h5A5A, 1, 0);
 
     req_valid = 4'b1111;
     req_write = 4'b1111;
@@ -219,8 +361,14 @@ module tb_br_bridge;
     @(posedge clk);
     #1;
     check_response("reset clears response", '0, 1'b0, '0);
+    fabric_want = '0;
+    check_fabric("reset clears configuration", fabric_want);
     req_valid = '0;
     req_write = '0;
+
+    // Reset invalidates the cache, but the SRAM keeps its contents.
+    rst_n = 1'b1;
+    cpu_access("CPU read miss after reset", 1'b0, 6'd10, '0, 1'b1, 16'h5A5A, 2, 1);
 
     if (errors == 0) $display("PASS");
     else $display("FAIL: %0d errors", errors);

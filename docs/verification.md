@@ -82,7 +82,9 @@ The traps in `trap.hex` are included, so the trap message and status are compare
 
 ## SystemVerilog
 
-`scripts/sv_check.sh` runs these checks on `rtl/`, `tb/` and `tiny_tapeout/`:
+`scripts/sv_check.sh` runs these checks on `rtl/`, `tb/` and `tiny_tapeout/`. Every tool warning
+fails the script: Verilator and Yosys (`-e '.*'`) exit nonzero on a warning, and the output of
+`iverilog`, `vvp` and `cargo build` must not contain `warning` or `sorry`.
 
 1. No `negedge` anywhere. Every state change is on the rising edge of `clk`, so the netlist
    matches the RTL without a falling-edge timing path.

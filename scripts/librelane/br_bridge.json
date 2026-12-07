@@ -3,6 +3,7 @@
   "VERILOG_FILES": [
     "dir::../../rtl/br_efpga.sv",
     "dir::../../rtl/br_sram_arbiter.sv",
+    "dir::../../rtl/br_cache.sv",
     "dir::../../rtl/br_sram_macro.sv",
     "dir::../../rtl/br_bridge.sv"
   ],
