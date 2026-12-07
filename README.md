@@ -63,15 +63,15 @@ and every check is listed in [docs/verification.md](docs/verification.md).
 
 - [docs/isa.md](docs/isa.md): instruction set, pipeline, trace format and assembly syntax.
 - [docs/protocols.md](docs/protocols.md): pin maps and timing for each protocol example.
-- [docs/verification.md](docs/verification.md): every check, its gate and its command.
+- [docs/verification.md](docs/verification.md): every check, its gate and its command, including
+  the `crates/partitioner` tests that place software on the grid.
 - [docs/arty_a7.md](docs/arty_a7.md): the Arty A7-35T test board and FPGA flow.
 - [docs/benchmark.md](docs/benchmark.md): speed of the Rust and OCaml models.
 - [docs/architecture.md](docs/architecture.md): proposal for a 32-bit grid of four tiny
   CPUs with eFPGA bridges and eTPUs.
 - [docs/development.md](docs/development.md): dev image, pinned tool versions and the Tiny Tapeout flow.
 
-- `crates/partitioner`: places software on the grid; its checks are in
-  [verification.md](docs/verification.md#partitioner).
+
 - [tiny_tapeout/docs/info.md](tiny_tapeout/docs/info.md): the Tiny Tapeout datasheet.
 
 ## Status
