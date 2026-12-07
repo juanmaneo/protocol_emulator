@@ -7,21 +7,29 @@ let fail behavior detail =
   Printf.eprintf "FAIL: %s: %s\n" behavior detail;
   exit 1
 
-let check_output behavior target source expected_fragments =
+let contains output fragment =
+  let output_length = String.length output in
+  let fragment_length = String.length fragment in
+  let found = ref false in
+  for start = 0 to output_length - fragment_length do
+    if String.sub output start fragment_length = fragment then found := true
+  done;
+  !found
+
+let check_output ?(absent_fragments = []) behavior target source expected_fragments =
   match Transpiler.transpile target source with
   | Error error -> fail behavior (Transpiler.format_error error)
   | Ok output ->
       List.iter
         (fun fragment ->
-
-          let output_length = String.length output in
-          let fragment_length = String.length fragment in
-          let found = ref false in
-          for start = 0 to output_length - fragment_length do
-            if String.sub output start fragment_length = fragment then found := true
-          done;
-          if not !found then fail behavior (Printf.sprintf "missing fragment %S" fragment))
-        expected_fragments
+          if not (contains output fragment) then
+            fail behavior (Printf.sprintf "missing fragment %S in:\n%s" fragment output))
+        expected_fragments;
+      List.iter
+        (fun fragment ->
+          if contains output fragment then
+            fail behavior (Printf.sprintf "unexpected fragment %S in:\n%s" fragment output))
+        absent_fragments
 
 let check_error behavior target source expected_message =
   match Transpiler.transpile target source with
@@ -74,9 +82,35 @@ let test_spade_alu_lowering () =
     ^ "assign sum = {1'b0, r} + {1'b0, s_inv} + {4'b0, cin};\n"
     ^ "assign f = sum[3:0];\nassign cout = sum[4];\nendmodule\n"
   in
+  (* The three-operand sum is 6 bits wide in Spade. Truncating it to the declared 5 bits would
+     leave bit 5 unread in the generated SV (a Verilator UNUSEDSIGNAL warning), so the signal
+     keeps all 6 bits and the selects read the bits SV reads. *)
   check_output "Spade ALU vector lowering" Transpiler.Spade source
-    [ "alu_fn: uint<3>"; "r: uint<4>"; "let sum: uint<5>"; "trunc(";
-      "sum >= 16u5" ]
+    ~absent_fragments:[ "let sum: uint<5>"; "trunc((" ]
+    [ "alu_fn: uint<3>"; "r: uint<4>";
+      "let sum: uint<6> = ((r + s_inv) + if cin { 1 } else { 0 });";
+      "let f: uint<4> = trunc(sum);";
+      "let cout: bool = ((sum / 16u6) % 2u6 != 0u6);" ]
+
+let test_spade_wide_sum_reads () =
+  let source =
+    "module wide_sum (input logic [3:0] a, input logic [3:0] b, input logic c, "
+    ^ "output logic [4:0] y, output logic top);\n"
+    ^ "logic [4:0] sum;\n"
+    ^ "assign sum = {1'b0, a} + {1'b0, b} + {4'b0, c};\n"
+    ^ "assign y = sum;\nassign top = sum[4];\nendmodule\n"
+  in
+  check_output "Spade wide sum reads" Transpiler.Spade source
+    [ "let sum: uint<6> = ((a + b) + if c { 1 } else { 0 });";
+      "let y: uint<5> = trunc(sum);";
+      "let top: bool = ((sum / 16u6) % 2u6 != 0u6);" ];
+  let two_operand_source =
+    "module carry_sum (input logic [3:0] a, input logic [3:0] b, output logic [4:0] y);\n"
+    ^ "logic [4:0] sum;\nassign sum = {1'b0, a} + {1'b0, b};\nassign y = sum;\nendmodule\n"
+  in
+  check_output "Spade two-operand sum keeps its declared width" Transpiler.Spade
+    two_operand_source ~absent_fragments:[ "trunc(" ]
+    [ "let sum: uint<5> = (a + b);"; "let y: uint<5> = sum;" ]
 
 let test_spade_part_select_bounds () =
   let mismatched_width =
@@ -148,6 +182,7 @@ let () =
   test_spade_boolean_operators ();
   test_spade_vector_select ();
   test_spade_alu_lowering ();
+  test_spade_wide_sum_reads ();
   test_spade_part_select_bounds ();
   test_spade_rejects_unlowered_operators ();
   test_spade_rejects_oversized_literals ();

@@ -5,9 +5,9 @@ entity pe_alu_slice(
     cin: bool
 ) -> (uint<4>, bool) {
     let s_inv: uint<4> = if ((alu_fn == 2u3) || (alu_fn == 3u3)) { ~s } else { s };
-    let sum: uint<5> = trunc(((r + s_inv) + if cin { 1 } else { 0 }));
+    let sum: uint<6> = ((r + s_inv) + if cin { 1 } else { 0 });
     let f_logic: uint<4> = if (alu_fn == 4u3) { (r & s) } else { if (alu_fn == 5u3) { (r | s) } else { if (alu_fn == 6u3) { (r ^ s) } else { (r & ~s) } } };
     let f: uint<4> = if (alu_fn >= 4u3) { f_logic } else { trunc(sum) };
-    let cout: bool = if (alu_fn >= 4u3) { cin } else { (sum >= 16u5) };
+    let cout: bool = if (alu_fn >= 4u3) { cin } else { ((sum / 16u6) % 2u6 != 0u6) };
     (f, cout)
 }

@@ -120,11 +120,6 @@ let port_type (port : Ast.port) =
     unsupported (Printf.sprintf "signed port %S requires explicit arithmetic lowering" port.port_name);
   data_type port.port_width
 
-let signal_type (signal : Ast.signal) =
-  if signal.signal_signed then
-    unsupported
-      (Printf.sprintf "signed signal %S requires explicit arithmetic lowering" signal.signal_name);
-  data_type signal.signal_width
 
 let effective_arithmetic_width (module_ : Ast.module_) = function
   | Concatenation [ Literal prefix; value ] when literal_value prefix = 0 ->
@@ -133,6 +128,37 @@ let effective_arithmetic_width (module_ : Ast.module_) = function
       else value_width
   | (Literal _ | Name _ | Unary _ | Binary _ | Conditional _ | Concatenation _ | Select _ | Part_select _) as value ->
       width_of_expression module_ value
+
+let is_arithmetic operator = operator = "+" || operator = "-"
+
+(* Spade's + and - return one bit more than their operands. *)
+let natural_arithmetic_width (module_ : Ast.module_) left right =
+  max (effective_arithmetic_width module_ left) (effective_arithmetic_width module_ right) + 1
+
+(* The Spade width of a name. SV truncates a sum to its destination, and so would a Spade trunc,
+   but then the dropped carry bit is never read in the SV that Spade generates, which Verilator
+   -Wall reports as UNUSEDSIGNAL. Spade's wrapping +. truncates the same way internally. So an
+   internal signal assigned a sum keeps the sum's full width, and each read narrows it to the
+   bits SV would see: bit and part-selects index the wide value, and a whole read truncates. *)
+let spade_signal_width (module_ : Ast.module_) name =
+  let declared_width = width_of_name module_ name in
+  if not (List.exists (fun (signal : Ast.signal) -> signal.signal_name = name) module_.signals)
+  then declared_width
+  else
+    match
+      List.find_opt
+        (fun (assignment : Ast.assignment) -> assignment.destination = name)
+        module_.assignments
+    with
+    | Some { value = Binary (operator, left, right); _ } when is_arithmetic operator ->
+        max declared_width (natural_arithmetic_width module_ left right)
+    | Some
+        { value =
+            Literal _ | Name _ | Unary _ | Binary _ | Conditional _ | Concatenation _ | Select _
+            | Part_select _;
+          _ }
+    | None ->
+        declared_width
 
 let rec expression (module_ : Ast.module_) ~expected_width ~arithmetic_operand = function
   | Literal ("'0" | "'1" as text) ->
@@ -154,7 +180,10 @@ let rec expression (module_ : Ast.module_) ~expected_width ~arithmetic_operand =
   | Name name ->
       (match alu_constant name with
       | Some value -> uint_literal value 3
-      | None -> spade_name name)
+      | None ->
+          if spade_signal_width module_ name > width_of_name module_ name then
+            "trunc(" ^ spade_name name ^ ")"
+          else spade_name name)
   | Unary (operator, operand) ->
       let operand_width = width_of_expression module_ operand in
       let lowered_operand =
@@ -169,10 +198,10 @@ let rec expression (module_ : Ast.module_) ~expected_width ~arithmetic_operand =
       if List.mem operator [ "&&"; "||" ] && operand_width <> 1 then
         unsupported (Printf.sprintf "logical operator %S requires one-bit operands" operator);
       let lowered_left =
-        expression module_ ~expected_width:operand_width ~arithmetic_operand:(operator = "+" || operator = "-") left
+        expression module_ ~expected_width:operand_width ~arithmetic_operand:(is_arithmetic operator) left
       in
       let lowered_right =
-        expression module_ ~expected_width:operand_width ~arithmetic_operand:(operator = "+" || operator = "-") right
+        expression module_ ~expected_width:operand_width ~arithmetic_operand:(is_arithmetic operator) right
       in
       let spade_operator =
         match operator, operand_width with
@@ -185,11 +214,9 @@ let rec expression (module_ : Ast.module_) ~expected_width ~arithmetic_operand =
               (Printf.sprintf "binary operator %S is not supported by the Spade emitter" operator)
       in
       let operation = "(" ^ lowered_left ^ " " ^ spade_operator ^ " " ^ lowered_right ^ ")" in
-      if operator = "+" || operator = "-" then
+      if is_arithmetic operator then
         let output_width = max 1 expected_width in
-        let natural_width =
-          max (effective_arithmetic_width module_ left) (effective_arithmetic_width module_ right) + 1
-        in
+        let natural_width = natural_arithmetic_width module_ left right in
         if natural_width > output_width then "trunc(" ^ operation ^ ")" else operation
       else operation
   | Conditional (condition, consequent, alternative) ->
@@ -216,12 +243,9 @@ let rec expression (module_ : Ast.module_) ~expected_width ~arithmetic_operand =
   | Concatenation _ -> unsupported "only zero-prefixed two-element concatenations are supported"
   | Select (value, index) ->
       let bit_index = constant_integer index in
-      let value_width = width_of_expression module_ value in
-      if bit_index < 0 || bit_index >= value_width then
+      if bit_index < 0 || bit_index >= width_of_expression module_ value then
         unsupported "bit select index is outside the packed signal width";
-      let lowered_value =
-        expression module_ ~expected_width:value_width ~arithmetic_operand:false value
-      in
+      let lowered_value, value_width = selected_value module_ value in
       let threshold = 1 lsl bit_index in
       if bit_index = value_width - 1 then
         "(" ^ lowered_value ^ " >= " ^ uint_literal threshold value_width ^ ")"
@@ -241,12 +265,9 @@ let rec expression (module_ : Ast.module_) ~expected_width ~arithmetic_operand =
         unsupported
           (Printf.sprintf "Spade part-select width %d does not match expected width %d"
              selected_width expected_width);
-      let value_width = width_of_expression module_ value in
-      if high_value >= value_width then
+      if high_value >= width_of_expression module_ value then
         unsupported "part-select range is outside the packed signal width";
-      let lowered_value =
-        expression module_ ~expected_width:value_width ~arithmetic_operand:false value
-      in
+      let lowered_value, value_width = selected_value module_ value in
       if selected_width = 1 then
         expression module_ ~expected_width:1 ~arithmetic_operand:false
           (Select (value, Literal "0"))
@@ -261,12 +282,9 @@ let rec expression (module_ : Ast.module_) ~expected_width ~arithmetic_operand =
         unsupported
           (Printf.sprintf "Spade part-select width %d does not match expected width %d"
              selected_width expected_width);
-      let value_width = width_of_expression module_ value in
-      if selected_width > value_width then
+      if selected_width > width_of_expression module_ value then
         unsupported "part-select range is outside the packed signal width";
-      let lowered_value =
-        expression module_ ~expected_width:value_width ~arithmetic_operand:false value
-      in
+      let lowered_value, value_width = selected_value module_ value in
       if selected_width = 1 then
         expression module_ ~expected_width:1 ~arithmetic_operand:false
           (Select (value, Literal "0"))
@@ -274,9 +292,20 @@ let rec expression (module_ : Ast.module_) ~expected_width ~arithmetic_operand =
       else "trunc(" ^ lowered_value ^ ")"
   | Part_select _ -> unsupported "part-select bounds must be constant integers"
 
+(* The lowered value a select reads from, with its Spade width, which for a signal holding a
+   sum is wider than its SV width. *)
+and selected_value (module_ : Ast.module_) value =
+  match value with
+  | Name name when alu_constant name = None ->
+      (spade_name name, spade_signal_width module_ name)
+  | Literal _ | Name _ | Unary _ | Binary _ | Conditional _ | Concatenation _ | Select _
+  | Part_select _ ->
+      let value_width = width_of_expression module_ value in
+      (expression module_ ~expected_width:value_width ~arithmetic_operand:false value, value_width)
+
 let type_of_destination (module_ : Ast.module_) destination =
   match List.find_opt (fun (signal : Ast.signal) -> signal.signal_name = destination) module_.signals with
-  | Some signal -> signal_type signal
+  | Some _ -> data_type (spade_signal_width module_ destination)
   | None ->
       (match List.find_opt (fun (port : Ast.port) -> port.port_name = destination) module_.ports with
       | Some port -> port_type port
@@ -317,7 +346,7 @@ let emit (module_ : Ast.module_) =
     (fun (assignment : Ast.assignment) ->
       let destination_width =
         match List.find_opt (fun (signal : Ast.signal) -> signal.signal_name = assignment.destination) module_.signals with
-        | Some signal -> signal.signal_width
+        | Some _ -> spade_signal_width module_ assignment.destination
         | None ->
             (match List.find_opt (fun (port : Ast.port) -> port.port_name = assignment.destination) module_.ports with
             | Some port -> port.port_width
