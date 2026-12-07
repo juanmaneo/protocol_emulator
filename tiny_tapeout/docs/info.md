@@ -1,19 +1,32 @@
 # How it works
 
-The chip is one tiny protocol-emulator CPU, a bit-banging engine. It has a five-stage pipeline,
-an 8-bit datapath built from two 4-bit slices, eight 8-bit registers and a 64-word instruction
-memory. The program drives `pins_out` and reads `pins_in` under cycle-exact control, so UART,
-SPI and I2C can be written in firmware instead of fixed logic. The instruction set is in
-`docs/isa.md` in the repository.
+The chip is a 32-bit protocol emulator, a bit-banging engine built from four identical tiny CPUs
+in a U, running in lock-step. Each tiny CPU is an 8-bit datapath (two 4-bit slices), a five-stage
+pipeline, eight 8-bit registers and a 64-word instruction memory. Around the four CPUs sit four
+bridges, each with a 64 × 16 SRAM and a cache, and four eTPUs (small tensor units for inference)
+at the corners. The full design is in `docs/architecture.md`.
 
-The CPU is a building block, not the whole design. The planned 32-bit CPU is four of these CPUs,
-with bridges and eTPUs around them, but that grid is not in this submission. The chip has only the
-CPU, its loader and its pins. Each 4-bit slice is one part of the 8-bit datapath; there is no
-separate 4-bit CPU.
+Every tiny CPU sees `pins_in` and runs the same program at the same program counter. Only tiny
+CPU 0 drives `pins_out`. The program drives `pins_out` and reads `pins_in` under cycle-exact
+control, so UART, SPI and I2C can be written in firmware instead of fixed logic. The instruction
+set is in `docs/isa.md` in the repository.
 
-The chip has no data memory and no subroutine call. The program is loaded through the input pins
-(see below) and then runs from address 0. Most instructions take one clock cycle. The stall and
-branch rules are in `docs/isa.md`, section 4.2.
+The ISA has no data memory, no load or store and no subroutine call. A program therefore cannot
+yet read the bridge SRAMs. Most instructions take one clock cycle. The stall and branch rules are
+in `docs/isa.md`, section 4.2. The working clock target is 50 MHz. The final figure comes from
+post-route timing, see `docs/STATUS.md`.
+
+# Build status
+
+The submitted hardware is one tiny CPU, its loader and its pins: `tt_um_protocol_emulator` wraps
+one `protocol_emulator` core. The rest of the design is not in this submission:
+
+- the 32-bit grid: the three CPU-to-CPU links and the shared buses;
+- the bridges, eTPUs and caches: simulated, but not connected to the CPU;
+- the eFPGA: not wired into the design.
+
+The test steps and examples below describe this single tiny CPU. The open items and their status
+are in `docs/STATUS.md`, under "Hardware not built".
 
 # How to test
 
@@ -31,10 +44,15 @@ branch rules are in `docs/isa.md`, section 4.2.
 `pc` holds its value. Reset clears the core and the loader. Reset does not clear the instruction
 memory.
 
+In the grid, the same load writes all four copies of the program.
+
 # Examples
 
 The programs are in `examples/`. Each `<name>.asm` is the source and `<name>.hex` is the listing
 to load. `pins_in` bit n is `ui[n]`, and `pins_out` bit n is `uo[n]`.
+
+The examples are written for the single 8-bit CPU. They are being rewritten for the grid, and
+their behaviour on the grid is not verified.
 
 | Example | What it does |
 | --- | --- |
