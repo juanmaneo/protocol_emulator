@@ -9,7 +9,7 @@ out="$root/target/fpga"
 mkdir -p "$out"
 
 (cd "$root" && cargo xtask fpga)
-iverilog -g2012 -Wall -s tb_arty_a7_top -o "$out/tb_arty_a7_top.vvp" \
+iverilog -g2012 -Wall -c "$root/scripts/timescale.f" -s tb_arty_a7_top -o "$out/tb_arty_a7_top.vvp" \
   "$root/rtl/pe_pkg.sv" \
   "$root/rtl/pe_alu_slice.sv" \
   "$root/rtl/pe_instruction_memory_bank.sv" \

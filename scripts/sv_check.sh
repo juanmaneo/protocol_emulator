@@ -36,6 +36,7 @@ sram_macro_pdk="$root/target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog
 
 etpu_rtl="$root/rtl/etpu.sv"
 etpu_tb="$root/tb/tb_etpu.sv"
+timescale="$root/scripts/timescale.f"
 
 if grep -n 'negedge' $rtl $tt_src $bridge_rtl "${arbiter_rtl}" "$root/tb/tb_protocol_emulator.sv" "$bridge_tb" "${arbiter_tb}" "$tt_tb" "$sram_macro_tb" "$etpu_rtl" "$etpu_tb"; then
   echo "negedge found: all state changes must be on posedge clk"
@@ -57,14 +58,14 @@ verilator --lint-only -Wall --top-module etpu "$etpu_rtl"
 (cd "$tmp" && yosys -q -p "read_verilog -sv $etpu_rtl; synth -top etpu; check -assert")
 
 cargo build -q --manifest-path "$root/Cargo.toml" -p protocol_emulator -p etpu
-iverilog -g2012 -o "$build/tb.vvp" $rtl "$root/tb/tb_protocol_emulator.sv"
-iverilog -g2012 -o "$build/tt.vvp" $rtl $tt_src "$tt_tb"
-iverilog -g2012 -o "$build/bridge.vvp" $bridge_rtl "$bridge_tb"
+iverilog -g2012 -Wall -c "$timescale" -o "$build/tb.vvp" $rtl "$root/tb/tb_protocol_emulator.sv"
+iverilog -g2012 -Wall -c "$timescale" -o "$build/tt.vvp" $rtl $tt_src "$tt_tb"
+iverilog -g2012 -Wall -c "$timescale" -o "$build/bridge.vvp" $bridge_rtl "$bridge_tb"
 if ! vvp -n "$build/bridge.vvp" | grep -qx PASS; then
   echo "bridge testbench failed"
   exit 1
 fi
-iverilog -g2012 -s tb_br_sram_arbiter -o "${build}/br_sram_arbiter.vvp" \
+iverilog -g2012 -Wall -c "$timescale" -s tb_br_sram_arbiter -o "${build}/br_sram_arbiter.vvp" \
   "${arbiter_rtl}" "${root}/rtl/br_sram.sv" "${arbiter_tb}"
 vvp -n "${build}/br_sram_arbiter.vvp" >"${tmp}/br_sram_arbiter.log"
 if ! grep -qx PASS "${tmp}/br_sram_arbiter.log"; then
@@ -73,7 +74,7 @@ if ! grep -qx PASS "${tmp}/br_sram_arbiter.log"; then
   exit 1
 fi
 # The macro's behavioural core is the PDK's own model. It needs target/pdk (scripts/tt_precheck.sh).
-iverilog -g2012 -DFUNCTIONAL -o "$build/sram_macro.vvp" $root/rtl/br_sram.sv $root/rtl/br_sram_macro.sv "$sram_macro_tb" \
+iverilog -g2012 -Wall -c "$timescale" -DFUNCTIONAL -o "$build/sram_macro.vvp" $root/rtl/br_sram.sv $root/rtl/br_sram_macro.sv "$sram_macro_tb" \
   "$sram_macro_pdk/RM_IHPSG13_1P_64x16_c2.v" "$sram_macro_pdk/RM_IHPSG13_1P_core_behavioral.v"
 if ! vvp -n "$build/sram_macro.vvp" | grep -qx PASS; then
   echo "SRAM macro wrapper testbench failed"
@@ -117,7 +118,7 @@ done
 # The eTPU runs each operation file through the Rust model and checks {valid, data} every clock.
 etpu_build="$root/target/etpu"
 etpu_rust="$root/target/x86_64-unknown-linux-musl/debug/etpu"
-iverilog -g2012 -o "$etpu_build/tb.vvp" "$etpu_rtl" "$etpu_tb"
+iverilog -g2012 -Wall -c "$timescale" -o "$etpu_build/tb.vvp" "$etpu_rtl" "$etpu_tb"
 for ops in "$root"/crates/etpu/tests/vectors/*.ops; do
   name=$(basename "$ops" .ops)
   rm -rf "$tmp/etpu_$name"

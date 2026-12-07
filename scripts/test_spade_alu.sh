@@ -44,7 +44,7 @@ run_checks() (
         report_error "could not rename the reference ALU module"
         exit 1
     fi
-    iverilog -g2012 -s tb -o target/spade-alu/alu.vvp \
+    iverilog -g2012 -Wall -c scripts/timescale.f -s tb -o target/spade-alu/alu.vvp \
         rtl/pe_pkg.sv \
         target/spade-alu/pe_alu_slice_original.sv \
         target/spade-alu/pe_alu_slice.v \
