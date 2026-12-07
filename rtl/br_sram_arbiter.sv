@@ -4,6 +4,12 @@
 // req_ready is the selected client's grant. A request is accepted on a rising edge when
 // req_valid and req_ready are both high. rsp_valid and rsp_data identify the SRAM response
 // during the following cycle; there is no response backpressure.
+//
+// Cache coherence: the arbiter sees every accepted write, so it broadcasts one. snoop_valid is
+// high during the cycle an accepted write drives the SRAM port, snoop_addr is the word being
+// written, and snoop_client is the writer. A cache holding that word invalidates its line on the
+// same rising edge that commits the write, so no cache can return a stale word afterwards. The
+// writer's own cache uses snoop_client to tell its own write apart from another client's.
 module br_sram_arbiter (
     input  logic         clk,
     input  logic         rst_n,
@@ -14,6 +20,9 @@ module br_sram_arbiter (
     output logic [3:0]   req_ready,
     output logic [3:0]   rsp_valid,
     output logic [15:0]  rsp_data,
+    output logic         snoop_valid,
+    output logic [5:0]   snoop_addr,
+    output logic [1:0]   snoop_client,
     output logic         sram_ce,
     output logic         sram_we,
     output logic [5:0]   sram_addr,
@@ -60,6 +69,12 @@ module br_sram_arbiter (
   end
 
   assign rsp_data = sram_rdata;
+
+  // The write reaches the SRAM on the next rising edge, so the broadcast is combinational and
+  // lands on that same edge.
+  assign snoop_valid = sram_ce & sram_we;
+  assign snoop_addr = sram_addr;
+  assign snoop_client = selected_owner;
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
