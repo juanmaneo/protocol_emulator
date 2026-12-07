@@ -21,7 +21,7 @@ are the conformance vectors. The checks run in the dev container (see the
 | Compiler matrix | `scripts/compiler_matrix.sh` | the version gate against gcc 13 to 16 and clang 17 to 19 | the gate, the build and the tests agree in every row |
 | eTPU Rust model | `cargo test --locked -p etpu` | cycle model, operation parser and signed/wrap boundary cases | all pass |
 | eTPU RTL with Marlin | `cargo test --locked -p hw_marlin --test etpu --target x86_64-unknown-linux-gnu` | eTPU RTL versus Rust model through Marlin and Verilator | every cycle matches |
-| RTL | `scripts/sv_check.sh` | core, Tiny Tapeout wrapper, bridge fabric, SRAM arbiter and eTPU | lint, synthesis check, identical traces, and all testbenches pass |
+| RTL | `scripts/sv_check.sh` | core, Tiny Tapeout wrapper, bridge fabric, SRAM arbiter, bridge with the arbiter, bridge cache, eTPU and eTPU operand port | lint, synthesis check, identical traces, and all testbenches pass |
 | FPGA OLED simulation | `scripts/fpga_test.sh` | full SSD1331 command and pixel stream from the Arty top | Icarus decodes every OLED byte and both refreshes |
 | FPGA synthesis | `scripts/fpga_synth.sh` | SystemVerilog for the Arty A7-35T | Verilator lint and Yosys `check -assert` pass |
 | FPGA implementation | `VIVADO_ROOT=... scripts/fpga_vivado.sh` | hierarchical Yosys netlist for the Arty A7-35T | Vivado: DRC clean, 100 MHz timing met, bitstream generated |
@@ -86,9 +86,10 @@ The traps in `trap.hex` are included, so the trap message and status are compare
 
 1. No `negedge` anywhere. Every state change is on the rising edge of `clk`, so the netlist
    matches the RTL without a falling-edge timing path.
-2. Verilator lint with `-Wall`, for the core, the wrapper and the bridge modules.
+2. Verilator lint with `-Wall`, for the core, the wrapper, the bridge modules (including
+   `br_bridge` with its arbiter, against the macro lint stub), `br_cache`, `etpu` and `etpu_port`.
 3. Yosys `synth` followed by `check -assert`, which fails on structural problems such as
-   multiple drivers or combinational loops.
+   multiple drivers or combinational loops. It runs on the same modules as the lint.
 4. Icarus Verilog simulation of the core testbench (`tb/tb_protocol_emulator.sv`) and the
    wrapper testbench, on the same programs and pin patterns as the cross-model traces. The
    core's stdout and stderr must match the Rust CLI byte for byte. The exit status is inferred
@@ -102,6 +103,31 @@ The traps in `trap.hex` are included, so the trap message and status are compare
    The Rust CLI writes the operations and the expected `{valid, data}` words with `--hex`, and
    the testbench must match every clock. The vectors cover the matmul, the INT8 extremes, ReLU and
    the 32-bit accumulator wrap (133,200 streams).
+
+7. Icarus simulation of the wired bridge testbench (`tb/tb_br_bridge.sv`), with `-DFUNCTIONAL`
+   and the PDK's macro models from `target/pdk`. It checks that reset blocks grants and
+   responses, loads an XOR configuration into the fabric, then writes and reads back one word per
+   arbiter client, checking the one-hot grant, the response tag and data, and the snoop address
+   and writer on each write. Client 1 then reads a word that client 3 overwrites: the read sees
+   the old word, and client 0 reads the new one. The fabric output must hold through the SRAM
+   traffic. It must print `PASS`.
+8. Icarus simulation of the bridge cache testbench (`tb/tb_br_cache.sv`). `br_cache` with
+   `LINES = 4` is arbiter client 0, against `br_sram_arbiter` and `br_sram`; the bench drives
+   client 1 as another writer. It checks read misses (two cycles, one SRAM access), read hits
+   (one cycle, none), write-through on a write hit, its own snoop ignored, invalidation on another
+   client's write, another client's write to a different word on the same line (the line stays
+      valid), write misses that do not allocate,
+   conflict eviction, a refill that coincides with another client's write to the same word, and
+   reset invalidating every line. It must print `PASS`.
+9. Icarus simulation of the eTPU operand port testbench (`tb/tb_etpu_port.sv`). `etpu_port` is
+   arbiter client 2, with `br_sram_arbiter`, `br_sram` and `etpu`. Client 0 is the bench's SRAM
+   port, and clients 1 and 3 issue random background reads. A monitor checks one request
+   outstanding, a stalled request held unchanged, no request or operation while idle, and `done`
+   as a one-cycle pulse. The jobs cover mixed signs, contention, an empty stream, a base address
+   wrapping from 63 to 0, a 20-word stream with a ReLU clamp, a start while busy, a held start,
+   a reset mid-job and result addresses wrapping. Each job checks the `LOAD`, `STREAM` and `READ`
+   sequence, the eTPU outputs and the four result words in SRAM against values the bench computes
+   itself. It must print `PASS`.
 
 The RTL instruction memory has no reset, so the testbench writes all 64 words during reset,
 as a hardware loader must (see [isa.md](isa.md), section 1). The one known difference between
@@ -139,11 +165,13 @@ What is checked:
   its output is not a simulation or synthesis result.
 - `rtl/br_sram_arbiter.sv` is linted and synthesized on its own. `tb/tb_br_sram_arbiter.sv`
   checks reset and idle behavior, simultaneous requests from all four clients, round-robin
-  progress, SRAM reads and writes, and response tags on back-to-back cycles. This only verifies
-  the standalone contract; the arbiter is not yet connected to `br_bridge` or hardened.
+  progress, SRAM reads and writes, and response tags on back-to-back cycles. The arbiter is now
+  instantiated in `br_bridge`, and `tb/tb_br_bridge.sv` checks it there, including the write
+  snoop. The bridge with the arbiter has not been hardened.
 
-`scripts/librelane/br_bridge.json` hardens the fabric and the wrapped macro together. See
-[the bridge section](#bridge-fabric). The read path is checked there too.
+`scripts/librelane/br_bridge.json` hardens the fabric, the arbiter and the wrapped macro together.
+The recorded run predates the arbiter. See [the bridge section](#bridge-fabric). The read path is
+checked there too.
 
 ## Bridge fabric
 
@@ -174,6 +202,10 @@ the instance total also counts fill cells, which are not logic.
 `scripts/librelane/br_bridge.json` puts `br_efpga` and `br_sram_macro` on one die, with the real
 CMOS5L 64 × 16 macro (its LEF, GDS and liberty, not the stub). The run is in
 `target/librelane/runs/br_bridge`. Global routing needs `GRT_ALLOW_CONGESTION`, as before.
+
+The results below are from the bridge before the SRAM arbiter was added, when `sram_*` were bridge
+ports. The config now also lists `rtl/br_sram_arbiter.sv`, and the bridge has not been re-hardened
+with LibreLane since.
 
 | Metric | Result |
 | --- | ---: |

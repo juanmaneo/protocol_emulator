@@ -149,8 +149,9 @@ lists the repository tasks, and `cargo xtask examples` regenerates the `.hex` li
 Run these from the repository root in the dev container:
 
 - `scripts/sv_check.sh`: rejects `negedge` in the RTL, runs Verilator `-Wall` lint and Yosys
-  synthesis (`check -assert`) on the core, wrapper, bridge, SRAM arbiter and eTPU, then checks the
-  Icarus runs of the core and eTPU against the Rust model cycle for cycle.
+  synthesis (`check -assert`) on the core, wrapper, bridge, SRAM arbiter, bridge cache, eTPU and
+  eTPU operand port, runs their Icarus benches, then checks the Icarus runs of the core and eTPU
+  against the Rust model cycle for cycle.
 - `scripts/fpga_test.sh`: Icarus test of the Arty A7 top. It decodes the OLED SPI stream to catch
   pin-map regressions.
 - `scripts/test_spade_alu.sh`: builds the OCaml transpiler, compiles the generated Spade and checks
@@ -189,12 +190,18 @@ Not yet verified or implemented:
 
 - A fresh Tiny Tapeout hardening and precheck with the current Dockerfile pins (LibreLane 3.1.0.dev8
   and PDK commit `e73adb4045731ddec21634146d536380057f6a26`).
-- The bridge (`rtl/br_bridge.sv`) with its eFPGA and SRAM macro has been hardened with LibreLane on
-  CMOS5L. A standalone four-client SRAM arbiter is now in RTL and simulation, but is not wired into
-  that hardened bridge yet. Neither is in the submitted design. See
+- The bridge (`rtl/br_bridge.sv`) with its eFPGA and SRAM macro was hardened with LibreLane on
+  CMOS5L before the four-client SRAM arbiter was wired in. The bridge now serves four clients
+  through that arbiter, which also broadcasts every accepted write for cache invalidation; it
+  passes lint, synthesis and simulation but has not been re-hardened. Client 3 is reserved for the
+  eFPGA, which is not wired to it yet. None of this is in the submitted design. See
   [docs/verification.md](docs/verification.md#bridge-fabric).
+- `rtl/br_cache.sv` is a write-through cache of 16-bit SRAM words that invalidates lines on other
+  clients' writes. It is checked in simulation but not instantiated anywhere yet.
 - The eTPU has a Rust model, SystemVerilog RTL, cycle-by-cycle Marlin checks, and standalone
-  CMOS5L hardening. The 32-bit grid and the bridge-to-eTPU/CPU memory path are not in RTL yet.
+  CMOS5L hardening. `rtl/etpu_port.sv` feeds it weights and activations from the bridge SRAM
+  and writes the results back; it is checked in simulation but is not yet in one top with the
+  bridge. The 32-bit grid is not in RTL yet.
 - The partitioner places programs and buffers, but it is not tied to the RTL, so its cost figures are
   estimates until the grid is built.
 - The clock is a working 50 MHz target (`config.json` sets a 20 ns period). The final value comes from the worst path after place and route.
