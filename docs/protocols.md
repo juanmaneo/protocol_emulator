@@ -21,9 +21,10 @@ numbering. Bits that a program does not use stay 0 on the output.
 | Wait and echo (test pattern) | `wait_echo.asm` | copies `pins_in` | `pins_in` |
 | USB 1.1 low-speed ACK | `usb_ls.asm` | bit 0 D+, bit 1 D− | none |
 
-Each protocol program is checked cycle by cycle in `crates/protocol_emulator/tests/proto_*.rs`. The test names say
-what is checked, for example `each_bit_is_twenty_three_cycles_with_sck_high_for_ten` (SPI)
-and `bit_period_off_by_one_fails_to_decode` (UART and RS-232).
+Each protocol is checked cycle by cycle in `crates/protocol_emulator/tests/proto_*.rs` (see
+[verification.md](verification.md#rust-model)). Test names say what is checked, for example
+`each_bit_is_twenty_three_cycles_with_sck_high_for_ten` (SPI) and
+`bit_period_off_by_one_fails_to_decode` (UART and RS-232).
 
 ## Start-up
 
@@ -72,14 +73,15 @@ their idle levels at cycle 7. A peer must ignore the pins before cycle 7.
   and T = 0 for 0x07 (three ones). The target does not acknowledge data bytes.
 - A NACK on the header sends STOP and restarts, as in I2C.
 
-Open points, not verified against the MIPI I3C specification:
+Not verified against the MIPI I3C specification:
 
-- Whether the target must acknowledge the header with the 9th bit pulled low, and whether
-  the master should check it. The example and the test model both do this.
-- Whether SDR traffic uses push-pull drive after the header. The example keeps open-drain
-  drive for every bit.
-- Broadcast addressing (0x7E), CCC commands and the dynamic address assignment procedure
-  are not modelled. The example addresses the target directly.
+- Whether the target must acknowledge the header with the 9th bit pulled low, and whether the
+  master should check it. The example and the test model both do this.
+- Whether SDR traffic uses push-pull drive after the header. The example keeps open-drain drive
+  for every bit.
+
+Not modelled: broadcast addressing (0x7E), CCC commands and dynamic address assignment. The
+example addresses the target directly.
 
 ## GPIB talker (IEEE-488 source handshake)
 
@@ -98,9 +100,9 @@ Open points, not verified against the MIPI I3C specification:
 - Each pixel clock has 7 slots of 6 cycles (42 cycles per pixel clock). In slot s the data
   lanes carry bit s of their 7-bit lanes, LSB first, and CLK is 1111000 over slots 0..6.
   The 28-bit word is 0x96CD555, so X0..X3 carry 0x55, 0x2A, 0x33 and 0x4B.
-- The bit order and the clock pattern follow the Channel Link serializer convention as
-  remembered by the author. They are **not verified against the Camera Link specification**.
-  Check them against the standard before using this on real hardware.
+- The bit order and clock pattern follow the Channel Link serializer convention as remembered by
+  the author. They are **not verified against the Camera Link specification**; check them against
+  the standard before real hardware use.
 - Only the transmit side is modelled. There is no LVDS, no camera control (CC) lines and
   no serial communication channel.
 
@@ -112,9 +114,10 @@ Open points, not verified against the MIPI I3C specification:
 - The trace contains an idle-J bit time, the SYNC field (`0x80`), ACK PID (`0xD2`, LSB first), two bit times of SE0, and one J bit time.
 - Bits use NRZI: a zero changes J/K state and a one keeps the current state. The ACK data has no run of six ones, so it does not need a stuffed bit.
 - At the current optimistic 50 MHz target, each bit is 33 CPU cycles (660 ns, about 1.515 Mbit/s). This is about 1.01% above the nominal 1.5 Mbit/s low-speed rate. The exact interval is checked in `proto_usb_ls.rs`.
-- This is a logic-level waveform only. Board hardware must provide USB low-speed pull-up/open-drain behavior and suitable electrical protection; the example does not receive tokens, wait for a host, or implement retries.
+- Logic levels only. The board must provide the low-speed pull-up, open-drain behaviour and
+  electrical protection. The example does not receive tokens, wait for a host or retry.
 
-This is the first USB increment, not general USB support. Full-speed is not feasible with the current
+This is the first USB increment, not general USB support. Full-speed is not feasible at the current
 50 MHz timing base. The USB 2.0 specification sets a 12.000 Mb/s full-speed transmit rate (±0.25%
 for full-speed-only functions) and limits source jitter to ±2 ns between consecutive differential
 transitions and ±1 ns for paired transitions (sections 7.1.11 and 7.1.13.1.1). At 50 MHz, pin

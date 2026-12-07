@@ -4,13 +4,17 @@ The demo runs `examples/spi_master.asm` on the core and shows its SPI traffic on
 OLEDrgb. The core drives SPI Mode 0 frames on JC. An internal slave answers with `0xA5` first,
 then a deterministic 8-bit LFSR reply on each frame. The core echoes each received byte in the
 next frame, so MOSI and MISO both change over time. The internal slave keeps the demo
-self-contained. JC pin 4 still shows the changing MISO, so a logic analyser can probe it.
+self-contained.
 
 An independent monitor samples the bus into a rolling 232-cycle window at 100 MHz. About
 ten times a second the OLED renderer takes a snapshot of that window and draws CS#, SCK, MOSI
 and MISO as coloured waveforms. The window spans the plot at about 3.16 samples per pixel. Edges
 repeat, and they can shift sideways between refreshes, because the refresh is not locked to a
 frame trigger.
+
+The author reports that the bitstream was programmed on the Arty A7-35T and verified on the board.
+No hardware log, photo or bitstream record is in this repository, so this result is not verified
+here.
 
 ## OLED startup
 
@@ -52,6 +56,9 @@ JC carries the protocol bus, following the same master XDC: `jc[0..3]` are JC pi
 | 3 | `jc[2]` | SCK |
 | 4 | `jc[3]` | MISO from the internal LFSR slave |
 
+A logic analyser can probe JC pins 1–4 (CS#, MOSI, SCK and MISO); connect its ground to board
+ground.
+
 Do not connect a PmodMIC3 to JC while the demo runs, because its pins are driven as SPI
 signals. The top level does not drive or sample JA or JB; the NIC100 Pmods are not used.
 
@@ -87,15 +94,3 @@ interval is respected, and that MOSI and MISO change between images.
 
 Synthesis regenerates the ROM from `examples/spi_master.asm`, runs Verilator with `-Wall`, and
 writes a hierarchical netlist for Vivado. Vivado targets `xc7a35ticsg324-1L`.
-
-## Hardware status
-
-The author reports that the rolling-window bitstream was programmed on the Arty A7-35T and
-verified on the board. No hardware log, photo or bitstream record is in this repository, and this
-result has not been re-verified here. The OLED shows `SPI DEMO` with CS#, SCK, MOSI and MISO traces that move from left to right, and the
-data changes between refreshes. A logic analyser can probe JC pins 1–4 (CS#, MOSI, SCK and
-MISO); connect its ground to board ground.
-
-## Remaining work
-
-- NIC100 loopback on JA and JB. The top level does not use those Pmods yet.

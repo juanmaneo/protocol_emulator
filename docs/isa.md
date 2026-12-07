@@ -148,12 +148,14 @@ After each cycle, print one line:
 
 `examples/toggle.asm` drives pin 0 with a 15-cycle period. Its rising edges appear in the trace at cycles 5, 20, 35, and so on.
 
-## 8. Open items
+## 8. Not modelled
 
 - Fixed IMEM size (64 words). A larger program counter would change the JMP layout.
 - No interrupts, no data memory, no subroutine call.
 - Pin direction and open-drain behaviour are not modelled. The physical pin mapping is outside this specification.
 - Timing is counted in cycles of this specification. Physical timing is outside it.
+- The ISA has no load or store, and the cache is not wired to the CPU (see
+  [STATUS.md](STATUS.md#hardware-not-built)).
 
 ## 9. Assembly syntax
 
@@ -163,7 +165,6 @@ The assembler turns text into instruction words. The programs in `examples/` are
 - `name:` defines a label at the address of the next statement. A label may stand alone on its line.
 - Mnemonics, registers, keywords and labels are case-insensitive. Operands are separated by commas.
 - Numbers are decimal or `0x` hexadecimal. A program holds at most 64 words.
-- Unused fields are written as zero.
 
 | Form | Encodes |
 | --- | --- |
