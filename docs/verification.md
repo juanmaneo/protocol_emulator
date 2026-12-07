@@ -342,27 +342,6 @@ The flow log keeps two kinds of warning:
   without it ended with 12 max-slew violations on those pins (up to 0.75 ns against 0.476 ns), one
   fanout violation, and a fatal long-wire error.
 
-#### Historical run, before the arbiter
-
-The results below are from the bridge before the SRAM arbiter, the eFPGA client and the cache were
-added, when `sram_*` were bridge ports (LibreLane 3.1.0.dev4, PDK `89d42ee6`, run
-`target/librelane/runs/br_bridge`). That run set `GRT_ALLOW_CONGESTION` and `RUN_MAGIC_DRC: 0`
-and used the generic fallback SDC.
-
-| Metric | Result |
-| --- | ---: |
-| Macro `RM_IHPSG13_1P_64x16_c2` | 15,240 µm² |
-| Standard-cell area (fabric and SRAM logic) | 87,160 µm² |
-| Die / core | 232,825 / 212,724 µm² |
-| Utilization (standard cells, core) | 44.1% |
-| LVS, antenna, KLayout DRC, illegal overlap | all passed, 0 errors |
-| Setup slack, fallback SDC, slow corner | 5.98 ns |
-| Hold slack, fast corner | 0.12 ns |
-| SRAM clock to `sram_rdata`, typical corner | 3.13 ns macro delay, 12.1 ns slack |
-
-Magic DRC was off for that run. Magic then read the macro's LEF abstract and reported 7,817
-errors on the macro's obstructions; the abstract maglef used by `br_bridge_A7` replaces it. That run
-also had 52 max-fanout violations, which `br_bridge_A7` brings to 0.
 
 ## eTPU hardening
 

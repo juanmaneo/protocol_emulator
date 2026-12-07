@@ -694,9 +694,8 @@ the decoder and instruction memory, with one shared program counter.
 The measured bridge run uses the real SRAM macro and a real SDC (`scripts/librelane/br_bridge.sdc`).
 Its 120,649 µm² already include the arbiter and the cache, so they are not added again. The block
 map attributes about 89,336 µm² (about 74%) to the fabric, 11,088 to the cache, 8,310 to the arbiter
-and 5,255 to the bridge glue; the rest is well-tap cells. The bridge is 33,489 µm² larger than the
-historical 87,160 µm² run, which predates the eFPGA client, the arbiter and the cache. About 19,893
-µm² of the measured area is timing-repair buffers (967 of them hold buffers).
+and 5,255 to the bridge glue; the rest is well-tap cells. About 19,893 µm² of the measured area is
+timing-repair buffers (967 of them hold buffers).
 
 The earlier Yosys bridge figures (69,454, 79,099, 69,934 and 79,499 µm²) are pre-placement estimates.
 They move by a few hundred µm² with how the design is read, so they are not comparable to the
