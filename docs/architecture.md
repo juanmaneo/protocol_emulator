@@ -1,10 +1,13 @@
 # Proposed architecture: 32-bit cascadable fabric
 
 This is a proposal. Nothing here is in `tiny_tapeout/`, which still holds the submitted core.
-One eTPU (`rtl/etpu.sv`) and the bridge (`rtl/br_bridge.sv`) have been hardened with LibreLane.
-The bridge run predates its SRAM arbiter and its CPU cache, and the bridge has not been re-hardened
-since. The bridge cache (`rtl/br_cache.sv`) is instantiated in `br_bridge` on the CPU client. The
-eTPU operand port (`rtl/etpu_port.sv`) is standalone RTL. The grid is not in RTL yet.
+One eTPU (`rtl/etpu.sv`) and the bridge (`rtl/br_bridge.sv`) were hardened with LibreLane 3.1.0.dev4
+and PDK `89d42ee6` (historical runs). Those runs predate the eFPGA serial client, the SRAM arbiter
+and the CPU cache. Attempts on the current pins (LibreLane 3.1.0.dev8, PDK `e73adb40`) did not produce
+a usable result. The bridge cache (`rtl/br_cache.sv`) is instantiated in `br_bridge` on arbiter client
+0 (the CPU), and the eFPGA client is on client 3. The eTPU operand port (`rtl/etpu_port.sv`) is
+standalone RTL. The grid is not in RTL yet. Area and tile figures in this file predate the eFPGA
+client unless marked otherwise.
 
 ## Current core
 
@@ -134,8 +137,9 @@ Each bridge's SRAM is local to that bridge. The CPU and its two neighboring eTPU
 through the arbiter in `rtl/br_sram_arbiter.sv`, which `br_bridge` instantiates in front of the
 macro. The SRAM macro itself remains reachable only through the bridge.
 
-The arbiter has four clients. Client 0 is the CPU, and clients 1 and 2 are the two neighboring
-eTPUs, all three on external bridge ports. Client 3 is the local eFPGA (see
+The arbiter has four clients. Client 0 is the CPU. Clients 1 and 2 are external bridge ports, which
+the design plans for the two neighboring eTPUs; the RTL does not yet connect them to an eTPU (see
+[Open decisions](#open-decisions)). Client 3 is the local eFPGA (see
 [eFPGA on client 3](#efpga-on-client-3)). A request carries a read/write bit, a 6-bit word
 address, and 16-bit write data. On each rising edge, a request is accepted when its `req_valid`
 and one-hot `req_ready` bits are both high. Round-robin selection starts at client 0 after reset
@@ -205,7 +209,7 @@ The 8 external and 3 internal outputs take 5 bits each, after the LUTs: `CFG_BIT
 
 An eTPU is a small tensor unit for inference. It is a matrix multiplier with a sequencer around
 it. The first version is small enough to fit next to a bridge. The area and timing come from a
-LibreLane run of one eTPU, and the rest of the spec is still a proposal.
+LibreLane 3.1.0.dev4 run of one eTPU (PDK `89d42ee6`, historical), and the rest of the spec is still a proposal.
 
 The first version keeps the matrix unit and drops the rest:
 
@@ -239,7 +243,7 @@ The spec, with each number marked by where it came from:
 | Scalar unit | the sequencer, `rtl/etpu_port.sv`: addresses and a stream count | RTL, simulated, not hardened |
 | Memory | none of its own. Reads and writes go through a bridge | owner: the SRAM is reachable only from the bridge next to it |
 | Throughput | 4 MACs per cycle, 8 ops per cycle; 400 MOPS at 50 MHz | derived, optimistic: the bridge SRAM read is one 16-bit word, so operand bandwidth limits this |
-| Area | 54,013 µm² each | measured, standard cells only, generic SDC, `etpu` without `etpu_port`. See [verification.md](verification.md#etpu-hardening) |
+| Area | 54,013 µm² each | measured in the historical LibreLane 3.1.0.dev4 run (PDK `89d42ee6`), standard cells only, generic SDC, `etpu` without `etpu_port`. See [verification.md](verification.md#etpu-hardening) |
 
 Each eTPU touches two bridges. eTPU 0 reaches the North and East bridges, eTPU 1 the North and
 West, eTPU 2 the South and East, and eTPU 3 the South and West. Every bridge touches the CPU and
@@ -268,7 +272,7 @@ bridges feeds each eTPU, and on which client slot, is still open.
 
 The four tiny CPUs sit in a U. CPU 0 holds bits 7:0, CPU 1 bits 15:8, CPU 2 bits 23:16 and
 CPU 3 bits 31:24. The open side of the U faces the E bridge, and the top, right and bottom
-sides face the N, W and S bridges. The middle is empty, so the bridge wiring has room.
+sides face the N, W and S bridges. The space between the CPUs is free for bridge wiring.
 
 ```text
 +----------------------+                    +----------------------+
@@ -318,8 +322,8 @@ Shared buses run along the U as well:
 Two details follow from the ISA. `IN` and `LDI` write the full 32-bit register. CPU 0 takes the
 8-bit value and CPUs 1 to 3 write zeros, so every cell still performs a write.
 
-The carry now ripples through eight nibble slices in one EX cycle, and the zero reduction and
-flag return follow in the same cycle. The current core ripples through two. This combined path
+The grid plan ripples the carry through eight nibble slices in one EX cycle, and the zero reduction and
+flag return follow in the same cycle. The current core (`SLICES = 2`) ripples through two. This combined path
 decides whether the clock target holds, so it is the first timing number to measure.
 
 ## Cache hierarchy
@@ -332,11 +336,13 @@ One cache level is implemented: one `br_cache` per bridge, on arbiter client 0 (
 
 | Level | Status | Instances | Where | Lines | Line | Bits per instance | Total bits |
 | --- | --- | ---: | --- | ---: | --- | ---: | ---: |
-| Bridge cache | RTL, `br_cache` in `br_bridge` | 4 | client 0 of each bridge | 2 | one 16-bit word | 46 | 184 |
+| Bridge cache | RTL, `br_cache` in `br_bridge` | 1 in RTL, 4 in the grid plan | client 0 of each bridge | 2 | one 16-bit word | 46 | 184 |
 
 A line is 23 bits: 16 data, a 6-bit tag and a valid bit. The bits per instance count the lines
 only. The cache also holds 42 bits of fixed state in the RTL: the control state, the address and
-write data of the request it is serving, and the registered hit response.
+write data of the request it is serving, and the registered hit response. The Flops column in the
+area table below is Yosys's count. It includes flops that synthesis adds (for example, FSM recoding),
+so it is 2 to 8 above the line bits plus 42.
 
 ```text
 CPU --> bridge cache (client 0) --> bridge arbiter --> SRAM 64 x 16
@@ -344,7 +350,7 @@ CPU --> bridge cache (client 0) --> bridge arbiter --> SRAM 64 x 16
 
 The earlier proposal sized three levels (L1 per 4-bit slice, L2 per tiny CPU, L3 for the 32-bit
 CPU) with lines as wide as those datapaths, 1,232 bits in total. It is withdrawn as a size basis,
-because the implemented line is one 16-bit SRAM word. No level on the CPU side is sized. If one is
+because the implemented line is one 16-bit SRAM word. The L1, L2 and L3 levels are proposal only: none is in the RTL or sized. If one is
 added, it would be a `br_cache`-like block with 16-bit lines. Its tag would be 2 bits wider to name
 the bridge, and its cost would follow the per-line figure below. A level inside the bit-sliced
 datapath would also need every slice to agree on a hit. That hit signal crosses the U the same way
@@ -376,7 +382,8 @@ Area per `LINES`, in µm². These are Yosys estimates, not post-route figures. E
 (`sg13cmos5l_stdcell_typ_1p20V_25C.lib`), then `stat -liberty`. That is cell area before placement:
 no buffering, clock tree, fill or routing. The "in the bridge" column is `br_bridge` with the
 cache minus `br_bridge` with `CPU_CACHE_LINES = 0` (62,175 µm² by the same method, macro
-excluded). It includes the bridge's response gating.
+excluded). It includes the bridge's response gating. The raw reports are in the untracked scratch directory
+`target/tmp/cache_area/`.
 
 | `LINES` | Line bits | Flops | `br_cache` alone | Relative to the 64 × 16 macro | Increase in the bridge |
 | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -388,7 +395,7 @@ excluded). It includes the bridge's response gating.
 | 32 | 736 | 785 | 73,244 | 4.81 | not run |
 | 64 | 1,472 | 1,522 | 132,610 | 8.70 | not run |
 
-The macro is 15,240 µm² for all 64 words. About 4,200 µm² of the cache is fixed: the control
+The macro is 15,240 µm² for all 64 words. About 4,100 µm² of the cache is fixed: the control
 and the request and response registers. Each line adds roughly 1,800 to 2,400 µm², about half of
 it the line's 23 flops (`sg13cmos5l_dfrbpq_1`, 49 µm²). The tag is the full 6-bit address, so the
 index bits are stored redundantly; a tag without them would save one flop per index bit per line.
@@ -420,16 +427,16 @@ replaced.
 | --- | ---: | --- |
 | Usable area at 60% density | 724,902 | derived: 0.60 × 1,208,170 (core) |
 | Usable area at 80% density | 966,536 | derived: 0.80 × 1,208,170 |
-| One tiny CPU, standard cells | 147,467 | measured, 30 November 2026 run |
+| One tiny CPU, standard cells | 147,467 | measured, 30 November 2026 run (LibreLane 3.1.0.dev4, historical) |
 | Instruction memory flops in one CPU (64 × 16) | about 50,176 | derived: 1,024 × 49 µm² (mapped average) |
-| Instruction memory SRAM in one CPU (64 × 16) | 15,240 | from the CMOS5L PDK LEF, snapshot `89d42ee6`. Not yet rechecked against the pinned PDK ([verification.md](verification.md#sram)) |
+| Instruction memory SRAM in one CPU (64 × 16) | 15,240 | from the CMOS5L PDK LEF, checked against the pinned `e73adb40` LEF (236.8 × 64.36 µm) and snapshot `89d42ee6` ([verification.md](verification.md#sram)) |
 | One tiny CPU, SRAM instruction memory | about 112,531 | derived: 147,467 − 50,176 + 15,240. Upper bound, since the read mux stays |
 | Four tiny CPUs, flop instruction memory | 589,868 | derived: 4 × 147,467. Upper bound, since nothing is shared |
 | Four tiny CPUs, SRAM instruction memory | 450,124 | derived: 4 × 112,531 |
 | Four bridge SRAMs (64 × 16) | 60,960 | derived: 4 × 15,240, same datasheet |
-| One bridge fabric, with the SRAM macro's standard cells | 87,160 | measured: LibreLane on CMOS5L ([verification.md](verification.md#fabric-with-the-sram-macro)), before the arbiter was added |
+| One bridge fabric, with the SRAM macro's standard cells | 87,160 | measured: LibreLane 3.1.0.dev4 on CMOS5L, PDK `89d42ee6` ([verification.md](verification.md#fabric-with-the-sram-macro)), before the eFPGA client and the arbiter were added |
 | Four bridge fabrics | 348,640 | derived: 4 × 87,160. The fabric-only run gives 85,754, so this is slightly high |
-| One eTPU | 54,013 | measured, LibreLane on CMOS5L ([verification.md](verification.md#etpu-hardening)) |
+| One eTPU | 54,013 | measured, LibreLane 3.1.0.dev4 on CMOS5L, PDK `89d42ee6` ([verification.md](verification.md#etpu-hardening)), historical |
 | Four eTPUs | 216,052 | derived: 4 × 54,013 |
 | One bridge cache, `br_cache` with 2 lines | 8,509 | Yosys estimate, CMOS5L typical liberty, not post-route. See [Cache hierarchy](#cache-hierarchy) |
 | One bridge cache in `br_bridge`, with the response gating | 9,842 | Yosys estimate: `br_bridge` with 2 cache lines minus `br_bridge` without the cache, same method |
@@ -439,7 +446,7 @@ Four tiny CPUs give exactly the 32-bit register file: 4 × 8 registers × 8 bits
 bits as 8 × 32. So the registers do not widen. The cost is four copies of the decoder, program
 counter and instruction memory.
 
-Each bridge has 680 flops, 672 of them holding the configuration and 8 LUT output registers. The
+The historical fabric run had 680 flops, 672 of them holding the configuration and 8 LUT output registers. At 351 configuration bits the configuration flops would be about 710 (672 × 351 / 336 + 8, derived, not re-run). The
 bridge is hardened with the real SRAM macro. The run used the generic SDC, so the timing is not
 final. That run predates the SRAM arbiter and the cache, and the bridge has not been re-hardened
 since, so the bridge figures do not include the arbiter. The cache is counted separately, as the
@@ -464,8 +471,8 @@ and two eTPUs miss by 40,582 µm². With 4-line caches (4 × 14,278 = 57,112 µm
 configuration would miss by 4,313 µm².
 
 Reading the table: the grid does not fit at 60% density under either option. At 80% it fits only
-with the SRAM option and at most one eTPU. The eTPU figure is measured, so this is now a real
-limit and not an estimate.
+with the SRAM option and at most one eTPU. The eTPU and fabric figures come from historical runs (LibreLane 3.1.0.dev4, PDK `89d42ee6`),
+so this limit is measured, but not re-run on the current pins.
 
 Sharing one program counter, decoder and instruction memory across the four cells would remove
 three copies of the 50,176 µm² flop memory, about 150,528 µm². That is the main reason to
@@ -493,15 +500,15 @@ the main limit on how much the grid can run in parallel. See the open decisions 
 | Instruction memory: flops or SRAM? | The largest single area choice. Flops do not fit at 80% density with the bridge fabrics. The SRAM read is registered, so the fetch path has to allow for one more cycle. |
 | Density target and bridge size | Four bridge fabrics take 348,640 µm². Lowering `N_LUT`, or using fewer bridges, is the lever. Density is set by the flow config. |
 | How many eTPUs | Four measured eTPUs take 216,052 µm². One fits at 80% with the SRAM option, two miss by 1,214 µm². With the four bridge caches, one leaves 13,431 µm² and two miss by 40,582 µm². |
-| eTPU timing path | The worst path runs from `op_data` through the multiply and the accumulate, in one cycle, into `acc`. It arrives at 15.6 ns in the slow corner, 4 ns of which is the generic input delay. An input register would split it, at the cost of one cycle of latency in the RTL and the Rust model. |
+| eTPU timing path | The worst path runs from `op_data` through the multiply and the accumulate, in one cycle, into `acc`. In the historical dev4 run it arrives at 15.6 ns in the slow corner, 4 ns of which is the generic input delay. An input register would split it, at the cost of one cycle of latency in the RTL and the Rust model. |
 | eTPU operand path | `etpu_port` reads operands through one arbiter client, not through the eFPGA fabric. Open: which of its two bridges feeds each eTPU, and whether one `STREAM` every three cycles is enough or the port needs pipelining. |
 | Local eFPGA as an SRAM client | Resolved: the fabric drives client 3 through the serial adapter `br_efpga_client`, at least 25 cycles per access. Open: whether that is fast enough for real fabric programs, or a wider parallel port is worth its routing and configuration bits. |
 | Where the bridges get pins | `pins_in` and `pins_out` run along the U. A bridge needs one of those buses. |
 | Flag return timing | C and Z go forward and back in one EX cycle. The length of that path is not measured yet. |
-| Final clock | 50 MHz is the working target. The real number comes from the worst post-route path, and the bridge run has no real SDC yet. |
+| Final clock | 50 MHz is the working target. The real number comes from the worst post-route path, and the recorded bridge run used the generic SDC. |
 | Full 8 × 4 tile budget or a subset | Sets the usable area. The competition fixes 8 × 4, so this is a question of how much of it the grid uses. |
 | Cache size | Each bridge caches client 0 with 2 lines of one 16-bit word, 9,842 µm² per bridge (Yosys estimate). 4 lines cost 14,278 µm² and push the one-eTPU SRAM option past 80%. 8 lines cost more than the 64 × 16 macro they cache. There is no hit-rate data, because the ISA has no data memory yet. A cache built from a second macro would make every hit wait for a registered read, which removes the one-cycle hit, the main thing the cache gives. |
-| Cache levels on the CPU side | Only the bridge cache exists. A level per tiny CPU, or one for the 32-bit CPU, would use 16-bit lines with 2 more tag bits to name the bridge. It would cost about 2,100 µm² per line plus about 4,200 µm² fixed, and each level needs its own snoop path. |
+| Cache levels on the CPU side | Only the bridge cache exists. A level per tiny CPU, or one for the 32-bit CPU, would use 16-bit lines with 2 more tag bits to name the bridge. It would cost about 2,100 µm² per line plus about 4,100 µm² fixed, and each level needs its own snoop path. |
 | Cache coherence | Invalidation is implemented and wired in `br_bridge`: the arbiter broadcasts every accepted write, and the client 0 cache drops a matching line on another client's write. Open: how a snoop reaches a cache that is not next to the bridge, if CPU-side levels are added. |
 | Cache response gating | `rsp_data` is shared, so the bridge holds clients 1 to 3 for the cycle a client 0 read is accepted, hit or miss. A miss therefore wastes one SRAM cycle. A hit signal from `br_cache` would let the bridge gate only on hits, at the cost of a combinational path from the tag compare to the arbiter. |
 

@@ -21,10 +21,10 @@ are the conformance vectors. The checks run in the dev container (see the
 | Compiler matrix | `scripts/compiler_matrix.sh` | the version gate against gcc 13 to 16 and clang 17 to 19 | the gate, the build and the tests agree in every row |
 | eTPU Rust model | `cargo test --locked -p etpu` | cycle model, operation parser and signed/wrap boundary cases | all pass |
 | eTPU RTL with Marlin | `cargo test --locked -p hw_marlin --test etpu --target x86_64-unknown-linux-gnu` | eTPU RTL versus Rust model through Marlin and Verilator | every cycle matches |
-| RTL | `scripts/sv_check.sh` | core, Tiny Tapeout wrapper, bridge fabric, SRAM arbiter, bridge with the arbiter, bridge cache, eTPU and eTPU operand port | lint, synthesis check, identical traces, and all testbenches pass |
+| RTL | `scripts/sv_check.sh` | core, Tiny Tapeout wrapper, bridge fabric (`br_efpga`), SRAM model, macro wrapper and arbiter (`br_sram`, `br_sram_macro`, `br_sram_arbiter`), eFPGA serial client, bridge with its arbiter and cache, eTPU and eTPU operand port | lint, synthesis check, identical traces, and all testbenches pass |
 | FPGA OLED simulation | `scripts/fpga_test.sh` | full SSD1331 command and pixel stream from the Arty top | Icarus decodes every OLED byte and both refreshes |
 | FPGA synthesis | `scripts/fpga_synth.sh` | SystemVerilog for the Arty A7-35T | Verilator lint and Yosys `check -assert` pass |
-| FPGA implementation | `VIVADO_ROOT=... scripts/fpga_vivado.sh` | hierarchical Yosys netlist for the Arty A7-35T | Vivado: DRC clean, 100 MHz timing met, bitstream generated |
+| FPGA implementation | `VIVADO_ROOT=... scripts/fpga_vivado.sh` | hierarchical Yosys netlist for the Arty A7-35T | Vivado: DRC report written, 100 MHz setup timing met, bitstream written only then |
 | Tiny Tapeout | `scripts/tt_precheck.sh` | `tiny_tapeout/` hardened by LibreLane, then the precheck | harden completes, every precheck check passes |
 | Benchmark | `scripts/bench.sh` | Rust against OCaml speed | results in [benchmark.md](benchmark.md) |
 
@@ -86,13 +86,16 @@ The traps in `trap.hex` are included, so the trap message and status are compare
 fails the script: Verilator and Yosys (`-e '.*'`) exit nonzero on a warning, and the output of
 `iverilog`, `vvp` and `cargo build` must not contain `warning` or `sorry`.
 
-1. No `negedge` anywhere. Every state change is on the rising edge of `clk`, so the netlist
+1. No `negedge` in `rtl/`, `tb/` or `tiny_tapeout/`. Every state change is on the rising edge of
+   `clk`, so the netlist
    matches the RTL without a falling-edge timing path.
-2. Verilator lint with `-Wall`, for the core, the wrapper, the bridge modules (including
-   `br_bridge` with its arbiter and eFPGA client, against the macro lint stub),
-   `br_efpga_client`, `br_cache`, `etpu` and `etpu_port`.
+2. Verilator lint with `-Wall`, for the core, the wrapper, `br_efpga`, `br_sram`, `br_sram_arbiter`,
+   `br_efpga_client`, `br_sram_macro` and `br_bridge` (the last two against the macro lint stub),
+   `br_cache`, `etpu` and `etpu_port`. `br_bridge` includes the arbiter, the cache and the
+   eFPGA client.
 3. Yosys `synth` followed by `check -assert`, which fails on structural problems such as
-   multiple drivers or combinational loops. It runs on the same modules as the lint.
+   multiple drivers or combinational loops. It runs on the same modules as the lint, except
+   `br_sram` and `br_sram_macro`, which are linted only (`br_sram` is synthesized inside `br_efpga`).
 4. Icarus Verilog simulation of the core testbench (`tb/tb_protocol_emulator.sv`) and the
    wrapper testbench, on the same programs and pin patterns as the cross-model traces. The
    core's stdout and stderr must match the Rust CLI byte for byte. The exit status is inferred
@@ -107,8 +110,9 @@ fails the script: Verilator and Yosys (`-e '.*'`) exit nonzero on a warning, and
 
 6. Icarus simulation of the eTPU testbench (`tb/tb_etpu.sv`) on every `crates/etpu/tests/vectors/*.ops`.
    The Rust CLI writes the operations and the expected `{valid, data}` words with `--hex`, and
-   the testbench must match every clock. The vectors cover the matmul, the INT8 extremes, ReLU and
-   the 32-bit accumulator wrap (133,200 streams).
+   the testbench must match every clock. The vectors cover the matmul, the INT8 extremes and ReLU.
+   The 32-bit accumulator wrap (133,200 streams) is checked by the Rust model test and the Marlin
+   test, not by a vector.
 
 7. Icarus simulation of the wired bridge testbench (`tb/tb_br_bridge.sv`), with `-DFUNCTIONAL`
    and the PDK's macro models from `target/pdk`. It checks that reset blocks grants and
@@ -127,7 +131,7 @@ fails the script: Verilator and Yosys (`-e '.*'`) exit nonzero on a warning, and
    client 1 as another writer. It checks read misses (two cycles, one SRAM access), read hits
    (one cycle, none), write-through on a write hit, its own snoop ignored, invalidation on another
    client's write, another client's write to a different word on the same line (the line stays
-      valid), write misses that do not allocate,
+   valid), write misses that do not allocate,
    conflict eviction, a refill that coincides with another client's write to the same word, and
    reset invalidating every line. It must print `PASS`.
 9. Icarus simulation of the eTPU operand port testbench (`tb/tb_etpu_port.sv`). `etpu_port` is
@@ -164,13 +168,14 @@ What is checked:
   read, a `A_DLY` pin that must be tied high, and BIST pins that must be tied off. These come
   from the PDK datasheet and the walkthrough at
   [kdp1965.github.io/ihp-um-janestreet-prism](https://kdp1965.github.io/ihp-um-janestreet-prism/ihp_sram_macro.html).
-  Its area is about 0.08 mm² (79,720 µm² in the recorded table).
-- The 64 × 16 macro `RM_IHPSG13_1P_64x16_c2` is in the CMOS5L SRAM library. Its recorded geometry
-  (64.36 × 236.80 µm², or 15,240.45 µm²) was checked against the older PDK snapshot
-  `89d42ee6`. The current flow pins PDK commit `e73adb4045731ddec21634146d536380057f6a26`;
-  recheck the macro geometry against that snapshot before treating this area as current. It has one
+  Its area is 79,720 µm² (416.64 × 191.34 µm in the LEF of the pinned PDK commit `e73adb40`).
+  No RTL instantiates it.
+- The 64 × 16 macro `RM_IHPSG13_1P_64x16_c2` is in the CMOS5L SRAM library. Its geometry is
+  236.8 × 64.36 µm (15,240 µm²) in the LEF of the pinned PDK commit
+  `e73adb4045731ddec21634146d536380057f6a26`, which matches the earlier check against the older
+  snapshot `89d42ee6`. It has one
   port, 6 address bits, 16 data bits, `A_MEN`, `A_REN` and `A_WEN`, and a mandatory `A_DLY` tied to 1.
-- The slow corner (1.08 V, 125 °C) gives clock to data out of about 4.9 to 5.1 ns. The setup
+- The slow corner (1.08 V, 125 °C) gives clock to data out of about 4.9 to 5.1 ns (from the PDK datasheet and liberty, not re-checked here). The setup
   and hold arcs on the address, data and enable pins are small or negative. At the 50 MHz
   working target (20 ns period) the read fits in one cycle, with the caveat that the worst path
   is only known after place and route.
@@ -185,9 +190,9 @@ What is checked:
   checks reset and idle behavior, simultaneous requests from all four clients, round-robin
   progress, SRAM reads and writes, and response tags on back-to-back cycles. The arbiter is now
   instantiated in `br_bridge`, and `tb/tb_br_bridge.sv` checks it there, including the write
-  snoop. The bridge with the arbiter has not been hardened.
+  snoop. No hardening of the bridge with the arbiter and cache on the current pins has completed (see [the bridge section](#bridge-fabric)).
 
-`scripts/librelane/br_bridge.json` hardens the fabric, its SRAM client, the arbiter, the cache and
+`scripts/librelane/br_bridge.json` lists the fabric, the eFPGA SRAM client, the arbiter, the cache and
 the wrapped macro together. The recorded run predates the arbiter. See [the bridge section](#bridge-fabric). The read path is
 checked there too.
 
@@ -223,7 +228,8 @@ internal outputs). The fabric then had 17 bus lines and 336 configuration bits; 
 
 `scripts/librelane/br_bridge.json` puts `br_efpga` and `br_sram_macro` on one die, with the real
 CMOS5L 64 × 16 macro (its LEF, GDS and liberty, not the stub). The run is in
-`target/librelane/runs/br_bridge`. Global routing needs `GRT_ALLOW_CONGESTION`, as before.
+`target/librelane/runs/br_bridge`. That run set `GRT_ALLOW_CONGESTION` and `RUN_MAGIC_DRC: 0`;
+the config on disk now sets neither (Magic DRC is on).
 
 The results below are from the bridge before the SRAM arbiter was added, when `sram_*` were bridge
 ports. The config now also lists `rtl/br_efpga_client.sv`, `rtl/br_sram_arbiter.sv` and
@@ -246,7 +252,8 @@ the GDS, and reported 7,817 errors. Most sit on the macro's own obstructions (Me
 PDK runset (`ihp-sg13cmos5l.drc`), and it reports 0 errors. I have not yet checked the Magic
 errors against the GDS, so the KLayout count is the result to rely on.
 
-The fabric-only run had 51 max-fanout violations. The bridge has 52, so the macro adds one.
+The fabric-only run had 51 max-fanout violations. The bridge run had 52, so the macro adds one
+(historical, not re-verified here).
 
 The flow used the generic fallback SDC, which adds 4 ns of input and 4 ns of output delay to every
 port. The worst setup path is therefore the combinational `ext_in` to `ext_out` route through the
@@ -282,20 +289,20 @@ and the accumulator in one cycle.
 `scripts/tt_precheck.sh` copies `tiny_tapeout/` and `LICENSE` from the working tree into
 `target/tt-build`. It follows the RTL symlinks in `tiny_tapeout/src/`, and warns when
 `tiny_tapeout/`, `rtl/` or `LICENSE` have uncommitted changes. It refuses to overwrite an existing
-`target/tt-build`; move that directory aside before starting a new build. The precheck reports are in
-`target/tt-support-tools/precheck/reports`.
+`target/tt-build`; move that directory aside before starting a new build. This checkout has no precheck reports there
+(the directory holds only `.gitignore`).
 
 `tt_precheck.sh` and `compiler_matrix.sh` run their containers with the engine named by
 `CONTAINER_ENGINE`, which defaults to `docker`. `CONTAINER_ENGINE=podman` selects Podman.
-LibreLane takes about an hour to harden the design, most of it in the Magic DRC step.
+Run time is not recorded in this repository.
 
 ### Recorded CMOS5L result (30 November 2026)
 
 This result used the older LibreLane 3.1.0.dev4 and PDK snapshot `89d42ee6`; it is historical
 until `build` and `precheck` pass again with the current image pins (LibreLane 3.1.0.dev8 and PDK
-`e73adb4045731ddec21634146d536380057f6a26`). The prior `build` and `precheck` passed for the
-8 × 4 IHP CMOS5L target, with a 20 ns clock period from
-the resolved project config. The reports are in the ignored `target/` artifacts. The values are
+`e73adb4045731ddec21634146d536380057f6a26`). The prior `build` and `precheck` were reported as
+passing for the 8 × 4 IHP CMOS5L target, with a 20 ns clock period from
+the resolved project config. No log or report proving it is in this checkout (`target/tt-support-tools/precheck/reports` is empty). The values are
 recorded here so they stay available after a cleanup.
 
 | Metric | Result |
@@ -306,11 +313,11 @@ recorded here so they stay available after a cleanup.
 | Standard-cell utilization | 12.2% |
 | Worst setup slack (slow, 1.08 V / 125 °C) | 9.304 ns |
 | Worst hold slack (fast, 1.32 V / −40 °C) | 0.120 ns |
-| Tiny Tapeout precheck | passed (DRC, LVS, antenna and other checks) |
+| Tiny Tapeout precheck | reported passed (DRC, LVS, antenna and other checks); no log in this checkout |
 
 The final netlist has no SRAM macros. The 64 × 16 instruction memory is 1,024 bits, built from
 flip-flops. The mapped sequential cells total 59,178 µm² across 1,208 cells. A 64 × 16 macro of
-15,240 µm² (unchecked, see the SRAM section) would save roughly 35,000 µm² before the wrapper
+15,240 µm² (see the SRAM section) would save roughly 35,000 µm² (an estimate) before the wrapper
 and integration overhead.
 
 **Decision: keep the flop instruction memory for this submission.** The utilization is 12.2% in

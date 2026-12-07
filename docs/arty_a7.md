@@ -90,8 +90,9 @@ writes a hierarchical netlist for Vivado. Vivado targets `xc7a35ticsg324-1L`.
 
 ## Hardware status
 
-The rolling-window bitstream is programmed on the Arty A7-35T and verified on the board. The
-OLED shows `SPI DEMO` with CS#, SCK, MOSI and MISO traces that move from left to right, and the
+The author reports that the rolling-window bitstream was programmed on the Arty A7-35T and
+verified on the board. No hardware log, photo or bitstream record is in this repository, and this
+result has not been re-verified here. The OLED shows `SPI DEMO` with CS#, SCK, MOSI and MISO traces that move from left to right, and the
 data changes between refreshes. A logic analyser can probe JC pins 1–4 (CS#, MOSI, SCK and
 MISO); connect its ground to board ground.
 

@@ -38,7 +38,7 @@ lists the checks.
   - [x] Assembler/toolchain with example programs (UART, SPI, I2C, USB 1.1 low-speed ACK)
   - [x] SystemVerilog RTL and tests
   - [x] Verification write-up
-  - [x] Tiny Tapeout CMOS5L precheck passing
+  - [ ] Tiny Tapeout CMOS5L precheck passing (pending: no passing precheck of the current design is recorded)
   - [x] Public repository
 
 ## Development environment
@@ -101,8 +101,7 @@ sets `DUNE_BUILD_DIR` to `target/ocaml`. A `dune build` run outside the image mu
 An experimental OCaml compiler lives in `ocaml/transpiler`. It parses a deliberately small
 SystemVerilog subset and emits Veryl or Spade source; unsupported constructs return an explicit
 error instead of being copied through with potentially changed semantics. The initial slice covers
-simple modules with scalar/packed ports, logic declarations, and continuous assignments. It does
-does not yet lower clocked processes, parameters, packages, signed ports, or signed arithmetic.
+simple modules with scalar/packed ports, logic declarations, and continuous assignments. It does not yet lower clocked processes, parameters, packages, signed ports, or signed arithmetic.
 
 From the `ocaml/` directory in the dev container:
 
@@ -148,20 +147,21 @@ lists the repository tasks, and `cargo xtask examples` regenerates the `.hex` li
 
 Run these from the repository root in the dev container:
 
-- `scripts/sv_check.sh`: rejects `negedge` in the RTL, runs Verilator `-Wall` lint and Yosys
-  synthesis (`check -assert`) on the core, wrapper, bridge, SRAM arbiter, bridge cache, eTPU and
-  eTPU operand port, runs their Icarus benches, then checks the Icarus runs of the core and eTPU
-  against the Rust model cycle for cycle.
+- `scripts/sv_check.sh`: rejects `negedge` in `rtl/`, `tb/` and `tiny_tapeout/`; runs Verilator
+  `-Wall` lint and Yosys synthesis (`check -assert`) on the core, wrapper, `br_efpga`, `br_sram`,
+  `br_sram_arbiter`, `br_efpga_client`, `br_sram_macro`, `br_bridge`, `br_cache`, `etpu` and
+  `etpu_port`; runs each Icarus bench, which must print PASS; checks the core and wrapper against
+  the Rust CLI on several pin inputs, and the eTPU RTL against the Rust vectors. It runs 200 cycles
+  by default, and any warning fails the run.
 - `scripts/fpga_test.sh`: Icarus test of the Arty A7 top. It decodes the OLED SPI stream to catch
   pin-map regressions.
 - `scripts/test_spade_alu.sh`: builds the OCaml transpiler, compiles the generated Spade and checks
   it against the SystemVerilog ALU for all 4096 inputs.
 
 Sources carry no `timescale`, to match the Tiny Tapeout template. Icarus gets its default time unit
-from `scripts/timescale.f` through `iverilog -c`. The SRAM macro compile (`br_sram`,
-`br_sram_macro` and `tb_br_sram_macro`) still prints an Icarus "no explicit time unit" warning, and
-mixed-timescale warnings, because the PDK models declare `timescale 1ns/10ps`. The compile exits 0 and
-the simulation is correct; the warning is not suppressed and the PDK files are not edited.
+from `scripts/timescale.f` through `iverilog -c`. The SRAM macro and bridge compiles put
+`scripts/timeunit.sv` first, so the PDK models (`timescale 1ns/10ps`) come last. These compiles are
+warning-free under `sv_check.sh`; the PDK files are not edited.
 
 ## Documentation
 
@@ -170,36 +170,41 @@ the simulation is correct; the warning is not suppressed and the PDK files are n
 - [docs/verification.md](docs/verification.md): every check, its gate and its command.
 - [docs/arty_a7.md](docs/arty_a7.md): the Arty A7-35T test board and the FPGA flow.
 - [docs/benchmark.md](docs/benchmark.md): speed of the Rust and OCaml models.
-- [docs/architecture.md](docs/architecture.md): proposal for a 32-bit grid of four tiny CPUs with eFPGA bridges and eTPUs. Not implemented.
+- [docs/architecture.md](docs/architecture.md): proposal for a 32-bit grid of four tiny CPUs with eFPGA bridges and eTPUs. The bridge, eTPU, bridge cache and eFPGA client are in RTL; the grid itself is not built.
 - `crates/partitioner`: places software on that grid and writes the placement, routes and per-CPU listings. The checks are in [docs/verification.md](docs/verification.md#partitioner).
 - [tiny_tapeout/docs/info.md](tiny_tapeout/docs/info.md): the Tiny Tapeout datasheet, including
   how a program is loaded.
 
 ## Status
 
-Verified:
+Reported by the author, not re-verified in this checkout:
 
-- The Arty A7-35T bitstream was programmed and the OLED was verified on hardware. It displays
-  `SPI DEMO` and continuously refreshed SPI traces that move from left to right; see
-  [docs/arty_a7.md](docs/arty_a7.md).
-- The Docker dev image builds with LibreLane 3.1.0.dev8, its EDA toolchain, and `uv`;
-  `librelane --version` and `librelane --smoke-test` pass in the image. The image and
-  `scripts/tt_precheck.sh` share the current Tiny Tapeout IHP CMOS5L tool and PDK pins.
+- The Arty A7-35T OLED was reported to display `SPI DEMO` and continuously refreshed SPI traces
+  that move from left to right. No hardware log, photo or bitstream record is in this repository;
+  see [docs/arty_a7.md](docs/arty_a7.md).
+- The Docker dev image was reported to build with LibreLane 3.1.0.dev8, its EDA toolchain, and
+  `uv`, and `librelane --version` and `librelane --smoke-test` were reported to pass in the image.
+  The image and `scripts/tt_precheck.sh` share the current Tiny Tapeout IHP CMOS5L tool and PDK pins.
 
 Not yet verified or implemented:
 
-- A fresh Tiny Tapeout hardening and precheck with the current Dockerfile pins (LibreLane 3.1.0.dev8
-  and PDK commit `e73adb4045731ddec21634146d536380057f6a26`).
-- The bridge (`rtl/br_bridge.sv`) with its eFPGA and SRAM macro was hardened with LibreLane on
-  CMOS5L before the four-client SRAM arbiter was wired in. The bridge now serves four clients
-  through that arbiter, which also broadcasts every accepted write for cache invalidation; it
-  passes lint, synthesis and simulation but has not been re-hardened. Client 3 is reserved for the
-  eFPGA, which is not wired to it yet. None of this is in the submitted design. See
+- Tiny Tapeout CMOS5L precheck: no passing precheck of the current design is recorded, and
+  `target/tt-support-tools/precheck/reports/` holds no reports in this checkout. A fresh hardening
+  and precheck with the current Dockerfile pins (LibreLane 3.1.0.dev8 and PDK commit
+  `e73adb4045731ddec21634146d536380057f6a26`) is still needed.
+- The bridge (`rtl/br_bridge.sv`) with its eFPGA and SRAM macro was hardened with LibreLane
+  3.1.0.dev4 on CMOS5L before the four-client SRAM arbiter was wired in. The bridge now has four
+  arbiter clients: client 0 is the CPU cache (`br_cache`) and client 3 is the eFPGA serial client
+  (`br_efpga_client`). The arbiter also broadcasts every accepted write for cache invalidation. The
+  bridge passes lint, synthesis and simulation but has not been re-hardened: the `br_bridge_arbiter`
+  run failed and the `br_bridge_A5` run stopped during detailed routing, with no result. None of this is in the submitted
+  design. See
   [docs/verification.md](docs/verification.md#bridge-fabric).
-- `rtl/br_cache.sv` is a write-through cache of 16-bit SRAM words that invalidates lines on other
-  clients' writes. It is checked in simulation but not instantiated anywhere yet.
+- `rtl/br_cache.sv` is a direct-mapped, write-through, no-write-allocate cache of 16-bit SRAM words.
+  It invalidates lines on other clients' writes. `br_bridge` instantiates it on client 0, with
+  `CPU_CACHE_LINES = 2` by default. It is checked in simulation.
 - The eTPU has a Rust model, SystemVerilog RTL, cycle-by-cycle Marlin checks, and standalone
-  CMOS5L hardening. `rtl/etpu_port.sv` feeds it weights and activations from the bridge SRAM
+  CMOS5L hardening (historical, LibreLane 3.1.0.dev4). `rtl/etpu_port.sv` feeds it weights and activations from the bridge SRAM
   and writes the results back; it is checked in simulation but is not yet in one top with the
   bridge. The 32-bit grid is not in RTL yet.
 - The partitioner places programs and buffers, but it is not tied to the RTL, so its cost figures are
