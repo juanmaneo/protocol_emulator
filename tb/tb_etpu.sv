@@ -6,10 +6,10 @@
 //
 // Plusargs: +OPS=<dir>/ops.hex  one 5-digit word per line: opcode in bits [17:16], data in [15:0]
 //           +EXPECTED=<dir>/expected.hex  one 9-digit word per line: valid in bit 32, data below
+// Both files are read to end of file (no $readmemh, which warns when a file is shorter than the
+// array), and must hold the same number of words, at most MAX_OPS.
 module tb_etpu;
   localparam int MAX_OPS = 4096;
-  // READ with nonzero data is not a valid operation, so this word marks the unused entries.
-  localparam logic [17:0] END_OF_OPS = 18'h3FFFF;
 
   logic        clk = 1'b0;
   logic        rst_n = 1'b0;
@@ -32,6 +32,36 @@ module tb_etpu;
   logic [17:0] ops      [MAX_OPS];
   logic [32:0] expected [MAX_OPS];
 
+  // Reads hex words from PATH into ops (WHICH = 0) or expected (WHICH = 1) until end of file and
+  // returns how many were read. Stops with FAIL if the file cannot be opened, holds a token that
+  // is not a hex word, or has more than MAX_OPS words.
+  function automatic integer load(input reg [8*256-1:0] path, input bit which);
+    integer      fd;
+    integer      n;
+    logic [32:0] word;
+    fd = $fopen(path, "r");
+    if (fd == 0) begin
+      $display("FAIL: cannot open %0s", path);
+      $fatal(1);
+    end
+    n = 0;
+    while ($fscanf(fd, "%h", word) == 1) begin
+      if (n == MAX_OPS) begin
+        $display("FAIL: %0s has more than %0d words", path, MAX_OPS);
+        $fatal(1);
+      end
+      if (which) expected[n] = word;
+      else ops[n] = word[17:0];
+      n++;
+    end
+    if (!$feof(fd)) begin
+      $display("FAIL: %0s: word %0d is not hex", path, n);
+      $fatal(1);
+    end
+    $fclose(fd);
+    return n;
+  endfunction
+
   initial begin : run
     reg [8*256-1:0] ops_path;
     reg [8*256-1:0] expected_path;
@@ -44,15 +74,11 @@ module tb_etpu;
       $fatal(1);
     end
 
-    for (i = 0; i < MAX_OPS; i++) begin
-      ops[i] = END_OF_OPS;
-      expected[i] = '0;
+    count = load(ops_path, 1'b0);
+    if (load(expected_path, 1'b1) != count) begin
+      $display("FAIL: %0s and %0s hold different numbers of words", ops_path, expected_path);
+      $fatal(1);
     end
-    $readmemh(ops_path, ops);
-    $readmemh(expected_path, expected);
-
-    count = 0;
-    while (count < MAX_OPS && ops[count] != END_OF_OPS) count++;
 
     rst_n = 1'b0;
     repeat (2) @(posedge clk);

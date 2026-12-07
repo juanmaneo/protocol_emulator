@@ -3,17 +3,23 @@
 # SPDX-License-Identifier: Apache-2.0
 # Checks the SystemVerilog core and the Tiny Tapeout wrapper against the Rust model.
 #
+# Every tool warning is an error. Verilator (-Wall, warnings fatal by default) and Yosys (-e '.*'
+# turns every warning into an error) exit nonzero on a warning. iverilog, vvp and cargo build exit
+# 0 on a warning, so their output is also checked for "warning" and "sorry" (case-insensitive).
+#
 # 0. No negedge in rtl/, tb/ or tiny_tapeout/: every state change is on the rising edge of clk.
 # 1. Verilator lint (-Wall) and a Yosys synthesis with `check -assert`, for the core, the
-#    wrapper, the bridge (eFPGA, SRAM arbiter and macro), the arbiter, the bridge cache, the
-#    eTPU and its SRAM operand port.
+#    wrapper, the bridge (eFPGA, SRAM arbiter, CPU cache and macro), the arbiter, the bridge
+#    cache, the eTPU and its SRAM operand port, each followed by its Icarus testbench, which must
+#    print PASS.
 # 1b. Icarus simulation of rtl/etpu.sv on each crates/etpu/tests/vectors/*.ops, cycle for cycle
 #    against the Rust model's `--hex` output.
 # 2. Icarus Verilog simulation of every examples/*.hex with several pin inputs. stdout and
 #    stderr must match the Rust CLI exactly, and the exit status must be 1 exactly when
 #    the Rust CLI reports a trap. (vvp always exits 0, so the status is derived from stderr.)
 # 3. The same runs through the Tiny Tapeout wrapper, which loads the program through its
-#    two-cycle byte loader. Its stdout (pc and pins) must match the Rust CLI stdout.
+#    two-cycle byte loader. Its stdout (pc and pins) must match the Rust CLI stdout, and it must
+#    write nothing to stderr.
 #
 # Usage: scripts/sv_check.sh [cycles]   (default 200)
 set -eu
@@ -21,97 +27,135 @@ set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
 cycles=${1:-200}
 build="$root/target/sv"
-rtl="$root/rtl/pe_pkg.sv $root/rtl/pe_alu_slice.sv $root/rtl/pe_instruction_memory_bank.sv $root/rtl/pe_instruction_memory.sv $root/rtl/protocol_emulator.sv"
-tt_src="$root/tiny_tapeout/src/tt_um_protocol_emulator.sv"
-tt_tb="$root/tiny_tapeout/test/tb_tt_um_protocol_emulator.sv"
-mkdir -p "$build" "$root/target/tmp"
+etpu_build="$root/target/etpu"
+mkdir -p "$build" "$etpu_build" "$root/target/tmp"
 tmp=$(mktemp -d "$root/target/tmp/sv_check.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-bridge_rtl="$root/rtl/br_efpga.sv $root/rtl/br_sram.sv"
-bridge_tb="$root/tb/tb_bridge.sv"
-arbiter_rtl="${root}/rtl/br_sram_arbiter.sv"
-arbiter_tb="${root}/tb/tb_br_sram_arbiter.sv"
-sram_macro_tb="$root/tb/tb_br_sram_macro.sv"
-sram_macro_pdk="$root/target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog"
-br_bridge_rtl="$root/rtl/br_efpga.sv ${arbiter_rtl} $root/rtl/br_sram_macro.sv $root/rtl/br_bridge.sv"
-br_bridge_tb="$root/tb/tb_br_bridge.sv"
-cache_rtl="$root/rtl/br_cache.sv"
-cache_tb="$root/tb/tb_br_cache.sv"
-etpu_port_rtl="$root/rtl/etpu_port.sv"
-etpu_port_tb="$root/tb/tb_etpu_port.sv"
-
-etpu_rtl="$root/rtl/etpu.sv"
-etpu_tb="$root/tb/tb_etpu.sv"
-timescale="$root/scripts/timescale.f"
-
-if grep -n 'negedge' $rtl $tt_src $bridge_rtl "${arbiter_rtl}" "$root/tb/tb_protocol_emulator.sv" "$bridge_tb" "${arbiter_tb}" "$tt_tb" "$sram_macro_tb" "$etpu_rtl" "$etpu_tb" \
-  $br_bridge_rtl "$br_bridge_tb" "$cache_rtl" "$cache_tb" "$etpu_port_rtl" "$etpu_port_tb"; then
-  echo "negedge found: all state changes must be on posedge clk"
-  exit 1
-fi
-
-verilator --lint-only -Wall --top-module protocol_emulator $rtl
-verilator --lint-only -Wall --top-module tt_um_protocol_emulator $rtl $tt_src
-verilator --lint-only -Wall --top-module br_efpga $root/rtl/br_efpga.sv
-verilator --lint-only -Wall --top-module br_sram $root/rtl/br_sram.sv
-verilator --lint-only -Wall --top-module br_sram_arbiter "${arbiter_rtl}"
-verilator --lint-only -Wall --top-module br_bridge $br_bridge_rtl $root/scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv
-verilator --lint-only -Wall --top-module br_sram_macro $root/rtl/br_sram_macro.sv $root/scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv
-(cd "$tmp" && yosys -q -p "read_verilog -sv $rtl; synth -top protocol_emulator; check -assert")
-(cd "$tmp" && yosys -q -p "read_verilog -sv $rtl $tt_src; synth -top tt_um_protocol_emulator; check -assert")
-(cd "$tmp" && yosys -q -p "read_verilog -sv $bridge_rtl; synth -top br_efpga -flatten; check -assert")
-(cd "$tmp" && yosys -q -p "read_verilog -sv ${arbiter_rtl}; synth -top br_sram_arbiter; check -assert")
-(cd "$tmp" && yosys -q -p "read_verilog -sv $br_bridge_rtl $root/scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv; hierarchy -check -top br_bridge; synth -top br_bridge; check -assert")
-verilator --lint-only -Wall --top-module br_cache "$cache_rtl"
-(cd "$tmp" && yosys -q -p "read_verilog -sv $cache_rtl; synth -top br_cache; check -assert")
-verilator --lint-only -Wall --top-module etpu "$etpu_rtl"
-(cd "$tmp" && yosys -q -p "read_verilog -sv $etpu_rtl; synth -top etpu; check -assert")
-verilator --lint-only -Wall --top-module etpu_port "$etpu_port_rtl"
-(cd "$tmp" && yosys -q -p "read_verilog -sv $etpu_port_rtl; synth -top etpu_port; check -assert")
-
-cargo build -q --manifest-path "$root/Cargo.toml" -p protocol_emulator -p etpu
-iverilog -g2012 -Wall -c "$timescale" -o "$build/tb.vvp" $rtl "$root/tb/tb_protocol_emulator.sv"
-iverilog -g2012 -Wall -c "$timescale" -o "$build/tt.vvp" $rtl $tt_src "$tt_tb"
-iverilog -g2012 -Wall -c "$timescale" -o "$build/bridge.vvp" $bridge_rtl "$bridge_tb"
-if ! vvp -n "$build/bridge.vvp" | grep -qx PASS; then
-  echo "bridge testbench failed"
-  exit 1
-fi
-iverilog -g2012 -Wall -c "$timescale" -s tb_br_sram_arbiter -o "${build}/br_sram_arbiter.vvp" \
-  "${arbiter_rtl}" "${root}/rtl/br_sram.sv" "${arbiter_tb}"
-vvp -n "${build}/br_sram_arbiter.vvp" >"${tmp}/br_sram_arbiter.log"
-if ! grep -qx PASS "${tmp}/br_sram_arbiter.log"; then
-  cat "${tmp}/br_sram_arbiter.log"
-  printf '%s\n' "SRAM arbiter testbench failed"
-  exit 1
-fi
+rtl="$root/rtl"
+tb="$root/tb"
+tt_src="$root/tiny_tapeout/src/tt_um_protocol_emulator.sv"
+tt_tb="$root/tiny_tapeout/test/tb_tt_um_protocol_emulator.sv"
+sram_stub="$root/scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv"
 # The macro's behavioural core is the PDK's own model. It needs target/pdk (scripts/tt_precheck.sh).
-iverilog -g2012 -Wall -c "$timescale" -DFUNCTIONAL -o "$build/sram_macro.vvp" $root/rtl/br_sram.sv $root/rtl/br_sram_macro.sv "$sram_macro_tb" \
-  "$sram_macro_pdk/RM_IHPSG13_1P_64x16_c2.v" "$sram_macro_pdk/RM_IHPSG13_1P_core_behavioral.v"
-if ! vvp -n "$build/sram_macro.vvp" | grep -qx PASS; then
-  echo "SRAM macro wrapper testbench failed"
-  exit 1
-fi
-# The wired bridge: eFPGA plus four arbiter clients on the PDK macro model.
-iverilog -g2012 -Wall -c "$timescale" -DFUNCTIONAL -s tb_br_bridge -o "$build/br_bridge.vvp" $br_bridge_rtl \
-  "$br_bridge_tb" "$sram_macro_pdk/RM_IHPSG13_1P_64x16_c2.v" "$sram_macro_pdk/RM_IHPSG13_1P_core_behavioral.v"
-if ! vvp -n "$build/br_bridge.vvp" | grep -qx PASS; then
-  echo "wired bridge testbench failed"
-  exit 1
-fi
-iverilog -g2012 -Wall -c "$timescale" -s tb_br_cache -o "$build/br_cache.vvp" \
-  "$cache_rtl" "${arbiter_rtl}" "$root/rtl/br_sram.sv" "$cache_tb"
-if ! vvp -n "$build/br_cache.vvp" | grep -qx PASS; then
-  echo "bridge cache testbench failed"
-  exit 1
-fi
-iverilog -g2012 -Wall -c "$timescale" -s tb_etpu_port -o "$build/etpu_port.vvp" \
-  "$etpu_port_rtl" "$etpu_rtl" "${arbiter_rtl}" "$root/rtl/br_sram.sv" "$etpu_port_tb"
-if ! vvp -n "$build/etpu_port.vvp" | grep -qx PASS; then
-  echo "eTPU operand port testbench failed"
-  exit 1
-fi
+pdk="$root/target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog"
+timescale="$root/scripts/timescale.f"
+# The PDK models carry `timescale 1ns/10ps. scripts/timeunit.sv goes first and the PDK models
+# last, so every other design element has an explicit 1ns/1ps unit (see that file).
+timeunit="$root/scripts/timeunit.sv"
+
+# Runs a command; fails, showing its output, if it exits nonzero or prints a warning.
+clean() {
+  if ! "$@" >"$tmp/tool.log" 2>&1 || grep -Eiq 'warning|sorry' "$tmp/tool.log"; then
+    cat "$tmp/tool.log"
+    echo "failed or warned: $*"
+    exit 1
+  fi
+}
+
+no_negedge() {
+  if grep -n negedge "$@"; then
+    echo "negedge found: all state changes must be on posedge clk"
+    exit 1
+  fi
+}
+
+# lint TOP FILE...
+lint() {
+  top=$1
+  shift
+  clean verilator --lint-only -Wall --top-module "$top" "$@"
+}
+
+# synth TOP FILE...
+synth() {
+  top=$1
+  shift
+  (cd "$tmp" && clean yosys -q -e '.*' -p "hierarchy -check -top $top; synth -top $top; check -assert" "$@")
+}
+
+icarus() {
+  clean iverilog -g2012 -Wall -c "$timescale" "$@"
+}
+
+# sim_pass NAME VVP [PLUSARG...]: the testbench must print a PASS line and no warning.
+sim_pass() {
+  name=$1
+  shift
+  clean vvp -n "$@"
+  if ! grep -qx PASS "$tmp/tool.log"; then
+    cat "$tmp/tool.log"
+    echo "$name testbench failed"
+    exit 1
+  fi
+}
+
+# Core and Tiny Tapeout wrapper.
+set -- "$rtl/pe_pkg.sv" "$rtl/pe_alu_slice.sv" "$rtl/pe_instruction_memory_bank.sv" \
+  "$rtl/pe_instruction_memory.sv" "$rtl/protocol_emulator.sv"
+no_negedge "$@" "$tt_src" "$tb/tb_protocol_emulator.sv" "$tt_tb"
+lint protocol_emulator "$@"
+lint tt_um_protocol_emulator "$@" "$tt_src"
+synth protocol_emulator "$@"
+synth tt_um_protocol_emulator "$@" "$tt_src"
+icarus -o "$build/tb.vvp" "$@" "$tb/tb_protocol_emulator.sv"
+icarus -o "$build/tt.vvp" "$@" "$tt_src" "$tt_tb"
+
+# eFPGA fabric and behavioural SRAM.
+no_negedge "$rtl/br_efpga.sv" "$rtl/br_sram.sv" "$tb/tb_bridge.sv"
+lint br_efpga "$rtl/br_efpga.sv"
+lint br_sram "$rtl/br_sram.sv"
+(cd "$tmp" && clean yosys -q -e '.*' -p 'synth -top br_efpga -flatten; check -assert' \
+  "$rtl/br_efpga.sv" "$rtl/br_sram.sv")
+icarus -o "$build/bridge.vvp" "$rtl/br_efpga.sv" "$rtl/br_sram.sv" "$tb/tb_bridge.sv"
+sim_pass bridge "$build/bridge.vvp"
+
+# SRAM arbiter.
+no_negedge "$rtl/br_sram_arbiter.sv" "$tb/tb_br_sram_arbiter.sv"
+lint br_sram_arbiter "$rtl/br_sram_arbiter.sv"
+synth br_sram_arbiter "$rtl/br_sram_arbiter.sv"
+icarus -s tb_br_sram_arbiter -o "$build/br_sram_arbiter.vvp" \
+  "$rtl/br_sram_arbiter.sv" "$rtl/br_sram.sv" "$tb/tb_br_sram_arbiter.sv"
+sim_pass "SRAM arbiter" "$build/br_sram_arbiter.vvp"
+
+# SRAM macro wrapper on the PDK model.
+no_negedge "$rtl/br_sram_macro.sv" "$tb/tb_br_sram_macro.sv"
+lint br_sram_macro "$rtl/br_sram_macro.sv" "$sram_stub"
+icarus -DFUNCTIONAL -o "$build/sram_macro.vvp" "$timeunit" \
+  "$rtl/br_sram.sv" "$rtl/br_sram_macro.sv" "$tb/tb_br_sram_macro.sv" \
+  "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
+sim_pass "SRAM macro wrapper" "$build/sram_macro.vvp"
+
+# The wired bridge: eFPGA plus four arbiter clients (client 0 through the CPU cache) on the macro.
+set -- "$rtl/br_efpga.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_cache.sv" "$rtl/br_sram_macro.sv" \
+  "$rtl/br_bridge.sv"
+no_negedge "$@" "$tb/tb_br_bridge.sv"
+lint br_bridge "$@" "$sram_stub"
+synth br_bridge "$@" "$sram_stub"
+icarus -DFUNCTIONAL -s tb_br_bridge -o "$build/br_bridge.vvp" "$timeunit" "$@" \
+  "$tb/tb_br_bridge.sv" "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
+sim_pass "wired bridge" "$build/br_bridge.vvp"
+
+# Bridge cache.
+no_negedge "$rtl/br_cache.sv" "$tb/tb_br_cache.sv"
+lint br_cache "$rtl/br_cache.sv"
+synth br_cache "$rtl/br_cache.sv"
+icarus -s tb_br_cache -o "$build/br_cache.vvp" \
+  "$rtl/br_cache.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_sram.sv" "$tb/tb_br_cache.sv"
+sim_pass "bridge cache" "$build/br_cache.vvp"
+
+# eTPU and its SRAM operand port.
+no_negedge "$rtl/etpu.sv" "$tb/tb_etpu.sv" "$rtl/etpu_port.sv" "$tb/tb_etpu_port.sv"
+lint etpu "$rtl/etpu.sv"
+synth etpu "$rtl/etpu.sv"
+lint etpu_port "$rtl/etpu_port.sv"
+synth etpu_port "$rtl/etpu_port.sv"
+icarus -s tb_etpu_port -o "$build/etpu_port.vvp" \
+  "$rtl/etpu_port.sv" "$rtl/etpu.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_sram.sv" "$tb/tb_etpu_port.sv"
+sim_pass "eTPU operand port" "$build/etpu_port.vvp"
+icarus -o "$etpu_build/tb.vvp" "$rtl/etpu.sv" "$tb/tb_etpu.sv"
+
+clean cargo build -q --manifest-path "$root/Cargo.toml" -p protocol_emulator -p etpu
 
 rust="$root/target/x86_64-unknown-linux-musl/debug/protocol_emulator"
 runs=0
@@ -139,26 +183,26 @@ for hex in "$root"/examples/*.hex; do
       diff "$tmp/rust.err" "$tmp/sv.err" | head -n 10 || true
       failed=$((failed + 1))
     fi
-    if ! cmp -s "$tmp/rust.out" "$tmp/tt.out"; then
+    if ! cmp -s "$tmp/rust.out" "$tmp/tt.out" || [ -s "$tmp/tt.err" ]; then
       echo "MISMATCH (Tiny Tapeout wrapper): $(basename "$hex") pins=$pins"
       diff "$tmp/rust.out" "$tmp/tt.out" | head -n 10 || true
+      head -n 10 "$tmp/tt.err"
       failed=$((failed + 1))
     fi
   done
 done
 
 # The eTPU runs each operation file through the Rust model and checks {valid, data} every clock.
-etpu_build="$root/target/etpu"
 etpu_rust="$root/target/x86_64-unknown-linux-musl/debug/etpu"
-iverilog -g2012 -Wall -c "$timescale" -o "$etpu_build/tb.vvp" "$etpu_rtl" "$etpu_tb"
 for ops in "$root"/crates/etpu/tests/vectors/*.ops; do
   name=$(basename "$ops" .ops)
-  rm -rf "$tmp/etpu_$name"
   "$etpu_rust" "$ops" --hex "$tmp/etpu_$name" >/dev/null
   runs=$((runs + 1))
-  if ! vvp -n "$etpu_build/tb.vvp" +OPS="$tmp/etpu_$name/ops.hex" +EXPECTED="$tmp/etpu_$name/expected.hex" \
-    2>/dev/null | grep -qx PASS; then
+  if ! vvp -n "$etpu_build/tb.vvp" +OPS="$tmp/etpu_$name/ops.hex" \
+    +EXPECTED="$tmp/etpu_$name/expected.hex" >"$tmp/etpu.log" 2>&1 ||
+    grep -Eiq 'warning|sorry' "$tmp/etpu.log" || ! grep -qx PASS "$tmp/etpu.log"; then
     echo "MISMATCH: eTPU RTL on $name.ops"
+    head -n 10 "$tmp/etpu.log"
     failed=$((failed + 1))
   fi
 done
@@ -167,4 +211,4 @@ if [ "$failed" -ne 0 ]; then
   echo "$failed mismatches in $runs runs"
   exit 1
 fi
-echo "lint and synthesis clean; all $runs core and wrapper runs identical to Rust ($cycles cycles)"
+echo "lint, synthesis and simulation warning-free; all $runs core, wrapper and eTPU runs identical to Rust ($cycles cycles)"

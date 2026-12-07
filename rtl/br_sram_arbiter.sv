@@ -34,7 +34,7 @@ module br_sram_arbiter (
   logic       response_valid_q;
   logic [1:0] selected_owner;
   logic       selected_valid;
-  integer     candidate;
+  logic [1:0] candidate;
 
   always_comb begin
     req_ready = '0;
@@ -44,15 +44,15 @@ module br_sram_arbiter (
     sram_wdata = '0;
     selected_owner = rr_start_q;
     selected_valid = 1'b0;
-    candidate = 0;
+    candidate = '0;
 
     if (rst_n) begin
+      // The two-bit sum wraps from client 3 back to client 0.
       for (int offset = 0; offset < 4; offset = offset + 1) begin
-        candidate = int'(rr_start_q) + offset;
-        if (candidate >= 4) candidate = candidate - 4;
+        candidate = rr_start_q + 2'(offset);
         if (!selected_valid && req_valid[candidate]) begin
           selected_valid = 1'b1;
-          selected_owner = candidate[1:0];
+          selected_owner = candidate;
           req_ready[candidate] = 1'b1;
           sram_ce = 1'b1;
           sram_we = req_write[candidate];
