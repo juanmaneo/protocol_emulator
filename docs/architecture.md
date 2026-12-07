@@ -213,6 +213,40 @@ The carry now ripples through eight nibble slices in one EX cycle, and the zero 
 flag return follow in the same cycle. The current core ripples through two. This combined path
 decides whether the clock target holds, so it is the first timing number to measure.
 
+## Cache hierarchy
+
+Three cache levels sit between the datapath and the bridge SRAM. The SRAM is the only data memory,
+so the caches hold words read from it. Instruction memory is not cached: each tiny CPU already holds
+its program locally.
+
+The sizes below are assumed, not measured. Each level is direct-mapped and write-through, and each
+level holds more bits than the one closer to the datapath.
+
+| Level | Instances | Serves | Lines | Line width | Data bits | Tag and valid bits |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| L1 | 8 | one 4-bit slice | 4 | 4 | 128 | 160 |
+| L2 | 4 | one 8-bit tiny CPU | 8 | 8 | 256 | 128 |
+| L3 | 1 | the 32-bit CPU | 16 | 32 | 512 | 48 |
+
+```text
+datapath slice --> L1 (per 4-bit slice) --> L2 (per tiny CPU) --> L3 (per 32-bit CPU) --> bridge arbiter --> SRAM
+```
+
+A miss in one level goes to the next. Hits are served locally, and writes go through to the SRAM.
+
+Two details follow from the bit-sliced layout:
+
+- A hit is a hit for the whole word only when every slice agrees. The hit signal crosses the U the
+  same way the carry does, so it adds to the flag-return path in [Grid routing](#grid-routing).
+- L1 replicates its tags in each slice. That is 160 bits, and it is the first place to save area if
+  the layout allows it.
+
+The storage is 1,232 bits: 896 data and 336 tag and valid. As flops at 49 µm² per bit that is
+60,368 µm². With one write-enable mux per bit (about 67 µm², inference) it is 82,544 µm². A single
+64 × 16 SRAM macro holds 1,024 bits for 15,240 µm². Using one for most of the storage would leave
+208 bits as flops, about 25,432 µm² in total, but every hit would then wait for the registered SRAM
+read. This is an open decision below.
+
 ## Area
 
 Figures are in µm². "Measured" means it came out of the flow. "Derived" means arithmetic on
@@ -224,7 +258,7 @@ measured or sourced numbers. "Assumed" means a guess to be replaced.
 | Usable area at 80% density | 966,536 | derived: 0.80 × 1,208,170 |
 | One tiny CPU, standard cells | 147,467 | measured, 30 November 2026 run |
 | Instruction memory flops in one CPU (64 × 16) | about 50,176 | derived: 1,024 × 49 µm² (mapped average) |
-| Instruction memory SRAM in one CPU (64 × 16) | 15,240 | measured from the CMOS5L PDK datasheet and LEF ([verification.md](verification.md#sram)) |
+| Instruction memory SRAM in one CPU (64 × 16) | 15,240 | from the CMOS5L PDK LEF, snapshot `89d42ee6`. Not yet rechecked against the pinned PDK ([verification.md](verification.md#sram)) |
 | One tiny CPU, SRAM instruction memory | about 112,531 | derived: 147,467 − 50,176 + 15,240. Upper bound, since the read mux stays |
 | Four tiny CPUs, flop instruction memory | 589,868 | derived: 4 × 147,467. Upper bound, since nothing is shared |
 | Four tiny CPUs, SRAM instruction memory | 450,124 | derived: 4 × 112,531 |
@@ -233,6 +267,8 @@ measured or sourced numbers. "Assumed" means a guess to be replaced.
 | Four bridge fabrics | 348,640 | derived: 4 × 87,160. The fabric-only run gives 85,754, so this is slightly high |
 | One eTPU | 54,013 | measured, LibreLane on CMOS5L ([verification.md](verification.md#etpu-hardening)) |
 | Four eTPUs | 216,052 | derived: 4 × 54,013 |
+| Cache hierarchy, flops only (1,232 bits) | 60,368 | derived: 1,232 × 49. Assumed sizes, see [Cache hierarchy](#cache-hierarchy) |
+| Cache hierarchy, with write-enable muxes | 82,544 | assumed: 1,232 × 67 |
 
 Four tiny CPUs give exactly the 32-bit register file: 4 × 8 registers × 8 bits is the same 256
 bits as 8 × 32. So the registers do not widen. The cost is four copies of the decoder, program
@@ -252,6 +288,9 @@ Totals for the whole grid, in µm²:
 With one eTPU the SRAM option leaves 52,799 µm² at 80%. Two eTPUs miss by 1,214 µm². The
 flop option misses at both densities, even with one eTPU. These are derived sums, not a place and
 route of the whole grid.
+
+With the cache hierarchy (flops, assumed sizes) the SRAM option totals 1,136,144 µm². That is 94.0%
+of the 1,208,170 µm² core, leaving −169,608 µm² at 80% density. The flop option is 60,368 µm² worse than without the caches, at −309,352 µm² at 80% density.
 
 Reading the table: the grid does not fit at 60% density under either option. At 80% it fits only
 with the SRAM option and at most one eTPU. The eTPU figure is measured, so this is now a real
@@ -289,6 +328,9 @@ the main limit on how much the grid can run in parallel. See the open decisions 
 | Flag return timing | C and Z go forward and back in one EX cycle. The length of that path is not measured yet. |
 | Final clock | 50 MHz is the working target. The real number comes from the worst post-route path, and the bridge run has no real SDC yet. |
 | Full 8 × 4 tile budget or a subset | Sets the usable area. The competition fixes 8 × 4, so this is a question of how much of it the grid uses. |
+| Cache sizes, and SRAM or flops for them | The sizes are assumed. A 64 × 16 macro holds 1,024 bits, so most of the 1,232 bits could be one macro. That saves about 35,000 µm², but adds a registered read to every hit. |
+| Cache coherence | The bridge SRAM has four clients (CPU, two eTPUs, eFPGA). A write by another client leaves a cached word stale. Options: the arbiter invalidates the matching line on every accepted write, or only the CPU's own region is cached. Invalidation fits best, because the arbiter already sees every accepted write. |
+| Cache tag placement | L1 replicates its 160 tag bits in each slice. Keeping the tags in one place per CPU saves that area, but every L1 lookup then needs the tag holder. |
 
 ## Next steps
 

@@ -144,6 +144,24 @@ Every check and its command is in [docs/verification.md](docs/verification.md). 
 lists the repository tasks, and `cargo xtask examples` regenerates the `.hex` listings from the
 `.asm` sources.
 
+## SystemVerilog simulation
+
+Run these from the repository root in the dev container:
+
+- `scripts/sv_check.sh`: rejects `negedge` in the RTL, runs Verilator `-Wall` lint and Yosys
+  synthesis (`check -assert`) on the core, wrapper, bridge, SRAM arbiter and eTPU, then checks the
+  Icarus runs of the core and eTPU against the Rust model cycle for cycle.
+- `scripts/fpga_test.sh`: Icarus test of the Arty A7 top. It decodes the OLED SPI stream to catch
+  pin-map regressions.
+- `scripts/test_spade_alu.sh`: builds the OCaml transpiler, compiles the generated Spade and checks
+  it against the SystemVerilog ALU for all 4096 inputs.
+
+Sources carry no `timescale`, to match the Tiny Tapeout template. Icarus gets its default time unit
+from `scripts/timescale.f` through `iverilog -c`. The SRAM macro compile (`br_sram`,
+`br_sram_macro` and `tb_br_sram_macro`) still prints an Icarus "no explicit time unit" warning, and
+mixed-timescale warnings, because the PDK models declare `timescale 1ns/10ps`. The compile exits 0 and
+the simulation is correct; the warning is not suppressed and the PDK files are not edited.
+
 ## Documentation
 
 - [docs/isa.md](docs/isa.md): instruction set, pipeline, trace format and assembly syntax.
@@ -160,10 +178,6 @@ lists the repository tasks, and `cargo xtask examples` regenerates the `.hex` li
 
 Verified:
 
-- A historical Tiny Tapeout IHP CMOS5L 8x4 run passed hardening and precheck with earlier tool
-  and PDK pins. Its area and timing are recorded in
-  [docs/verification.md](docs/verification.md#recorded-cmos5l-result-30-november-2026); the run
-  needs to be repeated with the current pins before those results are treated as current.
 - The Arty A7-35T bitstream was programmed and the OLED was verified on hardware. It displays
   `SPI DEMO` and continuously refreshed SPI traces that move from left to right; see
   [docs/arty_a7.md](docs/arty_a7.md).
