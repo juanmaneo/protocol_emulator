@@ -10,8 +10,9 @@
 # 0. No negedge in rtl/, tb/ or tiny_tapeout/: every state change is on the rising edge of clk.
 # 1. Verilator lint (-Wall) and a Yosys synthesis with `check -assert`, for the core, the
 #    wrapper, the bridge (eFPGA, its serial SRAM client on arbiter client 3, SRAM arbiter, CPU
-#    cache and macro), the arbiter, the eFPGA serial client, the bridge cache, the eTPU and its
-#    SRAM operand port, each followed by its Icarus testbench, which must print PASS.
+#    cache and macro), the arbiter, the eFPGA serial client, the bridge cache, the L1/L2/L3 data
+#    cache hierarchy on four bridges, the eTPU, its SRAM operand port and the bridge tile with two
+#    eTPUs on arbiter clients 1 and 2, each followed by its Icarus testbench, which must print PASS.
 # 1b. Icarus simulation of rtl/etpu.sv on each crates/etpu/tests/vectors/*.ops, cycle for cycle
 #    against the Rust model's `--hex` output.
 # 2. Icarus Verilog simulation of every examples/*.hex with several pin inputs. stdout and
@@ -153,6 +154,21 @@ icarus -s tb_br_cache -o "$build/br_cache.vvp" \
   "$rtl/br_cache.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_sram.sv" "$tb/tb_br_cache.sv"
 sim_pass "bridge cache" "$build/br_cache.vvp"
 
+# Grid data cache hierarchy (L1 per slice, L2 per tiny CPU, L3) on four wired bridges.
+set -- "$rtl/pe_cache.sv" "$rtl/pe_cache_bridge.sv" "$rtl/pe_cache_hier.sv"
+no_negedge "$@" "$tb/tb_pe_cache_hier.sv"
+lint pe_cache "$rtl/pe_cache.sv"
+synth pe_cache "$rtl/pe_cache.sv"
+lint pe_cache_bridge "$rtl/pe_cache_bridge.sv"
+synth pe_cache_bridge "$rtl/pe_cache_bridge.sv"
+lint pe_cache_hier "$@"
+synth pe_cache_hier "$@"
+icarus -DFUNCTIONAL -s tb_pe_cache_hier -o "$build/pe_cache_hier.vvp" "$timeunit" \
+  "$rtl/br_efpga.sv" "$rtl/br_efpga_client.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_cache.sv" \
+  "$rtl/br_sram_macro.sv" "$rtl/br_bridge.sv" "$@" "$tb/tb_pe_cache_hier.sv" \
+  "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
+sim_pass "cache hierarchy" "$build/pe_cache_hier.vvp"
+
 # eTPU and its SRAM operand port.
 no_negedge "$rtl/etpu.sv" "$tb/tb_etpu.sv" "$rtl/etpu_port.sv" "$tb/tb_etpu_port.sv"
 lint etpu "$rtl/etpu.sv"
@@ -162,6 +178,16 @@ synth etpu_port "$rtl/etpu_port.sv"
 icarus -s tb_etpu_port -o "$build/etpu_port.vvp" \
   "$rtl/etpu_port.sv" "$rtl/etpu.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_sram.sv" "$tb/tb_etpu_port.sv"
 sim_pass "eTPU operand port" "$build/etpu_port.vvp"
+
+# One bridge with an etpu_port + etpu pair on arbiter clients 1 and 2.
+set -- "$rtl/br_efpga.sv" "$rtl/br_efpga_client.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_cache.sv" \
+  "$rtl/br_sram_macro.sv" "$rtl/br_bridge.sv" "$rtl/etpu.sv" "$rtl/etpu_port.sv" "$rtl/br_etpu_tile.sv"
+no_negedge "$@" "$tb/tb_br_etpu_tile.sv"
+lint br_etpu_tile "$@" "$sram_stub"
+synth br_etpu_tile "$@" "$sram_stub"
+icarus -DFUNCTIONAL -s tb_br_etpu_tile -o "$build/br_etpu_tile.vvp" "$timeunit" "$@" \
+  "$tb/tb_br_etpu_tile.sv" "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
+sim_pass "bridge with eTPUs" "$build/br_etpu_tile.vvp"
 icarus -o "$etpu_build/tb.vvp" "$rtl/etpu.sv" "$tb/tb_etpu.sv"
 
 clean cargo build -q --manifest-path "$root/Cargo.toml" -p protocol_emulator -p etpu
