@@ -1,29 +1,35 @@
 # How it works
 
-The chip is a small protocol emulator: a five-stage pipelined CPU with a bit-sliced 4-bit
-datapath (see `docs/isa.md` in the repository for the instruction set). The program drives
-`pins_out` and reads `pins_in` under cycle-exact control, so UART, SPI and I2C can be
-written in firmware instead of fixed logic.
+The chip is one tiny protocol-emulator CPU, a bit-banging engine. It has a five-stage pipeline,
+an 8-bit datapath built from two 4-bit slices, eight 8-bit registers and a 64-word instruction
+memory. The program drives `pins_out` and reads `pins_in` under cycle-exact control, so UART,
+SPI and I2C can be written in firmware instead of fixed logic. The instruction set is in
+`docs/isa.md` in the repository.
 
-The chip has a 64-word instruction memory. It has no data memory and no subroutine call.
-The program is loaded through the input pins (see below) and then runs from address 0.
+The CPU is a building block, not the whole design. The planned 32-bit CPU is four of these CPUs,
+with bridges and eTPUs around them, but that grid is not in this submission. The chip has only the
+CPU, its loader and its pins. Each 4-bit slice is one part of the 8-bit datapath; there is no
+separate 4-bit CPU.
 
-Most instructions take one clock cycle. The stall and branch rules are in `docs/isa.md`,
-section 4.2.
+The chip has no data memory and no subroutine call. The program is loaded through the input pins
+(see below) and then runs from address 0. Most instructions take one clock cycle. The stall and
+branch rules are in `docs/isa.md`, section 4.2.
 
 # How to test
 
 1. Hold `uio[0]` (load) high. The core is held in reset while it is high, and `ui[7:0]`
    carries program data, not `pins_in`.
-2. Take the words from an example's `.hex` listing (see Examples). Put the high byte of word 0
-   on `ui[7:0]` and clock once. Then put the low byte on `ui[7:0]` and clock once. Repeat for
-   words 1 to 63. That is 128 clock cycles. Load all 64
-   words every time: a word that is not loaded keeps whatever its flops powered up with.
+2. Take the words from an example's `.hex` listing (see Examples). Each line that is not a
+   comment holds one 16-bit word in hex. Put the high byte of word 0 on `ui[7:0]` and clock once.
+   Then put the low byte on `ui[7:0]` and clock once. Repeat for words 1 to 63. That is 128 clock
+   cycles. Load all 64 words every time, because flops power up with unknown values. Load any
+   word past the end of the listing as NOP (`E000`).
 3. Drop `uio[0]` low to start the core at address 0.
 4. Watch `uo[7:0]` (pins_out) and `uio[7:2]` (pc) with a logic analyser.
 
-`uio[1]` goes high on an illegal instruction. The core then stops and holds its outputs.
-Reset clears the core and the loader. Reset does not clear the instruction memory.
+`uio[1]` goes high on an illegal instruction. The core then stops: no further instruction runs and
+`pc` holds its value. Reset clears the core and the loader. Reset does not clear the instruction
+memory.
 
 # Examples
 
@@ -44,6 +50,7 @@ to load. `pins_in` bit n is `ui[n]`, and `pins_out` bit n is `uo[n]`.
 | `i3c_write` | I3C master. SDR private write to dynamic address 0x2A. |
 | `gpib_talker` | IEEE-488 talker. Sends a 7-bit counter, 0x00 to 0x7F, with the source handshake. |
 | `camera_link` | Camera Link base configuration serializer. One 28-bit word per pixel clock. |
+| `usb_ls` | USB 1.1 low-speed ACK handshake on pins 0 (D+) and 1 (D−), then the bus is left idle. |
 
 The protocol examples work at logic levels. Their pin maps and the parts they do not model are in
 `docs/protocols.md`. `trap` is a test of the trap path, not of a protocol.
