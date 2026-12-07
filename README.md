@@ -38,7 +38,7 @@ lists the checks.
   - [x] Assembler/toolchain with example programs (UART, SPI, I2C, USB 1.1 low-speed ACK)
   - [x] SystemVerilog RTL and tests
   - [x] Verification write-up
-  - [ ] Tiny Tapeout CMOS5L precheck passing (pending: no passing precheck of the current design is recorded)
+  - [x] Tiny Tapeout CMOS5L precheck passing (latest GitHub Actions run passed the precheck)
   - [x] Public repository
 
 ## Development environment
@@ -149,8 +149,9 @@ Run these from the repository root in the dev container:
 
 - `scripts/sv_check.sh`: rejects `negedge` in `rtl/`, `tb/` and `tiny_tapeout/`; runs Verilator
   `-Wall` lint and Yosys synthesis (`check -assert`) on the core, wrapper, `br_efpga`, `br_sram`,
-  `br_sram_arbiter`, `br_efpga_client`, `br_sram_macro`, `br_bridge`, `br_cache`, `etpu` and
-  `etpu_port`; runs each Icarus bench, which must print PASS; checks the core and wrapper against
+  `br_sram_arbiter`, `br_efpga_client`, `br_sram_macro`, `br_bridge`, `br_cache`, `etpu`,
+  `etpu_port`, `br_etpu_tile`, `pe_cache`, `pe_cache_bridge` and `pe_cache_hier`; runs each Icarus
+  bench, which must print PASS; checks the core and wrapper against
   the Rust CLI on several pin inputs, and the eTPU RTL against the Rust vectors. It runs 200 cycles
   by default, and any warning fails the run.
 - `scripts/fpga_test.sh`: Icarus test of the Arty A7 top. It decodes the OLED SPI stream to catch
@@ -170,7 +171,7 @@ warning-free under `sv_check.sh`; the PDK files are not edited.
 - [docs/verification.md](docs/verification.md): every check, its gate and its command.
 - [docs/arty_a7.md](docs/arty_a7.md): the Arty A7-35T test board and the FPGA flow.
 - [docs/benchmark.md](docs/benchmark.md): speed of the Rust and OCaml models.
-- [docs/architecture.md](docs/architecture.md): proposal for a 32-bit grid of four tiny CPUs with eFPGA bridges and eTPUs. The bridge, eTPU, bridge cache and eFPGA client are in RTL; the grid itself is not built.
+- [docs/architecture.md](docs/architecture.md): proposal for a 32-bit grid of four tiny CPUs with eFPGA bridges and eTPUs. The bridge, eTPU, bridge cache, eFPGA client, a bridge with two eTPUs (`br_etpu_tile`) and an L1/L2/L3 data cache hierarchy (`pe_cache_hier`) are in RTL; the grid itself is not built.
 - `crates/partitioner`: places software on that grid and writes the placement, routes and per-CPU listings. The checks are in [docs/verification.md](docs/verification.md#partitioner).
 - [tiny_tapeout/docs/info.md](tiny_tapeout/docs/info.md): the Tiny Tapeout datasheet, including
   how a program is loaded.
@@ -185,13 +186,12 @@ Reported by the author, not re-verified in this checkout:
 - The Docker dev image was reported to build with LibreLane 3.1.0.dev8, its EDA toolchain, and
   `uv`, and `librelane --version` and `librelane --smoke-test` were reported to pass in the image.
   The image and `scripts/tt_precheck.sh` share the current Tiny Tapeout IHP CMOS5L tool and PDK pins.
+- The latest GitHub Actions run passed the full test suite, including the Tiny Tapeout CMOS5L
+  precheck. A newer local hardening with the block placement regions (`tiny_tapeout/src/pdn_regions.tcl`)
+  completed with zero DRC, LVS, antenna, slew, fanout, or capacitance violations, and its local
+  precheck passed. It has not been run on GitHub Actions yet.
 
 Not yet verified or implemented:
-
-- Tiny Tapeout CMOS5L precheck: no passing precheck of the current design is recorded, and
-  `target/tt-support-tools/precheck/reports/` holds no reports in this checkout. A fresh hardening
-  and precheck with the current Dockerfile pins (LibreLane 3.1.0.dev8 and PDK commit
-  `e73adb4045731ddec21634146d536380057f6a26`) is still needed.
 - The bridge (`rtl/br_bridge.sv`) has four SRAM arbiter clients: client 0 is the CPU cache
   (`br_cache`, 2 lines) and client 3 is the eFPGA serial client (`br_efpga_client`). The arbiter
   broadcasts every accepted write for cache invalidation. It is hardened with LibreLane 3.1.0.dev8
@@ -205,8 +205,14 @@ Not yet verified or implemented:
   `CPU_CACHE_LINES = 2` by default. It is checked in simulation.
 - The eTPU has a Rust model, SystemVerilog RTL, cycle-by-cycle Marlin checks, and standalone
   CMOS5L hardening (historical, LibreLane 3.1.0.dev4). `rtl/etpu_port.sv` feeds it weights and activations from the bridge SRAM
-  and writes the results back; it is checked in simulation but is not yet in one top with the
-  bridge. The 32-bit grid is not in RTL yet.
+  and writes the results back. `rtl/br_etpu_tile.sv` puts an `etpu_port` and an `etpu` on each of
+  arbiter clients 1 and 2 of one bridge; it is checked in simulation, not hardened, and not in the
+  submitted design. One eTPU fed from its two bridges (a dual-port eTPU) is not in RTL, and neither
+  is the 32-bit grid.
+- `rtl/pe_cache_hier.sv` is the grid's L1/L2/L3 data cache hierarchy (8 L1s of 4 bits, 4 L2s of 8
+  bits, one 32-bit L3) in front of client 0 of four bridges. It is checked in simulation against
+  four real bridges. The ISA has no load or store, so it is not connected to the CPU, and it is not
+  in the submitted design. See [docs/architecture.md](docs/architecture.md#cache-hierarchy).
 - The partitioner places programs and buffers, but it is not tied to the RTL, so its cost figures are
   estimates until the grid is built.
 - The clock is a working 50 MHz target (`config.json` sets a 20 ns period). The final value comes from the worst path after place and route.

@@ -21,7 +21,7 @@ are the conformance vectors. The checks run in the dev container (see the
 | Compiler matrix | `scripts/compiler_matrix.sh` | the version gate against gcc 13 to 16 and clang 17 to 19 | the gate, the build and the tests agree in every row |
 | eTPU Rust model | `cargo test --locked -p etpu` | cycle model, operation parser and signed/wrap boundary cases | all pass |
 | eTPU RTL with Marlin | `cargo test --locked -p hw_marlin --test etpu --target x86_64-unknown-linux-gnu` | eTPU RTL versus Rust model through Marlin and Verilator | every cycle matches |
-| RTL | `scripts/sv_check.sh` | core, Tiny Tapeout wrapper, bridge fabric (`br_efpga`), SRAM model, macro wrapper and arbiter (`br_sram`, `br_sram_macro`, `br_sram_arbiter`), eFPGA serial client, bridge with its arbiter and cache, eTPU and eTPU operand port | lint, synthesis check, identical traces, and all testbenches pass |
+| RTL | `scripts/sv_check.sh` | core, Tiny Tapeout wrapper, bridge fabric (`br_efpga`), SRAM model, macro wrapper and arbiter (`br_sram`, `br_sram_macro`, `br_sram_arbiter`), eFPGA serial client, bridge with its arbiter and cache, eTPU and eTPU operand port, bridge with two eTPUs (`br_etpu_tile`), grid data cache hierarchy (`pe_cache`, `pe_cache_bridge`, `pe_cache_hier`) | lint, synthesis check, identical traces, and all testbenches pass |
 | FPGA OLED simulation | `scripts/fpga_test.sh` | full SSD1331 command and pixel stream from the Arty top | Icarus decodes every OLED byte and both refreshes |
 | FPGA synthesis | `scripts/fpga_synth.sh` | SystemVerilog for the Arty A7-35T | Verilator lint and Yosys `check -assert` pass |
 | FPGA implementation | `VIVADO_ROOT=... scripts/fpga_vivado.sh` | hierarchical Yosys netlist for the Arty A7-35T | Vivado: DRC report written, 100 MHz setup timing met, bitstream written only then |
@@ -91,8 +91,9 @@ fails the script: Verilator and Yosys (`-e '.*'`) exit nonzero on a warning, and
    matches the RTL without a falling-edge timing path.
 2. Verilator lint with `-Wall`, for the core, the wrapper, `br_efpga`, `br_sram`, `br_sram_arbiter`,
    `br_efpga_client`, `br_sram_macro` and `br_bridge` (the last two against the macro lint stub),
-   `br_cache`, `etpu` and `etpu_port`. `br_bridge` includes the arbiter, the cache and the
-   eFPGA client.
+   `br_cache`, `etpu`, `etpu_port`, `pe_cache`, `pe_cache_bridge`, `pe_cache_hier` and
+   `br_etpu_tile` (against the macro lint stub). `br_bridge` includes the arbiter, the cache and
+   the eFPGA client.
 3. Yosys `synth` followed by `check -assert`, which fails on structural problems such as
    multiple drivers or combinational loops. It runs on the same modules as the lint, except
    `br_sram` and `br_sram_macro`, which are linted only (`br_sram` is synthesized inside `br_efpga`).
@@ -150,6 +151,29 @@ fails the script: Verilator and Yosys (`-e '.*'`) exit nonzero on a warning, and
     without contention, `go` rising with the last command bit, random contended traffic, a held
     `go` issuing once, shifts and `go` edges ignored while busy, a repeated command, and a reset
     before the grant. It must print `PASS`.
+11. Icarus simulation of the grid data cache hierarchy testbench (`tb/tb_pe_cache_hier.sv`), with
+    `-DFUNCTIONAL` and the PDK's macro models, after the lint and synthesis of `pe_cache`,
+    `pe_cache_bridge` and `pe_cache_hier`. `pe_cache_hier` with its default 1/2/4 lines drives
+    client 0 of four real `br_bridge` instances, and the bench drives clients 1 and 2 as foreign
+    writers. Directed tests check exact values and latencies (L1 hit 1 cycle, L2 hit 2, L3 hit 3,
+    a hit in the bridge cache 5, a cold miss 8, a write 8), conflict eviction, write hits and
+    misses, a foreign write racing a cold fill at every edge, four foreign writes in one cycle, and
+    reset. A checker compares every L1 copy and every L2 copy each cycle; two forced disagreements
+    check that a dropped slice stalls the hierarchy until reset and that a held L2 still
+    completes. 4,000 random operations (seed `32'h5eed_cace`) with random foreign writes are
+    checked against a reference model that allows a read to land before or after a concurrent
+    foreign write, and a torn 32-bit read, but never stale data. A 400,000-cycle watchdog bounds
+    the run, and the bench prints the hit count of each level. It must print `PASS`. The bench
+    also passes at 1/1/1, 2/2/2, 2/4/8, 4/8/16 and 1/2/32 lines; the script runs the default.
+12. Icarus simulation of the bridge with two eTPUs (`tb/tb_br_etpu_tile.sv`), with `-DFUNCTIONAL`
+    and the PDK's macro models, after the lint and synthesis of `br_etpu_tile` against the macro
+    lint stub. An `etpu_port` and an `etpu` sit on arbiter clients 1 and 2 of one `br_bridge`; the
+    bench is the CPU on client 0. It checks reset, the unconfigured fabric, a preload of every word
+    through the CPU with read-back, solo jobs that take exactly 18 + 3 × `stream_count` cycles,
+    both jobs at once, jobs with CPU traffic, and cache coherence: a cached word must miss after an
+    eTPU overwrites it, including refills that race the write. It checks the response tag rules and
+    every CPU read against a shadow memory. 16 random rounds use seed `32'h5EED_7A11`. It must
+    print `PASS`.
 
 The RTL instruction memory has no reset, so the testbench writes all 64 words during reset,
 as a hardware loader must (see [isa.md](isa.md), section 1). The one known difference between
