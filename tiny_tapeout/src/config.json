@@ -31,6 +31,22 @@
   "//": "https://tinytapeout.com/faq/#how-can-i-map-an-additional-external-clock-to-one-of-the-gpios",
   "CLOCK_PORT": "clk",
 
+  "//": "Block placement: keep the module hierarchy in synthesis, so instance names carry the block",
+  "//": "they belong to, and give each block a placement region centred on the core. The regions are",
+  "//": "made in pdn_regions.tcl, which builds the default power grid first.",
+  "SYNTH_HIERARCHY_MODE": "keep",
+  "PDN_CFG": "dir::pdn_regions.tcl",
+
+  "//": "Repair fanout to the std-cell liberty limit of 8 that signoff checks (the default target is",
+  "//": "10), and repair again after global routing, because timing repair after CTS removes buffers.",
+  "MAX_FANOUT_CONSTRAINT": 8,
+  "RUN_POST_GRT_DESIGN_REPAIR": true,
+
+  "//": "Buffer long wires so the loader nets that reach all eight imem banks do not need antenna",
+  "//": "diodes; diodes are added after design repair and count as fanout at signoff.",
+  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 300,
+  "GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH": 300,
+
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 
   "//": "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
