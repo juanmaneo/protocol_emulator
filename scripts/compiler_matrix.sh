@@ -95,7 +95,7 @@ in_row() {
 		apt-get update -qq >/dev/null
 		apt-get install -y -qq --no-install-recommends "$PREP" >/dev/null
 	fi
-	build=/tmp/build/$ROW
+	build=/tmp/build/${ROW:?set by run_row}
 	printf 'matrix-compiler: %s\n' "$("$CXX" --version | sed -n 1p)"
 	gate=fail built=fail tested=fail
 	if make -C /work/systemc CXX="$CXX" COMPILERS="$CXX" BUILD="$build" check-toolchain; then

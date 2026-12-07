@@ -8,6 +8,8 @@ repository = "https://github.com/juanmaneo/protocol_emulator"
 
 [build]
 sources = ["src"]
+# Module names match the file names (Verilator DECLFILENAME), and the RTL names in rtl/.
+omit_project_prefix = true
 target = { type = "directory", path = "sv" }
 sourcemap_target = { type = "none" }
 clock_type = "posedge"

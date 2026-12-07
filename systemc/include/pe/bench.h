@@ -118,7 +118,7 @@ private:
 
 // SystemC prints its banner in sc_elab_and_sim, before sc_main runs. Setting the variable
 // during static initialisation is the only point early enough to hide it.
-[[maybe_unused]] inline const bool kBannerSetting = [] noexcept {
+inline const bool kBannerSetting = [] noexcept {
     // The buffer is one byte longer than the value, which needs room for the terminating NUL.
     std::array<char, 2> value{};
     return get_or_set_env<true>("SYSTEMC_DISABLE_COPYRIGHT_MESSAGE", "1", value).has_value();

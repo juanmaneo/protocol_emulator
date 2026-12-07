@@ -1,47 +1,13 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 
+// The ALU function codes the Veryl modules use, with the values of rtl/pe_pkg.sv. The other
+// constants of rtl/pe_pkg.sv are added with the first module that uses them: Verilator -Wall
+// reports an unused package parameter (UNUSEDPARAM), and scripts/hdl_check.sh fails on it.
 package pe_pkg {
-    const IMEM_WORDS: i32       = 64;
-    const NUM_REGS  : i32       = 8;
-    const NOP_WORD  : logic<16> = 16'hE000;
-
-    const ALU_ADD : logic<3> = 3'd0;
-    const ALU_ADC : logic<3> = 3'd1;
-    const ALU_SUB : logic<3> = 3'd2;
-    const ALU_SBC : logic<3> = 3'd3;
-    const ALU_AND : logic<3> = 3'd4;
-    const ALU_OR  : logic<3> = 3'd5;
-    const ALU_XOR : logic<3> = 3'd6;
-    const ALU_ANDN: logic<3> = 3'd7;
-
-    const SRC_AQ: logic<3> = 3'd0;
-    const SRC_AB: logic<3> = 3'd1;
-    const SRC_ZQ: logic<3> = 3'd2;
-    const SRC_ZB: logic<3> = 3'd3;
-    const SRC_ZA: logic<3> = 3'd4;
-
-    const DST_Q     : logic<3> = 3'd0;
-    const DST_NOP   : logic<3> = 3'd1;
-    const DST_RAM   : logic<3> = 3'd2;
-    const DST_RAMSHR: logic<3> = 3'd3;
-    const DST_RAMSHL: logic<3> = 3'd4;
-
-    const CTL_JMP     : logic<3> = 3'd0;
-    const CTL_OUT     : logic<3> = 3'd1;
-    const CTL_IN      : logic<3> = 3'd2;
-    const CTL_WAIT    : logic<3> = 3'd3;
-    const CTL_LDI     : logic<3> = 3'd4;
-    const CTL_DLY     : logic<3> = 3'd5;
-    const CTL_NOP     : logic<3> = 3'd6;
-    const CTL_RESERVED: logic<3> = 3'd7;
-
-    const COND_ALWAYS  : logic<3> = 3'd0;
-    const COND_Z       : logic<3> = 3'd1;
-    const COND_NZ      : logic<3> = 3'd2;
-    const COND_C       : logic<3> = 3'd3;
-    const COND_NC      : logic<3> = 3'd4;
-    const COND_PIN_HI  : logic<3> = 3'd5;
-    const COND_PIN_LO  : logic<3> = 3'd6;
-    const COND_RESERVED: logic<3> = 3'd7;
+    const ALU_SUB: logic<3> = 3'd2;
+    const ALU_SBC: logic<3> = 3'd3;
+    const ALU_AND: logic<3> = 3'd4;
+    const ALU_OR : logic<3> = 3'd5;
+    const ALU_XOR: logic<3> = 3'd6;
 }

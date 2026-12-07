@@ -40,5 +40,5 @@ load=$(cut -d ' ' -f 1-3 /proc/loadavg)
   echo "Rust: \`cargo build --release\`. OCaml: \`dune build --profile release\` (ocamlopt, native)."
   echo
   cat "$tmp/table.md"
-} > "$root/docs/benchmark.md"
+} >"$root/docs/benchmark.md"
 echo "wrote docs/benchmark.md"
