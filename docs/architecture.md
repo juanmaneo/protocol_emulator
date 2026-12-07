@@ -1,7 +1,7 @@
-# Proposed architecture: 32-bit cascadable fabric
+# Proposed architecture: Matriochki, 32-bit bricks
 
-This document is the proposal for the 32-bit cascadable fabric and its design statements: the grid
-of tiny CPUs, the bridges, the eTPUs, the cache hierarchy and the area budget. What is built,
+This document is the proposal for the Matriochki brick and how bricks join: the 32-bit CPU of tiny
+CPUs, the bridges, the eTPUs, the cache hierarchy and the area budget. What is built,
 verified and still open is tracked in [STATUS.md](STATUS.md).
 
 ## Current core
@@ -18,10 +18,27 @@ verified and still open is tracked in [STATUS.md](STATUS.md).
 
 This is the tiny CPU. Four of them, in a 2 × 2 grid, make the 32-bit CPU (see [Target](#target)).
 
+## Levels
+
+Each level is built only from the level below it. The 4-bit CPU is the one design element; the
+rest is replication.
+
+| Level | Unit | Built from | Width |
+| ---: | --- | --- | ---: |
+| 0 | 4-bit CPU (nibble) | 8 × 4-bit registers and one 4-bit ALU slice | 4 |
+| 1 | Tiny CPU | 2 nibbles, joined by the nibble link | 8 |
+| 2 | 32-bit CPU | 4 tiny CPUs in a U, joined by the L1 to L3 links | 32 |
+| 3 | Brick | 32-bit CPU, 4 eTPUs and 4 bridges, each bridge with an eFPGA | 32 |
+| 4 | Matriochki | N bricks plugged together | 32 × N |
+
+Level 0 is a datapath slice; control is shared at level 1 (see
+[Tiny CPU as two 4-bit CPUs](#tiny-cpu-as-two-4-bit-cpus)). Counting nibbles, 32 bits is eight
+4-bit CPUs: four tiny CPUs of two each.
+
 ## Target
 
 Four tiny CPUs form the 32-bit CPU in the middle. Four eTPUs sit at the corners, and four
-bridges sit between them.
+bridges sit between them. This block is one brick, the unit of [Matriochki](#matriochki).
 
 ```text
 +---------------+        +---------------+        +---------------+
@@ -47,7 +64,8 @@ The pieces:
 - **Bridges.** Each bridge is an eFPGA with a 64 × 16 SRAM, an arbiter and a small cache on the
   CPU's SRAM client. See [Bridge block](#bridge-block).
 - **eTPUs.** Four small tensor units for inference, one per corner. See [eTPU](#etpu).
-- **Cascading.** Several of these chained together, in the spirit of the LIP6 TSAR project.
+- **Matriochki.** Bricks plugged together, in the spirit of the LIP6 TSAR project. See
+  [Matriochki](#matriochki).
 - **Clock.** 50 MHz is the working target, a 20 ns period in
   [config.json](../tiny_tapeout/src/config.json) and `clock_hz` in
   [info.yaml](../tiny_tapeout/info.yaml). It is optimistic. The final number comes from the worst
@@ -55,6 +73,35 @@ The pieces:
 
 The bridges are internal. The Tiny Tapeout template fixes the pin map, so they cannot have pins
 of their own.
+
+## Matriochki
+
+The brick is the unit that repeats. Plugging bricks together widens the CPU and adds eFPGA and
+eTPU capacity, because every brick brings its own:
+
+| Bricks | CPU width | eTPUs | Bridges, each with an eFPGA | Bridge SRAM words |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 32 | 4 | 4 | 256 |
+| 2 | 64 | 8 | 8 | 512 |
+| N | 32 × N | 4 × N | 4 × N | 256 × N |
+
+The figures are derived from the brick: four eTPUs, and four bridges with a 64 × 16 SRAM each.
+
+The join between two bricks is not designed. What it must carry follows from the grid links:
+
+- The carry, shift, zero and flag wires of a link (8 wires, see [Grid routing](#grid-routing))
+  cross the brick edge, so the carry chain runs through all bricks in one EX cycle. That extends
+  the path that already decides the clock (see [Grid routing](#grid-routing)).
+- The chain is lock-step, so the bricks need a common clock. Each brick's program copies must also
+  be loaded.
+- Whether a bridge or an eTPU at a brick edge is shared with the neighbouring brick is open.
+
+Two constraints apply now:
+
+- The Tiny Tapeout template exposes 24 user I/O pins, and the datasheet already uses all of them
+  (program load, `pins_in`, `pins_out`, pc and trap). A join cannot go on that pin map.
+- One brick does not fit the usable area at 60% or 80% density (derived, see [Area](#area)). So
+  the 8 × 4 tile cannot hold a brick, and the submitted chip is the core alone.
 
 ## Bridge block
 

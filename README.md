@@ -1,17 +1,49 @@
-# protocol_emulator
+# Matriochki: A protocol emulator
 
 My entry to the [Jane Street protocol emulator ASIC
 competition](https://blog.janestreet.com/protocol-emulator-asic-competition/): an
-open-source, reprogrammable protocol emulator (bit-banging engine). It is a tiny CPU with
-pin read/write, cycle counting and precise timing, so UART, SPI and I2C can be implemented
-in firmware rather than fixed logic.
+open-source, reprogrammable protocol emulator (bit-banging engine). A program reads and writes
+pins with cycle counting and precise timing, so UART, SPI and I2C run as firmware rather than
+fixed logic.
 
 ## Design goal
 
-The core is deliberately tiny: a bit-sliced datapath of 4-bit slices, 8 registers and
-64 instruction words. The aim is that many instances fit on one die, can be cascaded
-for wider or more complex protocols, or sit on a network-on-chip. New features must
-justify the area they add, because every instance pays for them.
+The name is the Russian nesting dolls (матрёшки, "Matriochki"): every level is built only from
+copies of the level below, so the design scales in width and in eFPGA and eTPU capacity. The one
+design element is a tiny 4-bit CPU. New features must justify the area they add, because every
+copy pays for them.
+
+## Architecture
+
+| Level | Unit | Width |
+| ---: | --- | ---: |
+| 0 | 4-bit CPU (nibble): 8 registers and an ALU slice | 4 |
+| 1 | Tiny CPU: 2 nibbles and a nibble link; 64 instruction words | 8 |
+| 2 | 32-bit CPU: 4 tiny CPUs in lock-step, in a U, joined by carry, shift, zero and flag links | 32 |
+| 3 | Brick: the 32-bit CPU with 4 bridges and 4 eTPUs | 32 |
+| 4 | Matriochki: N bricks plugged together | 32 × N |
+
+In a brick, the four bridges sit on the north, east, west and south sides of the CPU and the four
+eTPUs at the corners.
+
+- **Bridge.** An eFPGA, a 64 × 16 SRAM, a four-client round-robin arbiter and a 2-line cache on the
+  CPU's client. The SRAM is local to its bridge.
+- **eTPU.** A 2 × 2 INT8 multiply-accumulate array with 32-bit accumulators and ReLU, for
+  inference. It has no memory of its own: it streams operands from the SRAMs of the two bridges
+  next to its corner.
+- **Caches.** The CPU reaches a bridge through three levels, 8 L1s of 4 bits, 4 L2s of 8 bits and
+  one 32-bit L3, then the bridge cache.
+- **Matriochki.** Each added brick brings its own 4 eTPUs, 4 bridges and 256 SRAM words. The join
+  between bricks is not designed.
+
+The detail is in [docs/architecture.md](docs/architecture.md): [levels](docs/architecture.md#levels),
+[the brick](docs/architecture.md#target), [Matriochki](docs/architecture.md#matriochki),
+[bridge](docs/architecture.md#bridge-block), [eTPU](docs/architecture.md#etpu),
+[caches](docs/architecture.md#cache-hierarchy) and [area](docs/architecture.md#area).
+
+Only the tiny CPU (the core and its wrapper) is in the Tiny Tapeout design in `tiny_tapeout/`
+today, and one brick does not fit the 8 × 4 tile at the target densities (derived). See
+[Status](#status).
 
 ## Implementations
 
@@ -67,11 +99,9 @@ and every check is listed in [docs/verification.md](docs/verification.md).
   the `crates/partitioner` tests that place software on the grid.
 - [docs/arty_a7.md](docs/arty_a7.md): the Arty A7-35T test board and FPGA flow.
 - [docs/benchmark.md](docs/benchmark.md): speed of the Rust and OCaml models.
-- [docs/architecture.md](docs/architecture.md): proposal for a 32-bit grid of four tiny
-  CPUs with eFPGA bridges and eTPUs.
+- [docs/architecture.md](docs/architecture.md): the Matriochki brick (a 32-bit CPU with four eTPUs
+  and four eFPGA bridges) and how bricks join.
 - [docs/development.md](docs/development.md): dev image, pinned tool versions and the Tiny Tapeout flow.
-
-
 - [tiny_tapeout/docs/info.md](tiny_tapeout/docs/info.md): the Tiny Tapeout datasheet.
 
 ## Status
