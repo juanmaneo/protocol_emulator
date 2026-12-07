@@ -43,7 +43,7 @@ The pieces:
 
 - **32-bit CPU.** Four identical tiny CPUs, each with an 8-bit datapath, running in lock-step.
   Each holds its own copy of the program. Whether one shared fetch block replaces the copies is
-  undecided ([STATUS](STATUS.md#decisions-for-the-owner)).
+  undecided ([STATUS](STATUS.md#decisions-to-be-made)).
 - **Bridges.** Each bridge is an eFPGA with a 64 × 16 SRAM, an arbiter and a small cache on the
   CPU's SRAM client. See [Bridge block](#bridge-block).
 - **eTPUs.** Four small tensor units for inference, one per corner. See [eTPU](#etpu).
@@ -126,7 +126,7 @@ is 2; see [Bridge cache](#bridge-cache) for the choice. It must be 0 or a power 
 
 The bridge has no pins of its own, so its `ext_in` and `ext_out` connect to one of the buses along
 the U ([Grid routing](#grid-routing)). Which bus each bridge uses is undecided
-([STATUS](STATUS.md#decisions-for-the-owner)).
+([STATUS](STATUS.md#decisions-to-be-made)).
 
 ### Local SRAM arbitration
 
@@ -168,7 +168,7 @@ The cost is that a client 0 read miss leaves the SRAM idle for its acceptance cy
 client 0 reads can take every other SRAM cycle when the other clients are busy. Gating only on hits
 would avoid that cost, but needs a hit signal from `br_cache`, which adds a combinational path from
 the tag compare to the arbiter. Which of the two to build is undecided
-([STATUS](STATUS.md#decisions-for-the-owner)).
+([STATUS](STATUS.md#decisions-to-be-made)).
 
 ### eFPGA on client 3
 
@@ -200,7 +200,7 @@ with the last bit, then the grant edge and the response edge. Contention adds on
 cycle the arbiter holds the request, as for any client. `rsp_valid[3]` and `snoop_client = 3`
 show the adapter's traffic on the bridge ports. Whether this serial path is fast enough for real
 fabric programs, or a wider parallel port is worth its routing and configuration bits, is undecided
-([STATUS](STATUS.md#decisions-for-the-owner)).
+([STATUS](STATUS.md#decisions-to-be-made)).
 
 The internal ports widen the fabric's configuration. The bus has 19 lines (zero, 8 inputs, 8
 LUTs, 2 internal inputs), so every select is 5 bits and each LUT takes 16 + 4 × 5 + 1 = 37 bits.
@@ -264,7 +264,7 @@ the eFPGA fabric. Its ports are `start`, `base_addr`, `stream_addr`, `stream_cou
 The port is not pipelined: one SRAM request is outstanding at a time, and each step waits for its
 response. Without contention that is at best one `STREAM` every three cycles. Whether that is
 enough, or the port needs pipelining, is undecided
-([STATUS](STATUS.md#decisions-for-the-owner)). A job starts on a rising edge of `start` only
+([STATUS](STATUS.md#decisions-to-be-made)). A job starts on a rising edge of `start` only
 while the port is idle, so a start held high runs one job and a start while `busy` is ignored.
 `done` is a one-cycle pulse. All addresses wrap modulo 64.
 
@@ -422,12 +422,12 @@ Two details fall outside the nibble picture:
 - `OUT` drives the 8 bits of `pins_out`, and the placement rule puts those pins on tiny CPU 0. The high
   nibble's bits 7:4 therefore need 4 more wires to the pin driver, which the link table does not list.
   Either the link carries them, or the high nibble drives `pins_out[7:4]` directly. Which of the two to
-  build is undecided ([STATUS](STATUS.md#decisions-for-the-owner)).
+  build is undecided ([STATUS](STATUS.md#decisions-to-be-made)).
 - Control is shared, so a 4-bit CPU here is a datapath, not a CPU that runs a program alone. To use
   the 4-bit CPU as a self-contained cascadable block, each nibble would need its own decoder, program
   counter and instruction memory: eight program memories instead of four, about 200,704 µm² of extra
   flop memory (derived: 4 × 50,176, before decoders). Whether to build that is undecided
-  ([STATUS](STATUS.md#decisions-for-the-owner)); the design as defined keeps control shared.
+  ([STATUS](STATUS.md#decisions-to-be-made)); the design as defined keeps control shared.
 
 ## Cache hierarchy
 
@@ -512,7 +512,7 @@ The bridge uses 2 lines:
 - There are no hit-rate measurements from programs, since no program reads a bridge SRAM (see
   [Limitations](#limitations-of-the-hierarchy)). The only hit counts are the grid hierarchy's random
   test (below), which uses a synthetic address mix. The cache size is undecided
-  ([STATUS](STATUS.md#decisions-for-the-owner)); it depends on hit rates under real load.
+  ([STATUS](STATUS.md#decisions-to-be-made)); it depends on hit rates under real load.
 - A cache built from a second macro would make every hit wait for a registered read, which removes
   the one-cycle hit, the main thing the cache gives.
 
@@ -559,7 +559,7 @@ is ignored. A snoop from client 1, 2 or 3 at 16-bit word `w` of bridge `b` inval
 update on the same edge. A sticky poison bit drops a fill if a matching invalidation arrived at any
 time between accepting the read and storing its data; the requester still gets the data. How the
 snoop wires are routed from the bridges to the CPUs in the grid is undecided
-([STATUS](STATUS.md#decisions-for-the-owner)).
+([STATUS](STATUS.md#decisions-to-be-made)).
 
 The line counts double per level (1, 2, 4). All levels index with the same low address bits, so
 with equal line counts (for example 2/2/2) L2 and L3 hold exactly what L1 holds and almost never
@@ -682,7 +682,7 @@ Reading the table: the two "Left" columns are the usable area minus the total, s
 is the amount over. The CPU and eTPU figures come from the historical runs (LibreLane 3.1.0.dev4,
 PDK `89d42ee6`).
 
-Several choices here are undecided ([STATUS](STATUS.md#decisions-for-the-owner)): the instruction
+Several choices here are undecided ([STATUS](STATUS.md#decisions-to-be-made)): the instruction
 memory (flops or SRAM; the SRAM read is registered, so the fetch path would need one more cycle),
 the number of eTPUs, the density target and bridge size (lowering `N_LUT` or using fewer bridges are
 the levers, and the flow config sets density), and how much of the 8 × 4 tile the grid uses, which
@@ -704,4 +704,4 @@ hardware:
 
 The second rule means one pin-driving program at a time, which most of the examples are. That is
 the main limit on how much the grid can run in parallel. Whether to give every CPU a pin bus, or
-accept this limit, is undecided ([STATUS](STATUS.md#decisions-for-the-owner)).
+accept this limit, is undecided ([STATUS](STATUS.md#decisions-to-be-made)).

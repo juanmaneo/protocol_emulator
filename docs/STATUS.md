@@ -70,7 +70,7 @@ Labels used below:
 - **Protocol specs.** I3C header and bit-order points and the Camera Link bit order and clock pattern
   are not verified against the MIPI and Camera Link specifications. See [protocols.md](protocols.md).
 
-### Decisions for the owner
+### Decisions to be made
 
 Each item is undecided. The design in the owner doc is the one currently defined.
 
