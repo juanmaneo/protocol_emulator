@@ -89,7 +89,8 @@ fails the script: Verilator and Yosys (`-e '.*'`) exit nonzero on a warning, and
 1. No `negedge` anywhere. Every state change is on the rising edge of `clk`, so the netlist
    matches the RTL without a falling-edge timing path.
 2. Verilator lint with `-Wall`, for the core, the wrapper, the bridge modules (including
-   `br_bridge` with its arbiter, against the macro lint stub), `br_cache`, `etpu` and `etpu_port`.
+   `br_bridge` with its arbiter and eFPGA client, against the macro lint stub),
+   `br_efpga_client`, `br_cache`, `etpu` and `etpu_port`.
 3. Yosys `synth` followed by `check -assert`, which fails on structural problems such as
    multiple drivers or combinational loops. It runs on the same modules as the lint.
 4. Icarus Verilog simulation of the core testbench (`tb/tb_protocol_emulator.sv`) and the
@@ -98,8 +99,11 @@ fails the script: Verilator and Yosys (`-e '.*'`) exit nonzero on a warning, and
    from stderr, because `vvp` always exits 0. The wrapper loads the program through its byte
    loader, and its stdout must match too.
 5. Icarus simulation of the bridge testbench (`tb/tb_bridge.sv`). It loads an XOR configuration
-   into the fabric, checks all four input pairs, then writes and reads back one SRAM word. It
-   must print `PASS`.
+   into the fabric, checks all four input pairs, then loads a configuration that uses the
+   fabric's internal ports (a registered LUT reading `int_in[0]`, `int_in[1]` routed to an
+   external output, and LUTs and an internal input routed to all three `int_out`) and checks it
+   over all 16 input combinations. It then writes and reads back one SRAM word. It must print
+   `PASS`.
 
 6. Icarus simulation of the eTPU testbench (`tb/tb_etpu.sv`) on every `crates/etpu/tests/vectors/*.ops`.
    The Rust CLI writes the operations and the expected `{valid, data}` words with `--hex`, and
@@ -108,11 +112,16 @@ fails the script: Verilator and Yosys (`-e '.*'`) exit nonzero on a warning, and
 
 7. Icarus simulation of the wired bridge testbench (`tb/tb_br_bridge.sv`), with `-DFUNCTIONAL`
    and the PDK's macro models from `target/pdk`. It checks that reset blocks grants and
-   responses, loads an XOR configuration into the fabric, then writes and reads back one word per
-   arbiter client, checking the one-hot grant, the response tag and data, and the snoop address
-   and writer on each write. Client 1 then reads a word that client 3 overwrites: the read sees
-   the old word, and client 0 reads the new one. The fabric output must hold through the SRAM
-   traffic. It must print `PASS`.
+   responses, then loads a fabric configuration that computes an XOR and also drives the eFPGA
+   client on arbiter client 3: pins feed the command bit, `shift` (gated by `busy`) and a
+   registered `go`, and `busy` and `rsp_bit` are routed back to pins. Client 3's traffic is
+   built bit by bit through the fabric. All four clients then write at once and read at once,
+   one word each, checking the round-robin order, the one-hot grant, the response tag and data,
+   and the snoop address and writer on each write. Each command shifts out the previous response
+   on `rsp_bit`, which is checked too. Client 1 then reads a word that the eFPGA overwrites: the
+   read sees the old word, and client 0 reads the new one. After a reset the fabric is reloaded,
+   the client's response register reads back zero, and the eFPGA reads a word written before the
+   reset. The fabric outputs must hold through the SRAM traffic. It must print `PASS`.
 8. Icarus simulation of the bridge cache testbench (`tb/tb_br_cache.sv`). `br_cache` with
    `LINES = 4` is arbiter client 0, against `br_sram_arbiter` and `br_sram`; the bench drives
    client 1 as another writer. It checks read misses (two cycles, one SRAM access), read hits
@@ -130,6 +139,13 @@ fails the script: Verilator and Yosys (`-e '.*'`) exit nonzero on a warning, and
    a reset mid-job and result addresses wrapping. Each job checks the `LOAD`, `STREAM` and `READ`
    sequence, the eTPU outputs and the four result words in SRAM against values the bench computes
    itself. It must print `PASS`.
+10. Icarus simulation of the eFPGA SRAM client testbench (`tb/tb_br_efpga_client.sv`), after the
+    lint and synthesis of `br_efpga_client` alone. The adapter is client 3 of `br_sram_arbiter`
+    with `br_sram`; the bench's own SRAM port is client 0, and background readers are clients 1
+    and 2. It checks 23-bit commands and MSB-first responses, `busy` for exactly two cycles
+    without contention, `go` rising with the last command bit, random contended traffic, a held
+    `go` issuing once, shifts and `go` edges ignored while busy, a repeated command, and a reset
+    before the grant. It must print `PASS`.
 
 The RTL instruction memory has no reset, so the testbench writes all 64 words during reset,
 as a hardware loader must (see [isa.md](isa.md), section 1). The one known difference between
@@ -171,8 +187,8 @@ What is checked:
   instantiated in `br_bridge`, and `tb/tb_br_bridge.sv` checks it there, including the write
   snoop. The bridge with the arbiter has not been hardened.
 
-`scripts/librelane/br_bridge.json` hardens the fabric, the arbiter and the wrapped macro together.
-The recorded run predates the arbiter. See [the bridge section](#bridge-fabric). The read path is
+`scripts/librelane/br_bridge.json` hardens the fabric, its SRAM client, the arbiter, the cache and
+the wrapped macro together. The recorded run predates the arbiter. See [the bridge section](#bridge-fabric). The read path is
 checked there too.
 
 ## Bridge fabric
@@ -199,6 +215,10 @@ check is `scripts/librelane/br_efpga_sta.tcl`.
 The fabric is a single block, so the 85,754 µm² figure is the fabric alone. The core is 173,239 µm²;
 the instance total also counts fill cells, which are not logic.
 
+This run predates the fabric's internal ports for the SRAM client (two internal inputs and three
+internal outputs). The fabric then had 17 bus lines and 336 configuration bits; it now has 19 and
+351 (see [architecture.md](architecture.md#efpga-on-client-3)).
+
 ### Fabric with the SRAM macro
 
 `scripts/librelane/br_bridge.json` puts `br_efpga` and `br_sram_macro` on one die, with the real
@@ -206,8 +226,8 @@ CMOS5L 64 × 16 macro (its LEF, GDS and liberty, not the stub). The run is in
 `target/librelane/runs/br_bridge`. Global routing needs `GRT_ALLOW_CONGESTION`, as before.
 
 The results below are from the bridge before the SRAM arbiter was added, when `sram_*` were bridge
-ports. The config now also lists `rtl/br_sram_arbiter.sv`, and the bridge has not been re-hardened
-with LibreLane since.
+ports. The config now also lists `rtl/br_efpga_client.sv`, `rtl/br_sram_arbiter.sv` and
+`rtl/br_cache.sv`, and the bridge has not been re-hardened with LibreLane since.
 
 | Metric | Result |
 | --- | ---: |

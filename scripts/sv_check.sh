@@ -9,9 +9,9 @@
 #
 # 0. No negedge in rtl/, tb/ or tiny_tapeout/: every state change is on the rising edge of clk.
 # 1. Verilator lint (-Wall) and a Yosys synthesis with `check -assert`, for the core, the
-#    wrapper, the bridge (eFPGA, SRAM arbiter, CPU cache and macro), the arbiter, the bridge
-#    cache, the eTPU and its SRAM operand port, each followed by its Icarus testbench, which must
-#    print PASS.
+#    wrapper, the bridge (eFPGA, its serial SRAM client on arbiter client 3, SRAM arbiter, CPU
+#    cache and macro), the arbiter, the eFPGA serial client, the bridge cache, the eTPU and its
+#    SRAM operand port, each followed by its Icarus testbench, which must print PASS.
 # 1b. Icarus simulation of rtl/etpu.sv on each crates/etpu/tests/vectors/*.ops, cycle for cycle
 #    against the Rust model's `--hex` output.
 # 2. Icarus Verilog simulation of every examples/*.hex with several pin inputs. stdout and
@@ -118,6 +118,14 @@ icarus -s tb_br_sram_arbiter -o "$build/br_sram_arbiter.vvp" \
   "$rtl/br_sram_arbiter.sv" "$rtl/br_sram.sv" "$tb/tb_br_sram_arbiter.sv"
 sim_pass "SRAM arbiter" "$build/br_sram_arbiter.vvp"
 
+# eFPGA serial SRAM client.
+no_negedge "$rtl/br_efpga_client.sv" "$tb/tb_br_efpga_client.sv"
+lint br_efpga_client "$rtl/br_efpga_client.sv"
+synth br_efpga_client "$rtl/br_efpga_client.sv"
+icarus -s tb_br_efpga_client -o "$build/br_efpga_client.vvp" \
+  "$rtl/br_efpga_client.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_sram.sv" "$tb/tb_br_efpga_client.sv"
+sim_pass "eFPGA SRAM client" "$build/br_efpga_client.vvp"
+
 # SRAM macro wrapper on the PDK model.
 no_negedge "$rtl/br_sram_macro.sv" "$tb/tb_br_sram_macro.sv"
 lint br_sram_macro "$rtl/br_sram_macro.sv" "$sram_stub"
@@ -126,9 +134,10 @@ icarus -DFUNCTIONAL -o "$build/sram_macro.vvp" "$timeunit" \
   "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
 sim_pass "SRAM macro wrapper" "$build/sram_macro.vvp"
 
-# The wired bridge: eFPGA plus four arbiter clients (client 0 through the CPU cache) on the macro.
-set -- "$rtl/br_efpga.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_cache.sv" "$rtl/br_sram_macro.sv" \
-  "$rtl/br_bridge.sv"
+# The wired bridge: four arbiter clients on the macro, client 0 through the CPU cache and client 3
+# the eFPGA through its serial client.
+set -- "$rtl/br_efpga.sv" "$rtl/br_efpga_client.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_cache.sv" \
+  "$rtl/br_sram_macro.sv" "$rtl/br_bridge.sv"
 no_negedge "$@" "$tb/tb_br_bridge.sv"
 lint br_bridge "$@" "$sram_stub"
 synth br_bridge "$@" "$sram_stub"

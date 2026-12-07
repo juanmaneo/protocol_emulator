@@ -6,28 +6,39 @@ module tb_bridge;
   localparam int N_EXT = 8;
   localparam int N_LUT = 8;
   localparam int N_OUT = 8;
+  localparam int N_INT_IN = 2;
+  localparam int N_INT_OUT = 3;
   // Bus line 0 is the constant zero, so the bus has one line more than the inputs and LUTs.
-  localparam int SEL = $clog2(N_EXT + N_LUT + 1);
+  localparam int SEL = $clog2(N_EXT + N_LUT + N_INT_IN + 1);
   localparam int LUT_CFG = 16 + 4 * SEL + 1;
-  localparam int CFG_BITS = N_LUT * LUT_CFG + N_OUT * SEL;
+  localparam int CFG_BITS = N_LUT * LUT_CFG + (N_OUT + N_INT_OUT) * SEL;
+  // Bus lines of the internal inputs, and the configuration offset of the internal outputs.
+  localparam int INT_IN_LINE = N_EXT + N_LUT + 1;
+  localparam int INT_OUT_BASE = N_LUT * LUT_CFG + N_OUT * SEL;
 
-  logic             clk = 1'b0;
-  logic             rst_n = 1'b0;
-  logic [N_EXT-1:0] ext_in = '0;
-  logic [N_OUT-1:0] ext_out;
-  logic             cfg_shift = 1'b0;
-  logic             cfg_in = 1'b0;
-  logic             cfg_update = 1'b0;
+  logic                 clk = 1'b0;
+  logic                 rst_n = 1'b0;
+  logic [N_EXT-1:0]     ext_in = '0;
+  logic [N_OUT-1:0]     ext_out;
+  logic [N_INT_IN-1:0]  int_in = '0;
+  logic [N_INT_OUT-1:0] int_out;
+  logic                 cfg_shift = 1'b0;
+  logic                 cfg_in = 1'b0;
+  logic                 cfg_update = 1'b0;
 
   br_efpga #(
       .N_EXT(N_EXT),
       .N_LUT(N_LUT),
-      .N_OUT(N_OUT)
+      .N_OUT(N_OUT),
+      .N_INT_IN(N_INT_IN),
+      .N_INT_OUT(N_INT_OUT)
   ) fabric (
       .clk      (clk),
       .rst_n    (rst_n),
       .ext_in   (ext_in),
       .ext_out  (ext_out),
+      .int_in   (int_in),
+      .int_out  (int_out),
       .cfg_shift(cfg_shift),
       .cfg_in   (cfg_in),
       .cfg_update(cfg_update)
@@ -81,6 +92,23 @@ module tb_bridge;
     return c;
   endfunction
 
+  // The XOR configuration plus the internal routing:
+  //   LUT 1 = int_in[0] & ext_in[2], registered;
+  //   ext_out[1] = int_in[1]; int_out[0] = int_in[1]; int_out[1] = LUT 0; int_out[2] = LUT 1.
+  function automatic logic [CFG_BITS-1:0] internal_config();
+    logic [CFG_BITS-1:0] c;
+    c = xor_config();
+    c[LUT_CFG +: 16] = 16'h8888;
+    c[LUT_CFG + 16 + 0 * SEL +: SEL] = SEL'(INT_IN_LINE);
+    c[LUT_CFG + 16 + 1 * SEL +: SEL] = SEL'(3);
+    c[LUT_CFG + 16 + 4 * SEL] = 1'b1;
+    c[N_LUT * LUT_CFG + 1 * SEL +: SEL] = SEL'(INT_IN_LINE + 1);
+    c[INT_OUT_BASE + 0 * SEL +: SEL] = SEL'(INT_IN_LINE + 1);
+    c[INT_OUT_BASE + 1 * SEL +: SEL] = SEL'(N_EXT + 1);
+    c[INT_OUT_BASE + 2 * SEL +: SEL] = SEL'(N_EXT + 2);
+    return c;
+  endfunction
+
   // Drives the scan chain away from the clock edge, so the design samples stable inputs.
   task automatic shift_config(input logic [CFG_BITS-1:0] c);
     cfg_shift = 1'b1;
@@ -105,7 +133,11 @@ module tb_bridge;
     // Unloaded fabric: every output is zero.
     ext_in = 8'hFF;
     #1;
+    int_in = '1;
+    #1;
     check("unloaded fabric", ext_out, '0);
+    check("unloaded fabric internal", 8'(int_out), '0);
+    int_in = '0;
 
     // Load XOR and check it over all input pairs on lines 0 and 1.
     shift_config(xor_config());
@@ -114,6 +146,21 @@ module tb_bridge;
       #1;
       check($sformatf("xor in=%0d", v), ext_out, {7'b0, v[0] ^ v[1]});
     end
+
+    // Internal inputs reach the outputs and the LUT inputs, and LUTs reach the internal outputs.
+    // LUT 1 is registered, so its value appears one edge after its inputs change.
+    shift_config(internal_config());
+    for (int v = 0; v < 16; v++) begin
+      ext_in = {5'b0, v[2], 1'b0, v[0]};
+      int_in = {v[1], v[3]};
+      @(posedge clk);
+      #1;
+      check($sformatf("internal in=%0d ext_out", v), ext_out, {6'b0, v[1], v[0]});
+      check($sformatf("internal in=%0d int_out", v), 8'(int_out),
+            {5'b0, v[3] & v[2], v[0], v[1]});
+    end
+    ext_in = '0;
+    int_in = '0;
 
     // SRAM: write one word, then read it back. The read-first model returns the old word on a
     // write cycle, so the readback is on the next cycle.

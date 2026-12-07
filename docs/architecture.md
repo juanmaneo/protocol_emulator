@@ -63,8 +63,9 @@ A bridge is an eFPGA fabric, a four-client SRAM arbiter, a cache on the CPU clie
 SRAM macro, wrapped in `rtl/br_bridge.sv`. The arbiter (instance `arbiter`, `rtl/br_sram_arbiter.sv`)
 sits in front of the macro (instance `sram`, `rtl/br_sram_macro.sv`) and is the only way to reach
 it. Client 0 reaches the arbiter through the cache (instance `g_cpu_cache.cpu_cache`,
-`rtl/br_cache.sv`); clients 1 to 3 connect to it directly. The fabric is not connected to the
-arbiter; see [Local SRAM arbitration](#local-sram-arbitration).
+`rtl/br_cache.sv`); clients 1 and 2 connect to it directly. Client 3 is the fabric, through the
+serial adapter `rtl/br_efpga_client.sv` (instance `efpga_client`); see
+[Local SRAM arbitration](#local-sram-arbitration).
 
 ```text
 +-----------------------------------------------------------------------+
@@ -83,7 +84,15 @@ arbiter; see [Local SRAM arbitration](#local-sram-arbitration).
 |  |  switch matrix     |   |  round robin       |   |  one port     |  |
 |  |  scan config       |   |  write snoop       |   |               |  |
 |  +--------------------+   +--------------------+   +---------------+  |
-|                             ^ clients 1 to 3                          |
+|    | bit_in     ^ busy      ^ slot 3     ^ clients 1 and 2            |
+|    | shift, go  | rsp_bit   |                                         |
+|    v            |           |                                         |
+|  +--------------------+     |                                         |
+|  |  eFPGA client      |-----+                                         |
+|  |  (br_efpga_client) |                                               |
+|  |  23-bit command    |                                               |
+|  |  16-bit response   |                                               |
+|  +--------------------+                                               |
 +-----------------------------------------------------------------------+
    ^ ext_in[7:0]  ^ ext_out[7:0]  ^ cfg_*   ^ req_*, rsp_*   ^ snoop_*
    (eFPGA)        (eFPGA)         (eFPGA)   (cache, arbiter) (arbiter)
@@ -96,11 +105,11 @@ Ports of the bridge:
 | `ext_in` | 8 | eFPGA | external inputs, bus lines 1 to 8 |
 | `ext_out` | 8 | eFPGA | external outputs, from the switch matrix |
 | `cfg_shift`, `cfg_in`, `cfg_update` | 1 each | eFPGA | scan-load the configuration |
-| `req_valid`, `req_write` | 4 × 1 | arbiter | per client: request, and write rather than read |
-| `req_addr` | 4 × 6 | arbiter | per client: word address, 0 to 63 |
-| `req_wdata` | 4 × 16 | arbiter | per client: write data |
-| `req_ready` | 4 | cache, arbiter | combinational. Bits 3 to 1: the arbiter's one-hot grant. Bit 0: the cache is idle and not yielding |
-| `rsp_valid` | 4 | cache, arbiter | one-hot response tag. One cycle after acceptance, or two for a client 0 miss or write granted at once |
+| `req_valid`, `req_write` | 3 × 1 | arbiter | per client 0 to 2: request, and write rather than read |
+| `req_addr` | 3 × 6 | arbiter | per client 0 to 2: word address, 0 to 63 |
+| `req_wdata` | 3 × 16 | arbiter | per client 0 to 2: write data |
+| `req_ready` | 3 | cache, arbiter | combinational. Bits 2 and 1: the arbiter's grant. Bit 0: the cache is idle and not yielding |
+| `rsp_valid` | 4 | cache, arbiter | one-hot response tag. One cycle after acceptance, or two for a client 0 miss or write granted at once. Bit 3 tags the eFPGA client's responses, for observation |
 | `rsp_data` | 16 | cache, arbiter | shared by all clients: the cache's hit data, or the macro's registered read data |
 | `snoop_valid` | 1 | arbiter | an accepted write drives the SRAM this cycle |
 | `snoop_addr` | 6 | arbiter | the word being written |
@@ -108,7 +117,9 @@ Ports of the bridge:
 | `clk`, `rst_n` | 1 each | all | clock and reset |
 
 The raw `sram_*` ports of the earlier bridge are now internal wires between the arbiter and the
-macro. The eFPGA ports are unchanged, and adding the cache did not change the port list.
+macro. Adding the cache did not change the port list. Wiring the eFPGA to client 3 removed index 3
+from the `req_*` ports, which are now 3 wide; `rsp_valid` keeps all four tags. The eFPGA pins
+(`ext_*`, `cfg_*`) keep their widths, but the configuration chain is longer (below).
 
 `br_bridge` has a parameter `CPU_CACHE_LINES`, the number of cache lines on client 0. The default
 is 2; see [Cache hierarchy](#cache-hierarchy) for the choice. It must be 0 or a power of two up to
@@ -124,19 +135,18 @@ through the arbiter in `rtl/br_sram_arbiter.sv`, which `br_bridge` instantiates 
 macro. The SRAM macro itself remains reachable only through the bridge.
 
 The arbiter has four clients. Client 0 is the CPU, and clients 1 and 2 are the two neighboring
-eTPUs. Client 3 is reserved for the local eFPGA, but the eFPGA is not wired to it: its 8-bit
-`ext_in` and `ext_out` cannot carry a 16-bit request. For now client 3 is an external bridge port
-like the others. A request carries a read/write bit, a 6-bit word address, and
-16-bit write data. On each rising edge, a request is accepted when its `req_valid` and one-hot
-`req_ready` bits are both high. Round-robin selection starts at client 0 after reset and advances
-after every accepted request. With all four clients continuously requesting, each gets one SRAM
-access every four cycles. There is no request queue and no response backpressure.
+eTPUs, all three on external bridge ports. Client 3 is the local eFPGA (see
+[eFPGA on client 3](#efpga-on-client-3)). A request carries a read/write bit, a 6-bit word
+address, and 16-bit write data. On each rising edge, a request is accepted when its `req_valid`
+and one-hot `req_ready` bits are both high. Round-robin selection starts at client 0 after reset
+and advances after every accepted request. With all four clients continuously requesting, each
+gets one SRAM access every four cycles. There is no request queue and no response backpressure.
 
 The selected request drives the single SRAM port. One cycle later, `rsp_valid` identifies the
 requesting client and `rsp_data` carries the SRAM's registered data. Responses may be returned on
 consecutive cycles, with one-hot tags tracking the corresponding accepted requests. Reset is
 active-low and synchronous. This is a point-to-point SRAM interface, not an eFPGA crossbar: the
-current 8-bit `ext_in`/`ext_out` fabric is not used to carry the 16-bit memory request and response.
+fabric's `ext_in`/`ext_out` pins do not carry memory traffic.
 
 For cache coherence the arbiter broadcasts every accepted write. `snoop_valid` is `sram_ce & sram_we`,
 `snoop_addr` is the word being written, and `snoop_client` is the writer. The broadcast is
@@ -155,6 +165,41 @@ The cache on client 0 changes two rules for that client:
 
 The cost is that a client 0 read miss leaves the SRAM idle for its acceptance cycle, and a stream of
 client 0 reads can take every other SRAM cycle when the other clients are busy.
+
+### eFPGA on client 3
+
+Fabric outputs are single bits, so the fabric reaches the arbiter through a serial adapter,
+`br_efpga_client`. `br_efpga` has internal inputs and outputs beside its pins, routed by the same
+switch matrix; in the bridge there are two and three of them:
+
+| Fabric signal | Bus line or select field | Adapter signal |
+| --- | --- | --- |
+| `int_out[0]` | select at `8*37 + 8*5` | `bit_in`, the command bit |
+| `int_out[1]` | select at `8*37 + 9*5` | `shift` |
+| `int_out[2]` | select at `8*37 + 10*5` | `go` |
+| `int_in[0]` | bus line 17 | `busy` |
+| `int_in[1]` | bus line 18 | `rsp_bit` |
+
+- A command is 23 bits, `{write, addr[5:0], wdata[15:0]}`, shifted in first bit (`write`) first,
+  one bit on each rising edge with `shift` high while the adapter is idle.
+- A rising `go` (high on this edge, low on the previous one) starts the request. The adapter then
+  holds `busy` high and requests client 3 with the shifted command until the arbiter grants it,
+  and drops `busy` when it has latched the 16-bit response. Shifts and `go` edges are ignored
+  while `busy`; a later `go` without new shifts repeats the command.
+- The response is shifted out MSB first on `rsp_bit` by the next command's shifts: `rsp_bit`
+  shows bit 15 before the first shift, so the first 16 shifts read out the whole response. A
+  write's response is the macro's data during the write cycle, as for every client.
+- `busy` and `rsp_bit` are registers, so the loop through the fabric is never combinational.
+
+An uncontended access therefore takes at least 25 cycles: 23 shifts, with `go` rising together
+with the last bit, then the grant edge and the response edge. Contention adds one cycle per
+cycle the arbiter holds the request, as for any client. `rsp_valid[3]` and `snoop_client = 3`
+show the adapter's traffic on the bridge ports.
+
+The internal ports widen the fabric's configuration. The bus has 19 lines (zero, 8 inputs, 8
+LUTs, 2 internal inputs), so every select is 5 bits and each LUT takes 16 + 4 × 5 + 1 = 37 bits.
+The 8 external and 3 internal outputs take 5 bits each, after the LUTs: `CFG_BITS` = 8 × 37 +
+11 × 5 = 351, up from 336. The layout is in the header of `rtl/br_efpga.sv`.
 
 ## eTPU
 
@@ -450,7 +495,7 @@ the main limit on how much the grid can run in parallel. See the open decisions 
 | How many eTPUs | Four measured eTPUs take 216,052 µm². One fits at 80% with the SRAM option, two miss by 1,214 µm². With the four bridge caches, one leaves 13,431 µm² and two miss by 40,582 µm². |
 | eTPU timing path | The worst path runs from `op_data` through the multiply and the accumulate, in one cycle, into `acc`. It arrives at 15.6 ns in the slow corner, 4 ns of which is the generic input delay. An input register would split it, at the cost of one cycle of latency in the RTL and the Rust model. |
 | eTPU operand path | `etpu_port` reads operands through one arbiter client, not through the eFPGA fabric. Open: which of its two bridges feeds each eTPU, and whether one `STREAM` every three cycles is enough or the port needs pipelining. |
-| Local eFPGA as an SRAM client | Client 3 is reserved for the local eFPGA, but its 8-bit `ext_in` and `ext_out` cannot carry a 16-bit request. Until that is decided, client 3 is an external bridge port. |
+| Local eFPGA as an SRAM client | Resolved: the fabric drives client 3 through the serial adapter `br_efpga_client`, at least 25 cycles per access. Open: whether that is fast enough for real fabric programs, or a wider parallel port is worth its routing and configuration bits. |
 | Where the bridges get pins | `pins_in` and `pins_out` run along the U. A bridge needs one of those buses. |
 | Flag return timing | C and Z go forward and back in one EX cycle. The length of that path is not measured yet. |
 | Final clock | 50 MHz is the working target. The real number comes from the worst post-route path, and the bridge run has no real SDC yet. |
@@ -468,7 +513,8 @@ the main limit on how much the grid can run in parallel. See the open decisions 
    The cache figures here are Yosys estimates until then.
 3. Instantiate `etpu_port`, `etpu` and `br_bridge` in one top, and choose which bridge feeds each
    eTPU.
-4. Decide how the local eFPGA reaches arbiter client 3.
+4. Write a real fabric program that uses the eFPGA's serial SRAM client on arbiter client 3, and
+   decide from it whether the serial command is fast enough.
 5. Measure cache hit rates once the CPU can read the bridge SRAM, revisit `CPU_CACHE_LINES`, and
    decide whether any CPU-side cache level is worth its area.
 6. Decide whether the four tiny CPUs each carry a full program memory, or share one fetch block.
