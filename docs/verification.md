@@ -145,9 +145,9 @@ The checks that `sv_check.sh` runs:
    `clk`, so the netlist matches the RTL without a falling-edge timing path.
 2. Verilator lint with `-Wall`, for the core, the wrapper, `br_efpga`, `br_sram`, `br_sram_arbiter`,
    `br_efpga_client`, `br_sram_macro` and `br_bridge` (the last two against the macro lint stub),
-   `br_cache`, `etpu`, `etpu_port`, `pe_cache`, `pe_cache_bridge`, `pe_cache_hier` and
-   `br_etpu_tile` (against the macro lint stub). `br_bridge` includes the arbiter, the cache and
-   the eFPGA client.
+   `br_cache`, `etpu`, `etpu_port`, `etpu_dual`, `br_etpu_grid`, `pe_cache`, `pe_cache_bridge`
+   and `pe_cache_hier` (bridge-containing modules against the macro lint stub). `br_bridge` includes
+   the arbiter, the cache and the eFPGA client.
 3. Yosys `synth` followed by `check -assert`, which fails on structural problems such as
    multiple drivers or combinational loops. It runs on the same modules as the lint, except
    `br_sram` and `br_sram_macro`, which are linted only (`br_sram` is synthesized inside `br_efpga`).
@@ -219,14 +219,12 @@ The checks that `sv_check.sh` runs:
     foreign write, and a torn 32-bit read, but never stale data. A 400,000-cycle watchdog bounds
     the run, and the bench prints the hit count of each level. It must print `PASS`. The bench
     also passes at 1/1/1, 2/2/2, 2/4/8, 4/8/16 and 1/2/32 lines; the script runs the default.
-12. Icarus simulation of the bridge with two eTPUs (`tb/tb_br_etpu_tile.sv`), with `-DFUNCTIONAL`
-    and the PDK's macro models, after the lint and synthesis of `br_etpu_tile` against the macro
-    lint stub. An `etpu_port` and an `etpu` sit on arbiter clients 1 and 2 of one `br_bridge`; the
-    bench is the CPU on client 0. It checks reset, the unconfigured fabric, a preload of every word
-    through the CPU with read-back, solo jobs that take exactly 18 + 3 × `stream_count` cycles,
-    both jobs at once, jobs with CPU traffic, and cache coherence: a cached word must miss after an
-    eTPU overwrites it, including refills that race the write. It checks the response tag rules and
-    every CPU read against a shadow memory. 16 random rounds use seed `32'h5EED_7A11`. It must
+12. Icarus simulation of the four-bridge, four-eTPU grid (`tb/tb_br_etpu_grid.sv`), with
+    `-DFUNCTIONAL` and the PDK's macro models, after lint and synthesis of `etpu_dual` and
+    `br_etpu_grid` (the latter against the macro lint stub). It checks solo jobs for each eTPU and
+    each `sel`, with exact latency 18 + 3 × `stream_count` cycles and zero stalls; all four eTPUs
+    running concurrently; and random CPU traffic on all four bridges. Cache coherence checks cover
+    eTPU result writes, including a refill racing a write. It also runs 16 random rounds. It must
     print `PASS`.
 
 The RTL instruction memory has no reset, so the testbench writes all 64 words during reset,

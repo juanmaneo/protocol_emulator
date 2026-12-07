@@ -29,8 +29,8 @@ eTPUs at the corners.
 - **Bridge.** An eFPGA, a 64 × 16 SRAM, a four-client round-robin arbiter and a 2-line cache on the
   CPU's client. The SRAM is local to its bridge.
 - **eTPU.** A 2 × 2 INT8 multiply-accumulate array with 32-bit accumulators and ReLU, for
-  inference. It has no memory of its own: it streams operands from the SRAMs of the two bridges
-  next to its corner.
+  inference. It has no memory of its own: it streams operands from the SRAM of either of the two
+  bridges next to its corner (a job uses one bridge).
 - **Caches.** The CPU reaches a bridge through three levels, 8 L1s of 4 bits, 4 L2s of 8 bits and
   one 32-bit L3, then the bridge cache.
 - **Matriochki.** Each added brick brings its own 4 eTPUs, 4 bridges and 256 SRAM words. The join

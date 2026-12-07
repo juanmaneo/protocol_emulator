@@ -11,8 +11,8 @@
 # 1. Verilator lint (-Wall) and a Yosys synthesis with `check -assert`, for the core, the
 #    wrapper, the bridge (eFPGA, its serial SRAM client on arbiter client 3, SRAM arbiter, CPU
 #    cache and macro), the arbiter, the eFPGA serial client, the bridge cache, the L1/L2/L3 data
-#    cache hierarchy on four bridges, the eTPU, its SRAM operand port and the bridge tile with two
-#    eTPUs on arbiter clients 1 and 2, each followed by its Icarus testbench, which must print PASS.
+#    cache hierarchy on four bridges, the eTPU, its SRAM operand port, the dual-port eTPU and the
+#    four-bridge eTPU grid, followed by the grid Icarus testbench, which must print PASS.
 # 1b. Icarus simulation of rtl/etpu.sv on each crates/etpu/tests/vectors/*.ops, cycle for cycle
 #    against the Rust model's `--hex` output.
 # 2. Icarus Verilog simulation of every examples/*.hex with several pin inputs. stdout and
@@ -179,15 +179,21 @@ icarus -s tb_etpu_port -o "$build/etpu_port.vvp" \
   "$rtl/etpu_port.sv" "$rtl/etpu.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_sram.sv" "$tb/tb_etpu_port.sv"
 sim_pass "eTPU operand port" "$build/etpu_port.vvp"
 
-# One bridge with an etpu_port + etpu pair on arbiter clients 1 and 2.
+# Dual-port eTPU and the four-bridge eTPU grid.
+set -- "$rtl/etpu.sv" "$rtl/etpu_port.sv" "$rtl/etpu_dual.sv"
+no_negedge "$@"
+lint etpu_dual "$@"
+synth etpu_dual "$@"
+
 set -- "$rtl/br_efpga.sv" "$rtl/br_efpga_client.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_cache.sv" \
-  "$rtl/br_sram_macro.sv" "$rtl/br_bridge.sv" "$rtl/etpu.sv" "$rtl/etpu_port.sv" "$rtl/br_etpu_tile.sv"
-no_negedge "$@" "$tb/tb_br_etpu_tile.sv"
-lint br_etpu_tile "$@" "$sram_stub"
-synth br_etpu_tile "$@" "$sram_stub"
-icarus -DFUNCTIONAL -s tb_br_etpu_tile -o "$build/br_etpu_tile.vvp" "$timeunit" "$@" \
-  "$tb/tb_br_etpu_tile.sv" "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
-sim_pass "bridge with eTPUs" "$build/br_etpu_tile.vvp"
+  "$rtl/br_sram_macro.sv" "$rtl/br_bridge.sv" "$rtl/etpu.sv" "$rtl/etpu_port.sv" \
+  "$rtl/etpu_dual.sv" "$rtl/br_etpu_grid.sv"
+no_negedge "$@" "$tb/tb_br_etpu_grid.sv"
+lint br_etpu_grid "$@" "$sram_stub"
+synth br_etpu_grid "$@" "$sram_stub"
+icarus -DFUNCTIONAL -s tb_br_etpu_grid -o "$build/br_etpu_grid.vvp" "$timeunit" "$@" \
+  "$tb/tb_br_etpu_grid.sv" "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
+sim_pass "eTPU grid" "$build/br_etpu_grid.vvp"
 icarus -o "$etpu_build/tb.vvp" "$rtl/etpu.sv" "$tb/tb_etpu.sv"
 
 clean cargo build -q --manifest-path "$root/Cargo.toml" -p protocol_emulator -p etpu

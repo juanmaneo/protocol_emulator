@@ -22,8 +22,8 @@ The submitted hardware is one tiny CPU, its loader and its pins: `tt_um_protocol
 one `protocol_emulator` core. The rest of the design is not in this submission:
 
 - the 32-bit grid: the three CPU-to-CPU links and the shared buses;
-- the bridges, eTPUs and caches: simulated, but not connected to the CPU;
-- the eFPGA: not wired into the design.
+- the bridges, eTPUs, caches and their eFPGA fabrics: present in separate RTL and simulation, but
+  not included in or connected to this submitted Tiny Tapeout core.
 
 The test steps and examples below describe this single tiny CPU. The open items and their status
 are in `docs/STATUS.md`, under "Hardware not built".

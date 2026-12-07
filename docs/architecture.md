@@ -58,9 +58,10 @@ bridges sit between them. This block is one brick, the unit of [Matriochki](#mat
 
 The pieces:
 
-- **32-bit CPU.** Four identical tiny CPUs, each with an 8-bit datapath, running in lock-step.
-  Each holds its own copy of the program. Whether one shared fetch block replaces the copies is
-  undecided ([STATUS](STATUS.md#decisions-to-be-made)).
+- **32-bit CPU.** Four identical tiny CPUs, each with an 8-bit datapath, running in lock-step from
+  the same program counter. Each holds its own copy of the program for now. Whether the instruction
+  memory and decoder are replicated or implemented as one shared fetch block is undecided
+  ([STATUS](STATUS.md#decisions-to-be-made)).
 - **Bridges.** Each bridge is an eFPGA with a 64 × 16 SRAM, an arbiter and a small cache on the
   CPU's SRAM client. See [Bridge block](#bridge-block).
 - **eTPUs.** Four small tensor units for inference, one per corner. See [eTPU](#etpu).
@@ -177,12 +178,12 @@ the U ([Grid routing](#grid-routing)). Which bus each bridge uses is undecided
 
 ### Local SRAM arbitration
 
-Each bridge's SRAM is local to that bridge. The CPU and its two neighboring eTPUs request accesses
-through the arbiter in `rtl/br_sram_arbiter.sv`, which `br_bridge` instantiates in front of the
-macro. The macro is reachable only through the bridge.
+Each bridge's SRAM is local to that bridge. The CPU and its two neighboring eTPU ports request
+accesses through the arbiter in `rtl/br_sram_arbiter.sv`, which `br_bridge` instantiates in front of
+the macro. The macro is reachable only through the bridge.
 
 The arbiter has four clients. Client 0 is the CPU. Clients 1 and 2 are external bridge ports, for
-the two neighboring eTPUs; `br_etpu_tile` connects an eTPU to each (see [eTPU](#etpu)). Client 3 is
+the two neighboring eTPUs; `br_etpu_grid` connects their ports here (see [eTPU](#etpu)). Client 3 is
 the local eFPGA (see [eFPGA on client 3](#efpga-on-client-3)). A request carries a read/write bit, a
 6-bit word address, and 16-bit write data. On each rising edge, a request is accepted when its
 `req_valid` and one-hot `req_ready` bits are both high. Round-robin selection starts at client 0
@@ -293,14 +294,12 @@ The spec, with each number marked by where it came from:
 | Memory | none of its own. Reads and writes go through a bridge | design rule: the SRAM is reachable only from the bridge next to it |
 | Throughput | 4 MACs per cycle, 8 ops per cycle; 400 MOPS at 50 MHz | derived, optimistic: the bridge SRAM read is one 16-bit word, so operand bandwidth limits this |
 
-Each eTPU touches two bridges. eTPU 0 reaches the North and East bridges, eTPU 1 the North and
-West, eTPU 2 the South and East, and eTPU 3 the South and West. Every bridge touches the CPU and
-two eTPUs.
-
-The eTPU has no SRAM of its own. `rtl/etpu_port.sv` is the operand port: one arbiter client that
-reads operands from a bridge SRAM and drives the eTPU's `op` and `op_data`. It does not go through
-the eFPGA fabric. Its ports are `start`, `base_addr`, `stream_addr`, `stream_count`, `result_addr`,
-`busy` and `done`, plus the arbiter client signals and the eTPU signals. A job runs:
+The eTPU has no SRAM of its own. Each `rtl/etpu_dual.sv` contains one `etpu` matrix unit and two
+`etpu_port`s, each wired to a different bridge. A rising `start` is accepted only while both ports
+are idle; `sel` is latched on that edge and chooses the sole port used for the whole job. The
+inactive port drives NOP, so the ports' operation codes and data can be ORed into the matrix unit.
+Each port is an arbiter client that reads operands from its bridge SRAM and drives the matrix unit;
+it does not go through the eFPGA fabric. A job runs:
 
 1. Read the two words at `base_addr` and `base_addr + 1`, and issue one `LOAD` for each.
 2. Read `stream_count` words from `stream_addr` on, and issue one `STREAM` for each.
@@ -312,43 +311,34 @@ The port is not pipelined: one SRAM request is outstanding at a time, and each s
 response. Without contention that is at best one `STREAM` every three cycles. Whether that is
 enough, or the port needs pipelining, is undecided
 ([STATUS](STATUS.md#decisions-to-be-made)). A job starts on a rising edge of `start` only
-while the port is idle, so a start held high runs one job and a start while `busy` is ignored.
+while both ports are idle, so a start held high runs one job and a start while `busy` is ignored.
 `done` is a one-cycle pulse. All addresses wrap modulo 64.
 
-`rtl/br_etpu_tile.sv` instantiates them together: one `br_bridge` (instance `bridge`) and, for each
-`i` in 0 to 1, an `etpu_port` and an `etpu` (`g_etpu[i]`) on arbiter client `i + 1`.
+`rtl/br_etpu_grid.sv` wires exactly four `etpu_dual`s and four bridges. Bridge indices are 0 North,
+1 East, 2 West and 3 South. The eTPU corner numbering and the bridge client assignment are:
 
-| Arbiter client | In `br_etpu_tile` |
-| ---: | --- |
-| 0 | the CPU port, through the bridge cache |
-| 1 | `g_etpu[0]`: `etpu_port` and `etpu` |
-| 2 | `g_etpu[1]`: `etpu_port` and `etpu` |
-| 3 | the bridge's eFPGA, through `br_efpga_client` |
+| Bridge | Client 1 | Client 2 |
+| --- | --- | --- |
+| North | eTPU 0, port a | eTPU 1, port a |
+| East | eTPU 0, port b | eTPU 2, port b |
+| West | eTPU 1, port b | eTPU 3, port b |
+| South | eTPU 2, port a | eTPU 3, port a |
 
-The parameters `N_EXT`, `N_LUT`, `N_OUT` and `CPU_CACHE_LINES` pass through to the bridge. The
-ports are the bridge's eFPGA pins, the CPU's client 0 signals, `snoop_*`, and per eTPU
-`etpu_start`, `etpu_busy`, `etpu_done`, `etpu_base_addr`, `etpu_stream_addr`, `etpu_stream_count`
-and `etpu_result_addr` (`[1:0]`, addresses and count `[1:0][5:0]`). `etpu_port` is unchanged: the
-bridge's cache-read gating (see [Local SRAM arbitration](#local-sram-arbitration)) reaches it as an
-ordinary stall. An eTPU result write shows on `snoop_*` as client 1 or 2 and invalidates a matching
-line in the bridge cache.
+Client 0 is the CPU through the bridge cache, and client 3 is the bridge eFPGA through
+`br_efpga_client` (see [Local SRAM arbitration](#local-sram-arbitration)). The grid exposes the
+per-eTPU `etpu_start`, `etpu_sel`, `etpu_busy`, `etpu_done`, `etpu_base_addr`,
+`etpu_stream_addr`, `etpu_stream_count` and `etpu_result_addr` signals. `etpu_sel[k]` chooses port a
+(0) or b (1) for eTPU k. Each bridge has one `rsp_data` bus shared by its CPU and both eTPU ports;
+its response tags identify CPU and eTPU responses. `N_EXT`, `N_LUT`, `N_OUT` and `CPU_CACHE_LINES`
+pass through to each bridge. The scope not included in this grid is listed in
+[STATUS](STATUS.md#hardware-not-built).
 
-In the grid, 4 bridges × 2 slots match 4 eTPUs × 2 ports: each eTPU has one port on each of its two
-bridges. A single `etpu` fed by two `etpu_port`s on two bridges, with the selection between them, is
-not in RTL ([STATUS](STATUS.md#hardware-not-built)). The tile instantiates one `etpu` per port, so four
-tiles would hold 8 eTPUs, not 4.
+Yosys estimates by the method in [Area](#area), in µm², macro excluded:
 
-Area of the tile, in µm², Yosys estimates by the method in [Area](#area), macro excluded:
-
-| Block | Area | Flops |
+| Block | Area (µm²) | Flops |
 | --- | ---: | ---: |
-| `br_etpu_tile`, flattened | 166,555 | 1,393 |
-| `br_bridge`, 2-line cache | 79,099 | |
-| `etpu` | 31,551 | |
-| `etpu_port` | 12,645 | |
-
-The parts add up to 167,491 µm² (one bridge, two of each eTPU block); the flattened tile is a little
-smaller.
+| `etpu_dual` | 56,722.113000 | 415 |
+| `br_etpu_grid`, flattened | 541,840.546800 | 5,056 |
 
 ## Grid routing
 
@@ -398,6 +388,7 @@ Shared buses run along the U as well:
 | Bus | Wires | Reaches |
 | --- | ---: | --- |
 | `pins_in` | 8 | every cell, for `JMP` and `WAIT` conditions; CPU 0 also takes it for `IN` |
+| Program counter | 6 | shared by all four tiny CPUs; they fetch the same instruction address |
 | `pins_out` | 8 | driven by CPU 0 only, since `OUT` reads bits 7:0 |
 | Instruction memory write port | 16 data, 6 address, 1 enable | every cell's copy of the program |
 
@@ -673,7 +664,7 @@ Yosys estimates come from `synth -flatten`, then `dfflibmap` and `abc` with that
 `stat -liberty`. They are cell area before placement: no buffering, clock tree, fill or routing.
 The macro is read as a blackbox from the lint stub `scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv`,
 so it is excluded. The raw reports are in the untracked scratch directories `target/tmp/cache_area/`
-(`br_cache`) and `target/tmp/doc_area/` (`br_bridge`, the eTPU tile and the grid hierarchy).
+(`br_cache`) and `target/tmp/doc_area/` (`br_bridge`, `etpu_dual`, `br_etpu_grid` and the grid hierarchy).
 
 | Item | Estimate | Basis |
 | --- | ---: | --- |
@@ -692,12 +683,13 @@ so it is excluded. The raw reports are in the untracked scratch directories `tar
 | Four eTPUs | 216,052 | derived: 4 × 54,013 |
 | One bridge cache, `br_cache` with 2 lines | 8,509 | Yosys estimate, not post-route. See [Bridge cache](#bridge-cache) |
 | One bridge cache, placed in `br_bridge_A7` | about 11,088 | measured, attributed per block by `scripts/librelane/br_bridge_block_map.py`; already inside the 120,649 above |
-| One `br_etpu_tile` (bridge, two `etpu_port`s, two `etpu`s) | 166,555 | Yosys estimate, macro excluded, not in the totals. See [eTPU](#etpu) |
+| One `etpu_dual` (one `etpu`, two `etpu_port`s) | 56,722.113000 (415 flops) | Yosys estimate, macro excluded, not in the totals. See [eTPU](#etpu) |
+| `br_etpu_grid` (four bridges and four `etpu_dual`s) | 541,840.546800 (5,056 flops) | Yosys estimate, macro excluded, not in the totals. See [eTPU](#etpu) |
 | Grid cache hierarchy, `pe_cache_hier` at 1/2/4 lines | 58,868 | Yosys estimate, not in the totals. See [Grid hierarchy](#grid-hierarchy-l1-l2-l3) |
 
 Four tiny CPUs give exactly the 32-bit register file: 4 × 8 registers × 8 bits is the same 256
-bits as 8 × 32. So the registers do not widen. The cost is four copies of the decoder, program
-counter and instruction memory.
+bits as 8 × 32. So the registers do not widen. The current area estimate assumes four copies of
+the decoder and instruction memory, with one shared program counter.
 
 The measured bridge run uses the real SRAM macro and a real SDC (`scripts/librelane/br_bridge.sdc`).
 Its 120,649 µm² already include the arbiter and the cache, so they are not added again. The block
@@ -722,8 +714,9 @@ The bridge column is the measured `br_bridge_A7` figure, which includes the arbi
 no eTPU the SRAM option totals 993,680 µm² and misses 80% density by 27,144 µm²; with one eTPU it
 misses by 81,157 µm², and the flop option misses at both densities. These are derived sums, not a
 place and route of the whole grid. They leave out the grid cache hierarchy (58,868 µm² Yosys estimate
-at 1/2/4 lines) and the eTPU operand ports (`etpu_port`, 12,645 µm² Yosys estimate each), since the
-eTPU figure excludes them.
+at 1/2/4 lines) and the operand ports. The four-eTPU total uses the measured historical single-eTPU
+figure (54,013 µm²), which excludes `etpu_port`; each `etpu_dual` has two operand ports, already
+included in its separate Yosys estimate above.
 
 Reading the table: the two "Left" columns are the usable area minus the total, so a negative value
 is the amount over. The CPU and eTPU figures come from the historical runs (LibreLane 3.1.0.dev4,
@@ -731,13 +724,14 @@ PDK `89d42ee6`).
 
 Several choices here are undecided ([STATUS](STATUS.md#decisions-to-be-made)): the instruction
 memory (flops or SRAM; the SRAM read is registered, so the fetch path would need one more cycle),
-the number of eTPUs, the density target and bridge size (lowering `N_LUT` or using fewer bridges are
-the levers, and the flow config sets density), and how much of the 8 × 4 tile the grid uses, which
+the density target and bridge size (lowering `N_LUT` or using fewer bridges are the levers, and the
+flow config sets density), and how much of the 8 × 4 tile the grid uses, which
 the competition fixes.
 
-Sharing one program counter, decoder and instruction memory across the four cells would remove
-three copies of the 50,176 µm² flop memory, about 150,528 µm². That is the main reason to
-consider a shared fetch block.
+All four cells use the same program counter. Sharing the decoder and instruction memory as well
+would remove three copies of the 50,176 µm² flop memory, about 150,528 µm². That is the main reason
+to consider a shared fetch block; whether fetch logic and memory are shared or replicated remains
+open.
 
 ## Placement rules
 
