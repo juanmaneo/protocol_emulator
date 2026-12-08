@@ -50,7 +50,7 @@ module pe_cache_hier #(
     input  logic             clk,
     input  logic             rst_n,
 
-    // CPU port, driven by the grid (or a testbench, while the ISA has no loads or stores).
+    // CPU port, driven by the CPU (pe_cpu32) or a testbench.
     input  logic             req_valid,
     input  logic             req_write,
     input  logic [6:0]       req_addr,

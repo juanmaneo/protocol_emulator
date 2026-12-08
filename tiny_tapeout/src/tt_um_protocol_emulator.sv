@@ -38,8 +38,15 @@ module tt_um_protocol_emulator (
   logic        trap;
   logic [5:0]  trap_pc;
   logic [15:0] trap_word;
+  logic        mem_req_valid;
+  logic        mem_req_write;
+  logic [6:0]  mem_req_addr;
+  logic [31:0] mem_req_wdata;
 
-  protocol_emulator core (
+  // No memory on this chip: LD and ST are illegal, and the memory port is tied off.
+  protocol_emulator #(
+      .MEM_EN(1'b0)
+  ) core (
       .clk      (clk),
       .rst_n    (rst_n && !load),
       .pins_in  (ui_in),
@@ -50,12 +57,20 @@ module tt_um_protocol_emulator (
       .imem_data({high_byte, ui_in}),
       .trap     (trap),
       .trap_pc  (trap_pc),
-      .trap_word(trap_word)
+      .trap_word(trap_word),
+      .mem_req_valid,
+      .mem_req_write,
+      .mem_req_addr,
+      .mem_req_wdata,
+      .mem_req_ready (1'b0),
+      .mem_rsp_valid (1'b0),
+      .mem_rsp_data  (32'd0)
   );
 
   assign uo_out  = pins_out;
   assign uio_out = {pc, trap, 1'b0};
   assign uio_oe  = 8'b1111_1110;
 
-  wire _unused = &{ena, uio_in[7:1], trap_pc, trap_word, 1'b0};
+  wire _unused = &{ena, uio_in[7:1], trap_pc, trap_word, mem_req_valid, mem_req_write,
+                   mem_req_addr, mem_req_wdata, 1'b0};
 endmodule

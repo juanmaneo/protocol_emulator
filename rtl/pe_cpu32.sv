@@ -47,7 +47,15 @@ module pe_cpu32 (
     // Set by an illegal instruction in EX. The CPU then stops and holds its state.
     output logic        trap,
     output logic [5:0]  trap_pc,
-    output logic [15:0] trap_word
+    output logic [15:0] trap_word,
+    // Memory port, the CPU side of the grid cache hierarchy (pe_cache_hier).
+    output logic        mem_req_valid,
+    output logic        mem_req_write,
+    output logic [6:0]  mem_req_addr,
+    output logic [31:0] mem_req_wdata,
+    input  logic        mem_req_ready,
+    input  logic        mem_rsp_valid,
+    input  logic [31:0] mem_rsp_data
 );
   // Eight 4-bit slices: four 8-bit tiny CPUs of two nibbles each.
   localparam int SLICES = 8;
@@ -65,6 +73,13 @@ module pe_cpu32 (
       .imem_data,
       .trap,
       .trap_pc,
-      .trap_word
+      .trap_word,
+      .mem_req_valid,
+      .mem_req_write,
+      .mem_req_addr,
+      .mem_req_wdata,
+      .mem_req_ready,
+      .mem_rsp_valid,
+      .mem_rsp_data
   );
 endmodule

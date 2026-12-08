@@ -40,7 +40,9 @@ package pe_pkg;
   localparam logic [2:0] CTL_LDI = 3'd4;
   localparam logic [2:0] CTL_DLY = 3'd5;
   localparam logic [2:0] CTL_NOP = 3'd6;
-  localparam logic [2:0] CTL_RESERVED = 3'd7;
+  // LD and ST, both with bit 15 set: bit 11 = ST (0 for LD), bits 10:8 = Rn, bit 7 = 0,
+  // bits 6:0 = word address. Illegal when MEM_EN is clear in protocol_emulator.
+  localparam logic [2:0] CTL_MEM = 3'd7;
 
   // Jump condition, word bits 11:9 of JMP.
   localparam logic [2:0] COND_ALWAYS = 3'd0;

@@ -12,8 +12,9 @@
 #    wrapper, the 32-bit CPU (the core at eight slices), the bridge (eFPGA, its serial SRAM
 #    client on arbiter client 3, SRAM arbiter, CPU cache and macro), the arbiter, the eFPGA
 #    serial client, the bridge cache, the L1/L2/L3 data cache hierarchy on four bridges, the
-#    eTPU, its SRAM operand port, the dual-port eTPU and the four-bridge eTPU grid, followed by
-#    the grid Icarus testbench, which must print PASS.
+#    32-bit CPU memory port on it, the core with MEM_EN = 0, the eTPU, its SRAM operand port,
+#    the dual-port eTPU and the four-bridge eTPU grid, followed by the grid Icarus testbench,
+#    which must print PASS.
 # 1b. Icarus simulation of rtl/etpu.sv, cycle for cycle against the Rust model's `--hex` output:
 #    crates/etpu/tests/vectors/*.ops at ACC_W 32 and 8, and vectors/acc24/*.ops at ACC_W 24.
 # 2. Icarus Verilog simulation of every examples/*.hex with several pin inputs. stdout and
@@ -123,6 +124,14 @@ synth pe_cpu32 "$@"
 icarus -s tb_pe_cpu32 -o "$build/pe_cpu32.vvp" "$@" "$tb/tb_pe_cpu32.sv"
 sim_pass "32-bit CPU" "$build/pe_cpu32.vvp"
 
+# MEM_EN = 0, as in the Tiny Tapeout core: LD and ST trap, and the memory port stays idle.
+set -- "$rtl/pe_pkg.sv" "$rtl/pe_alu_slice.sv" "$rtl/pe_instruction_memory_bank.sv" \
+  "$rtl/pe_instruction_memory.sv" "$rtl/protocol_emulator.sv"
+no_negedge "$@" "$tb/tb_pe_mem_off.sv"
+lint protocol_emulator -GMEM_EN=0 "$@"
+icarus -s tb_pe_mem_off -o "$build/pe_mem_off.vvp" "$@" "$tb/tb_pe_mem_off.sv"
+sim_pass "memory-off core" "$build/pe_mem_off.vvp"
+
 # eFPGA fabric and behavioural SRAM.
 no_negedge "$rtl/br_efpga.sv" "$rtl/br_sram.sv" "$tb/tb_bridge.sv"
 lint br_efpga "$rtl/br_efpga.sv"
@@ -189,6 +198,17 @@ icarus -DFUNCTIONAL -s tb_pe_cache_hier -o "$build/pe_cache_hier.vvp" "$timeunit
   "$rtl/br_sram_macro.sv" "$rtl/br_bridge.sv" "$@" "$tb/tb_pe_cache_hier.sv" \
   "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
 sim_pass "cache hierarchy" "$build/pe_cache_hier.vvp"
+
+# The 32-bit CPU memory port: pe_cpu32 on the grid cache hierarchy and four wired bridges.
+set -- "$rtl/pe_pkg.sv" "$rtl/pe_alu_slice.sv" "$rtl/pe_instruction_memory_bank.sv" \
+  "$rtl/pe_instruction_memory.sv" "$rtl/protocol_emulator.sv" "$rtl/pe_cpu32.sv" \
+  "$rtl/pe_cache.sv" "$rtl/pe_cache_bridge.sv" "$rtl/pe_cache_hier.sv"
+no_negedge "$@" "$tb/tb_pe_mem.sv"
+icarus -DFUNCTIONAL -s tb_pe_mem -o "$build/pe_mem.vvp" "$timeunit" \
+  "$rtl/br_efpga.sv" "$rtl/br_efpga_client.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_cache.sv" \
+  "$rtl/br_sram_macro.sv" "$rtl/br_bridge.sv" "$@" "$tb/tb_pe_mem.sv" \
+  "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
+sim_pass "32-bit CPU memory port" "$build/pe_mem.vvp"
 
 # eTPU and its SRAM operand port.
 no_negedge "$rtl/etpu.sv" "$tb/tb_etpu.sv" "$rtl/etpu_port.sv" "$tb/tb_etpu_port.sv"

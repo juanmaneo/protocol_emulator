@@ -8,7 +8,9 @@
 // and the result still in MEM through a forward. Both give the same view as the Rust
 // model, which applies WB before EX.
 module protocol_emulator #(
-    parameter int SLICES = 2
+    parameter int SLICES = 2,
+    // With MEM_EN clear, LD and ST are illegal words and the memory port stays idle.
+    parameter bit MEM_EN = 1'b1
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -22,7 +24,16 @@ module protocol_emulator #(
     // Set by an illegal instruction in EX. The core then stops and holds its state.
     output logic        trap,
     output logic [5:0]  trap_pc,
-    output logic [15:0] trap_word
+    output logic [15:0] trap_word,
+    // Memory port, the CPU side of pe_cache_hier. An LD or ST in EX presents one request and
+    // stalls until the request is accepted and its response returns.
+    output logic        mem_req_valid,
+    output logic        mem_req_write,
+    output logic [6:0]  mem_req_addr,
+    output logic [31:0] mem_req_wdata,
+    input  logic        mem_req_ready,
+    input  logic        mem_rsp_valid,
+    input  logic [31:0] mem_rsp_data
 );
   localparam int W = 4 * SLICES;
 
@@ -34,6 +45,7 @@ module protocol_emulator #(
   logic                        cf;
   logic                        dly_busy;
   logic [11:0]                 dly_left;
+  logic                        mem_inflight;
 
   // Pipeline latches.
   logic                        ifid_v;
@@ -92,6 +104,8 @@ module protocol_emulator #(
   logic [7:0] ldi_imm;
   logic [11:0] dly_n;
   logic       illegal;
+  logic       mem_st;
+  logic [2:0] mem_rn;
 
   assign is_ctrl    = idex_word[15];
   assign sub        = idex_word[14:12];
@@ -107,8 +121,11 @@ module protocol_emulator #(
   assign wait_level = idex_word[11];
   assign ldi_imm    = idex_word[7:0];
   assign dly_n      = idex_word[11:0];
+  assign mem_st     = idex_word[11];
+  assign mem_rn     = idex_word[10:8];
   assign illegal    = is_ctrl
-      ? (sub == pe_pkg::CTL_RESERVED || (sub == pe_pkg::CTL_JMP && cond == pe_pkg::COND_RESERVED))
+      ? ((sub == pe_pkg::CTL_MEM && (!MEM_EN || idex_word[7])) ||
+         (sub == pe_pkg::CTL_JMP && cond == pe_pkg::COND_RESERVED))
       : (src > pe_pkg::SRC_ZA || dst > pe_pkg::DST_RAMSHL);
 
   // Operand reads with forwarding from MEM.
@@ -119,6 +136,23 @@ module protocol_emulator #(
   assign op_a = (exmem_wb_v && exmem_wb_reg == reg_a) ? exmem_wb_val : rf_wb[reg_a];
   assign op_b = (exmem_wb_v && exmem_wb_reg == reg_b) ? exmem_wb_val : rf_wb[reg_b];
   assign op_c = 8'((exmem_wb_v && exmem_wb_reg == ctl_reg) ? exmem_wb_val : rf_wb[ctl_reg]);
+
+  // Memory port. The store data (Rn, zero-extended) forwards like the ALU operands.
+  logic [W-1:0] op_m;
+  logic         mem_op;
+  logic         mem_done;
+  logic [W-1:0] mem_rsp_w;
+  assign op_m          = (exmem_wb_v && exmem_wb_reg == mem_rn) ? exmem_wb_val : rf_wb[mem_rn];
+  assign mem_op        = idex_v && is_ctrl && sub == pe_pkg::CTL_MEM && !illegal;
+  assign mem_req_valid = mem_op && !mem_inflight;
+  assign mem_req_write = mem_op && mem_st;
+  assign mem_req_addr  = mem_op ? idex_word[6:0] : '0;
+  assign mem_req_wdata = mem_op ? 32'(op_m) : '0;
+  assign mem_done      = mem_inflight && mem_rsp_valid;
+  assign mem_rsp_w     = mem_rsp_data[W-1:0];
+  if (W < 32) begin : g_rsp_unused
+    wire _unused = &{1'b0, mem_rsp_data[31:W]};
+  end
 
   // ALU: R and S operands, then a chain of 4-bit slices.
   logic [W-1:0]    alu_r;
@@ -255,6 +289,14 @@ module protocol_emulator #(
             wb_reg = ctl_reg;
             wb_val = W'(ldi_imm);
           end
+          pe_pkg::CTL_MEM: begin
+            if (!mem_done) stall = 1'b1;
+            else if (!mem_st) begin
+              wb_v   = 1'b1;
+              wb_reg = mem_rn;
+              wb_val = mem_rsp_w;
+            end
+          end
           pe_pkg::CTL_DLY: begin
             if (dly_cur != 12'd0) begin
               stall      = 1'b1;
@@ -288,6 +330,7 @@ module protocol_emulator #(
       cf          <= 1'b0;
       dly_busy    <= 1'b0;
       dly_left    <= '0;
+      mem_inflight <= 1'b0;
     end else if (!trap) begin
 
       // MEM: drive the output pins.
@@ -301,6 +344,9 @@ module protocol_emulator #(
       cf       <= cf_n;
       dly_busy <= dly_busy_n;
       dly_left <= dly_left_n;
+      // A request is accepted once, and the flag clears when its response returns.
+      if (mem_req_valid && mem_req_ready) mem_inflight <= 1'b1;
+      else if (mem_done) mem_inflight <= 1'b0;
 
       if (trap_now) begin
         trap        <= 1'b1;

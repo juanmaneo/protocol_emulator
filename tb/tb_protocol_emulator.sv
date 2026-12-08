@@ -45,7 +45,10 @@ module tb_protocol_emulator;
       .imem_data(imem_data),
       .trap     (trap),
       .trap_pc  (trap_pc),
-      .trap_word(trap_word)
+      .trap_word(trap_word),
+      .mem_req_ready(1'b0),
+      .mem_rsp_valid(1'b0),
+      .mem_rsp_data(32'd0)
   );
 
   always #5 clk = ~clk;
