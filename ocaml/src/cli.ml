@@ -109,6 +109,18 @@ let load_hex path =
          (Array.length words) Isa.imem_words)
   else Ok words
 
+(* Load and store words (sub-opcode 7, docs/isa.md section 3.3) need a data memory, which these
+   models do not have. The program is refused before its first cycle, so no partial trace is
+   printed. *)
+let refuse_memory_words path words =
+  match Array.find_index (fun word -> word land 0xF000 = 0xF000) words with
+  | Some pc ->
+      Error
+        (Printf.sprintf
+           "%s: load or store 0x%04X at pc 0x%02X is not modelled here, use the Rust emulator"
+           path words.(pc) pc)
+  | None -> Ok ()
+
 (* Runs the command line and returns its first error as a message, so [main] can print it and set
    the exit status. The trace line for each cycle is printed as the cycle completes, so a trap
    leaves the trace before it on stdout. *)
@@ -117,6 +129,7 @@ let run make argv =
   let* words = load_hex argv.(1) in
   let* cycles = parse_cycles argv.(2) in
   let* pins_in = if Array.length argv = 4 then parse_pins argv.(3) else Ok 0 in
+  let* () = refuse_memory_words argv.(1) words in
   let machine = make () in
   machine.load words;
   machine.set_pins_in pins_in;

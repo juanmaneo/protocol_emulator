@@ -2,11 +2,14 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Runs a program and prints one trace line per cycle: `cycle pc pins_out`.
 //!
-//! Usage: `protocol_emulator [--slices N] <program.hex> <cycles> [pins-in hex]`
+//! Usage: `protocol_emulator [--slices N] [--events] <program.hex> <cycles> [pins-in hex]`
 //!
 //! `--slices N` sets the datapath to N 4-bit slices, 1 to 8. The default is 2, the 8-bit tiny CPU.
 //! `--slices 8` is the 32-bit CPU. The trace format does not depend on the width: the pins
 //! are 8 bits, and `OUT` drives them from bits 7:0.
+//!
+//! `--events` prints the events instead of the cycle trace: `out`, `ld`, `st` and `trap` lines,
+//! as docs/isa.md section 6 describes. Use it for programs that access data memory.
 
 use std::env;
 use std::fs;
@@ -14,17 +17,19 @@ use std::io::{self, BufWriter, Write};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use protocol_emulator::cpu::Cpu;
+use protocol_emulator::cpu::{Access, Cpu, Trap};
 use protocol_emulator::slice::MAX_SLICES;
 
 /// Sets the default slice count to two, which makes 8-bit registers, the width the other models
 /// use.
 const DEFAULT_SLICES: usize = 2;
-const USAGE: &str = "usage: protocol_emulator [--slices N] <program.hex> <cycles> [pins-in hex]";
+const USAGE: &str =
+    "usage: protocol_emulator [--slices N] [--events] <program.hex> <cycles> [pins-in hex]";
 
 /// Holds the command line after option parsing.
 struct Args {
     slices: usize,
+    events: bool,
     program: String,
     cycles: String,
     pins: Option<String>,
@@ -41,10 +46,11 @@ fn main() -> ExitCode {
     }
 }
 
-/// Splits the command line into the `--slices` option and the positional arguments, which keep
-/// their original meaning. The option may stand anywhere, as `--slices N` or `--slices=N`.
+/// Splits the command line into the options and the positional arguments, which keep their
+/// original meaning. `--slices` may stand anywhere, as `--slices N` or `--slices=N`.
 fn parse_args(args: &[String]) -> Result<Args> {
     let mut slices_text: Option<&str> = None;
+    let mut events = false;
     let mut positional: Vec<&String> = Vec::new();
     let mut rest = args.iter().skip(1);
     while let Some(arg) = rest.next() {
@@ -55,6 +61,8 @@ fn parse_args(args: &[String]) -> Result<Args> {
             slices_text = Some(value);
         } else if let Some(value) = arg.strip_prefix("--slices=") {
             slices_text = Some(value);
+        } else if arg == "--events" {
+            events = true;
         } else {
             positional.push(arg);
         }
@@ -70,12 +78,14 @@ fn parse_args(args: &[String]) -> Result<Args> {
     match positional.as_slice() {
         [program, cycles] => Ok(Args {
             slices,
+            events,
             program: (*program).clone(),
             cycles: (*cycles).clone(),
             pins: None,
         }),
         [program, cycles, pins] => Ok(Args {
             slices,
+            events,
             program: (*program).clone(),
             cycles: (*cycles).clone(),
             pins: Some((*pins).clone()),
@@ -105,7 +115,8 @@ fn run() -> Result<()> {
     }
 }
 
-/// Runs `words` on a CPU of `SLICES` slices and prints the trace, one line per cycle.
+/// Runs `words` on a CPU of `SLICES` slices and prints the trace, one line per cycle, or the
+/// events when `--events` is set.
 fn trace<const SLICES: usize>(args: &Args, words: &[u16]) -> Result<()> {
     let mut cpu = Cpu::<SLICES>::new();
     cpu.load(words).with_context(|| args.program.clone())?;
@@ -124,16 +135,40 @@ fn trace<const SLICES: usize>(args: &Args, words: &[u16]) -> Result<()> {
     // On a trap, dropping `out` flushes the trace before `main` prints the diagnostic on stderr.
     let mut out = BufWriter::new(io::stdout().lock());
     for _ in 0..cycles {
-        cpu.step()?;
-        writeln!(
-            out,
-            "{} {:02X} {:02X}",
-            cpu.cycles(),
-            cpu.pc(),
-            cpu.pins_out()
-        )?;
+        let stepped = cpu.step();
+        if args.events {
+            write_events(&mut out, &cpu, stepped.err())?;
+        } else if stepped.is_ok() {
+            writeln!(
+                out,
+                "{} {:02X} {:02X}",
+                cpu.cycles(),
+                cpu.pc(),
+                cpu.pins_out()
+            )?;
+        }
+        stepped?;
     }
     out.flush()?;
+    Ok(())
+}
+
+/// Prints the events of the cycle that just ran, in the order the cycle performs them: the pin
+/// write, the memory access, then the trap that halted the machine, if any.
+fn write_events<const SLICES: usize>(
+    out: &mut impl Write,
+    cpu: &Cpu<SLICES>,
+    trap: Option<Trap>,
+) -> io::Result<()> {
+    let pin = cpu.last_out().map(|pins| format!("out {pins:02X}"));
+    let access = cpu.last_access().map(|access| match access {
+        Access::Load { addr, value } => format!("ld {addr:02X} {value:08X}"),
+        Access::Store { addr, value } => format!("st {addr:02X} {value:08X}"),
+    });
+    let halt = trap.map(|trap| format!("trap {:02X} {:04X}", trap.pc, trap.word));
+    for event in [pin, access, halt].into_iter().flatten() {
+        writeln!(out, "{event}")?;
+    }
     Ok(())
 }
 

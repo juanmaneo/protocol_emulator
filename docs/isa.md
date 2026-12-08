@@ -2,7 +2,7 @@
 
 This document specifies the instruction set, pipeline and trace format of the protocol emulator. It does not depend on any implementation language or tool.
 
-Every implementation must produce byte-identical traces (see Trace format) for the same program and slice count. The programs in `examples/` are the conformance vectors.
+Every implementation must produce the same trace for the same program and slice count: the cycle trace of section 6 for programs without LD or ST, and the events of section 6.1 for programs with them (see section 8). The programs in `examples/` are the conformance vectors.
 
 The datapath is inspired by the AMD Am2901 bit-slice ALU: 4-bit slices, R/S operand selection, a function field, a destination field, and carry rippling between slices. It is **not** compatible with the Am2901 instruction set or pinout. A five-stage MIPS-style pipeline is added for branch, I/O and timing behaviour.
 
@@ -15,6 +15,7 @@ The datapath is inspired by the AMD Am2901 bit-slice ALU: 4-bit slices, R/S oper
 | Z, C | 1 bit each | Z: result is zero. C: carry (set by arithmetic only). |
 | PC | 6 bits | Fetch address. Reset to 0. |
 | IMEM | 64 x 16 bits | The reference models start with every word NOP (`0xE000`). A hardware implementation must load all 64 words before it runs. |
+| DMEM | 128 x 32 bits | Data memory for LD and ST (section 3.3). The reference models start with every word zero. The hardware is unspecified at power-up, so a program must write a word before it reads it. |
 | pins_in | 8 bits | Read by IN, WAIT and pin conditions in EX. |
 | pins_out | 8 bits | Written by OUT in MEM. Holds its value until the next OUT. |
 
@@ -85,7 +86,7 @@ Bits 14:12 are the sub-opcode.
 | 4 | `LDI Rn, imm` | reg[11:9] imm[7:0] | Rn <- imm (zero-extended) |
 | 5 | `DLY n` | n[11:0] | Occupy EX for n + 1 cycles |
 | 6 | `NOP` | (ignored) | Encoded as `0xE000` |
-| 7 | | | illegal |
+| 7 | `LD Rn, addr`, `ST Rn, addr` | st[11] Rn[10:8] 0[7] addr[6:0] | Data memory access, section 3.3 |
 
 JMP conditions (cond field):
 
@@ -102,6 +103,21 @@ JMP conditions (cond field):
 
 Unused bits are ignored by the decoder. Assemblers should write them as zero.
 
+### 3.3 Memory words (sub-opcode 7)
+
+```
+ 15 | 14 13 12 | 11 | 10 9 8 | 7 | 6 5 | 4 3 2 1 0
+  1 |    111   | st |   Rn   | 0 | bridge |   word
+```
+
+- `st` is 1 for ST and 0 for LD.
+- Bit 7 must be 0. A word with bit 7 set is illegal and traps (section 5). It is the only unused bit that is checked.
+- The 7-bit address is a word address, 0..127. Bits 6:5 select one of four bridges, and bits 4:0 select the word inside that bridge.
+- LD sets Rn to the low W bits of the word. ST writes Rn, zero-extended, to the word.
+- LD and ST leave Z, C and Q unchanged.
+
+For example, `ld r1, 5` is `0xF105`, `st r1, 5` is `0xF905`, `ld r0, 69` is `0xF045`, and `st r7, 127` is `0xFF7F`.
+
 ## 4. Pipeline
 
 Five stages, one instruction per cycle when there are no stalls.
@@ -110,7 +126,7 @@ Five stages, one instruction per cycle when there are no stalls.
 | --- | --- | --- |
 | t: IF | Fetch `imem[pc]`, `pc <- pc + 1`. | |
 | t+1: ID | Decode. An illegal word is recorded, not trapped. | |
-| t+2: EX | Read operands (with forwarding), run the ALU, update Q, Z and C, sample pins for IN, WAIT and JMP, resolve JMP. | Q, Z, C change at the end of the cycle. IN samples pins. |
+| t+2: EX | Read operands (with forwarding), run the ALU, update Q, Z and C, sample pins for IN, WAIT and JMP, resolve JMP. LD and ST access data memory here. | Q, Z, C change at the end of the cycle. IN samples pins. LD writes Rn and ST writes the word. |
 | t+3: MEM | OUT drives pins_out. The register write is passed to WB. | OUT changes pins_out at the end of the cycle. |
 | t+4: WB | Write the register file. This happens first in each cycle. | Register written at the start of the cycle. |
 
@@ -120,12 +136,15 @@ EX reads operands from the instruction in MEM if it writes that register. Otherw
 
 Q, Z and C are updated in EX, so later instructions always see them. They are never forwarded.
 
+LD writes Rn in EX, so its value is not forwarded: the next instruction reads it from the register file. If the instruction in MEM writes the same register, that write is dropped, so the younger LD value stands. ST reads Rn with forwarding, like any other operand.
+
 ### 4.2 Stalls and branches
 
 Most instructions take one cycle. The exceptions are:
 
 - WAIT: the instruction stays in EX and IF/ID hold. The condition is tested each cycle. When it holds, WAIT completes and the next instruction enters EX in the following cycle. A WAIT that holds at once takes one cycle, and each stalled cycle adds one.
 - DLY n: the instruction stays in EX for `n + 1` cycles.
+- LD and ST: the instruction stays in EX until memory responds. IF and ID hold, and MEM receives a bubble, as for WAIT. The reference models respond in the EX cycle, so each takes one cycle. The latency of real memory is not specified (section 8).
 - Taken JMP (resolved in EX): the word in ID and the word in IF are squashed, and fetch restarts at `addr`. The jump takes three cycles in total: itself and the two squashed slots. A not-taken jump takes one.
 
 ## 5. Traps
@@ -144,18 +163,32 @@ After each cycle, print one line:
 - `pc`: two-digit uppercase hex. The address of the next instruction to fetch.
 - `pins_out`: two-digit uppercase hex.
 
+### 6.1 Events
+
+Programs with LD or ST are compared by events instead of cycles. `--events` prints only the events, one per line, in program order. Hex digits are uppercase and each field has a fixed width:
+
+```
+out XX           OUT wrote pins_out = XX
+ld AA VVVVVVVV   LD read word AA; VVVVVVVV is the 32-bit word
+st AA VVVVVVVV   ST wrote VVVVVVVV, Rn zero-extended, to word AA
+trap PP WWWW     illegal word WWWW at pc PP; ends the run
+```
+
+Within a cycle, an `out` from MEM comes before the `ld`, `st` or `trap` from EX. A word squashed by a taken jump never reaches EX, so it produces no event. The trap message and exit status of section 5 are unchanged.
+
 ## 7. Example
 
 `examples/toggle.asm` drives pin 0 with a 15-cycle period. Its rising edges appear in the trace at cycles 5, 20, 35, and so on.
 
+`examples/mem_rw.asm` stores two values in bridges 0 and 2, loads them back and drives them on pins_out. It is compared by events (section 6.1).
+
 ## 8. Not modelled
 
 - Fixed IMEM size (64 words). A larger program counter would change the JMP layout.
-- No interrupts, no data memory, no subroutine call.
+- No interrupts, no subroutine call.
 - Pin direction and open-drain behaviour are not modelled. The physical pin mapping is outside this specification.
 - Timing is counted in cycles of this specification. Physical timing is outside it.
-- The ISA has no load or store, and the cache is not wired to the CPU (see
-  [STATUS.md](STATUS.md#hardware-not-built)).
+- Memory latency. The cycle count of LD and ST depends on the memory system, which this specification does not define. Programs with LD or ST are compared by events (section 6.1), not cycles. Programs without them must give byte-identical cycle traces. The cache is not wired to the CPU (see [STATUS.md](STATUS.md#hardware-not-built)).
 
 ## 9. Assembly syntax
 
@@ -172,6 +205,8 @@ The assembler turns text into instruction words. The programs in `examples/` are
 | `ldi rN, imm` | LDI, imm 0..255 |
 | `out rN` | OUT |
 | `in rN` | IN |
+| `ld rN, addr` | LD, addr 0..127 (decimal or hex) |
+| `st rN, addr` | ST, addr 0..127 (decimal or hex) |
 | `wait high\|low, pin` | WAIT, pin 0..7 |
 | `dly n` | DLY, n 0..4095 (stalls n+1 cycles) |
 | `jmp target` | JMP, always taken |

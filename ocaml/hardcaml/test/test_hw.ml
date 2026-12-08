@@ -93,10 +93,14 @@ let cli = Sys.getenv "HARDCAML_EMULATOR_CLI"
 let expect_cli = Testkit.expect_cli cli
 
 let cli_trap () =
-  with_temp_file ".hex" "C605\n9600\nE000\nE000\nF000\n" (fun path ->
+  with_temp_file ".hex" "C605\n9600\nE000\nE000\n8E00\n" (fun path ->
       expect_cli "trap" ~status:1
         ~stdout:(trace [ "1 01 00"; "2 02 00"; "3 03 00"; "4 04 00"; "5 05 05"; "6 06 05" ])
-        ~stderr:"protocol_emulator: illegal instruction 0xF000 at pc 0x04\n"
+        ~stderr:"protocol_emulator: illegal instruction 0x8E00 at pc 0x04\n"
+        [ path; "10" ]);
+  with_temp_file ".hex" "C605\nF105\n" (fun path ->
+      expect_cli "load refused" ~status:1 ~stdout:""
+        ~stderr:(Printf.sprintf "protocol_emulator: %s: load or store 0xF105 at pc 0x01 is not modelled here, use the Rust emulator\n" path)
         [ path; "10" ])
 
 let cli_toggle () =

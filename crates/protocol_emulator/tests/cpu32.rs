@@ -11,7 +11,7 @@ mod common;
 
 use common::program;
 use protocol_emulator::asm::assemble;
-use protocol_emulator::cpu::{Cpu, Trap};
+use protocol_emulator::cpu::{Access, Cpu, Trap};
 
 /// Holds the cycles a program runs before its state is checked. Every program here is shorter than
 /// the 64-word instruction memory and ends in a self-loop, so its state settles well before this.
@@ -266,6 +266,35 @@ fn carry_example_differs_only_where_the_carry_leaves_eight_bits() {
 }
 
 #[test]
+fn memory_words_keep_all_thirty_two_bits() {
+    // R1 = 0xFF + 0xFF = 0x1FE, which needs bit 8. The store and the load keep the whole word.
+    let source = "ldi r1, 0xFF\nadd ab, ram, r1, r1\nst r1, 10\nld r4, 10\n";
+    let mut cpu = Cpu::<8>::new();
+    cpu.load(&assemble_words(&format!("{source}{HALT}")))
+        .expect("program fits instruction memory");
+    let events: Vec<Access> = (0..SETTLE)
+        .filter_map(|_| {
+            cpu.step().expect("no trap expected");
+            cpu.last_access()
+        })
+        .collect();
+    assert_eq!(
+        events,
+        [
+            Access::Store {
+                addr: 10,
+                value: 0x1FE
+            },
+            Access::Load {
+                addr: 10,
+                value: 0x1FE
+            },
+        ]
+    );
+    assert_eq!(cpu.reg(4), 0x1FE);
+}
+
+#[test]
 fn trap_stops_the_wide_cpu_at_the_same_place() {
     let mut cpu = Cpu::<8>::new();
     cpu.load(&program("trap"))
@@ -274,7 +303,7 @@ fn trap_stops_the_wide_cpu_at_the_same_place() {
         cpu.run(10),
         Err(Trap {
             pc: 4,
-            word: 0xF000
+            word: 0x8E00
         })
     );
     assert_eq!((cpu.cycles(), cpu.pins_out()), (6, 5));

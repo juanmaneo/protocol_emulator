@@ -76,7 +76,17 @@ let reserved_fields_are_illegal () =
       match decode word with
       | Error w when w = word -> ()
       | Ok _ | Error _ -> fail "reserved" (Printf.sprintf "word 0x%04X" word))
-    [ 0x0A00; 0x0C00; 0x0E00; 0x0140; 0x0180; 0x01C0; 0x8E00; 0xF000 ]
+    [ 0x0A00; 0x0C00; 0x0E00; 0x0140; 0x0180; 0x01C0; 0x8E00 ]
+
+(* Sub-opcode 7 is load or store in the Rust model. This model has no data memory, so decode
+   rejects every such word. *)
+let memory_words_are_not_modelled () =
+  List.iter
+    (fun word ->
+      match decode word with
+      | Error w when w = word -> ()
+      | Ok _ | Error _ -> fail "memory" (Printf.sprintf "word 0x%04X" word))
+    [ 0xF000; 0xF105; 0xF905; 0xFF7F ]
 
 let out_of_range_fields_are_rejected () =
   rejects "alu a" (fun () -> encode (Alu { op = Add; src = Aq; dst = DstQ; a = 8; b = 0 }));
@@ -455,13 +465,13 @@ let flags_follow_the_last_alu_operation () =
 
 let illegal_instruction_traps_at_fetch_address () =
   let cpu = Cpu.create 2 in
-  Cpu.load cpu [| 0xF000 |];
+  Cpu.load cpu [| 0x8E00 |];
   (match first_trap cpu 5 with
-  | Some (Cpu.{ trap_pc = 0; trap_word = 0xF000 }) -> ()
-  | Some _ | None -> fail "trap" "expected trap at pc 0 with word 0xF000");
+  | Some (Cpu.{ trap_pc = 0; trap_word = 0x8E00 }) -> ()
+  | Some _ | None -> fail "trap" "expected trap at pc 0 with word 0x8E00");
   check "machine stays halted"
     (match Cpu.step cpu with
-    | Error Cpu.{ trap_pc = 0; trap_word = 0xF000 } -> true
+    | Error Cpu.{ trap_pc = 0; trap_word = 0x8E00 } -> true
     | Ok () | Error _ -> false)
 
 let older_instructions_retire_before_trap () =
@@ -471,7 +481,7 @@ let older_instructions_retire_before_trap () =
       encode (Ldi { reg = 1; imm = 6 });
       encode (Out { reg = 1 });
       encode (Ldi { reg = 3; imm = 9 });
-      0xF000;
+      0x8E00;
     |];
   (match first_trap cpu 10 with
   | Some (Cpu.{ trap_pc = 3; _ }) -> ()
@@ -486,10 +496,10 @@ let run_stops_at_first_trap () =
   check_int "cycles" ~expected:5 (Cpu.cycles cpu);
   check_int "pc stalls in DLY" ~expected:4 (Cpu.pc cpu);
   let cpu = Cpu.create 2 in
-  Cpu.load cpu [| encode (Ldi { reg = 1; imm = 1 }); 0xF000 |];
+  Cpu.load cpu [| encode (Ldi { reg = 1; imm = 1 }); 0x8E00 |];
   check "run stops at trap"
     (match Cpu.run cpu 10 with
-    | Error Cpu.{ trap_pc = 1; trap_word = 0xF000 } -> true
+    | Error Cpu.{ trap_pc = 1; trap_word = 0x8E00 } -> true
     | Ok () | Error _ -> false)
 
 let load_rejects_oversized_program () =
@@ -546,11 +556,22 @@ let cli_traces () =
       expect_cli "lowercase hex" ~status:0
         ~stdout:pins_trace
         ~stderr:"" [ path; "6"; "a5" ]);
-  with_temp_file ".hex" "C605\n9600\nE000\nE000\nF000\n" (fun path ->
+  with_temp_file ".hex" "C605\n9600\nE000\nE000\n8E00\n" (fun path ->
       expect_cli "trap" ~status:1
         ~stdout:(trace [ "1 01 00"; "2 02 00"; "3 03 00"; "4 04 00"; "5 05 05"; "6 06 05" ])
-        ~stderr:"protocol_emulator: illegal instruction 0xF000 at pc 0x04\n"
+        ~stderr:"protocol_emulator: illegal instruction 0x8E00 at pc 0x04\n"
         [ path; "10" ]);
+  with_temp_file ".hex" "C605\nF105\n" (fun path ->
+      let got = run_cli [ path; "10" ] in
+      check_int "load refused: status" ~expected:1 got.status;
+      check_string "load refused: stdout" ~expected:"" got.stdout;
+      check_string "load refused: stderr"
+        ~expected:
+          (Printf.sprintf
+             "protocol_emulator: %s: load or store 0xF105 at pc 0x01 is not modelled here, use the \
+              Rust emulator\n"
+             path)
+        got.stderr);
   with_temp_file ".hex" toggle_words (fun path ->
       expect_cli "zero cycles" ~status:0 ~stdout:"" ~stderr:"" [ path; "0" ])
 
@@ -601,6 +622,7 @@ let tests =
     ("every instruction round trips", every_instruction_round_trips);
     ("decodable words are canonical", decodable_words_are_canonical);
     ("reserved fields are illegal", reserved_fields_are_illegal);
+    ("load and store words are not modelled", memory_words_are_not_modelled);
     ("out-of-range fields are rejected", out_of_range_fields_are_rejected);
     ("8-bit ALU matches integer reference", eight_bit_alu_matches_integer_reference);
     ("carry ripples across 16 bits", carry_ripples_across_sixteen_bits);

@@ -72,7 +72,7 @@ fn illegal_instruction_halts_with_status_one() {
     );
     assert_eq!(
         text(&out.stderr),
-        "protocol_emulator: illegal instruction 0xF000 at pc 0x04\n"
+        "protocol_emulator: illegal instruction 0x8E00 at pc 0x04\n"
     );
 }
 
@@ -263,5 +263,55 @@ fn slices_eight_traps_at_the_same_place() {
     assert_eq!(wide.status.code(), Some(1));
     assert_eq!(text(&wide.stdout), text(&narrow.stdout));
     assert_eq!(text(&wide.stderr), text(&narrow.stderr));
-    assert!(text(&wide.stderr).contains("illegal instruction 0xF000 at pc 0x04"));
+    assert!(text(&wide.stderr).contains("illegal instruction 0x8E00 at pc 0x04"));
+}
+
+#[test]
+fn full_stdout_is_reported_in_events_mode() {
+    // The loop stores, loads and outputs a word on every pass, so the events fill the buffer.
+    let path = write_program("events_loop.hex", "C201\nF900\nF100\n9200\n8001\n");
+    let out = run_with_full_stdout(&["--events", path.as_str(), "10000"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(text(&out.stderr).contains("No space left on device"));
+}
+
+#[test]
+fn events_list_memory_accesses_and_pin_writes_in_program_order() {
+    // mem_rw stores to bridge 0 and bridge 2, loads both back and outputs the loaded bytes. A pin
+    // write is reported in the cycle it reaches MEM, one cycle after its OUT is in EX.
+    let mem = example("mem_rw");
+    let expected =
+        "st 03 0000005A\nst 45 000000C3\nld 03 0000005A\nout 5A\nld 45 000000C3\nout C3\n";
+    for args in [
+        ["--events", mem.as_str(), "20"],
+        [mem.as_str(), "20", "--events"],
+    ] {
+        let out = run(&args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert_eq!(text(&out.stdout), expected, "{args:?}");
+        assert!(out.stderr.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn events_are_the_same_at_every_slice_count_from_two() {
+    let mem = example("mem_rw");
+    let default = run(&["--events", mem.as_str(), "20"]);
+    for slices in 2..=8 {
+        let count = slices.to_string();
+        let out = run(&["--slices", count.as_str(), "--events", mem.as_str(), "20"]);
+        assert_eq!(out.status.code(), Some(0), "slices {slices}");
+        assert_eq!(text(&out.stdout), text(&default.stdout), "slices {slices}");
+    }
+}
+
+#[test]
+fn events_end_with_the_trap_line() {
+    let out = run(&["--events", &example("trap"), "10"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(text(&out.stdout), "out 05\ntrap 04 8E00\n");
+    assert_eq!(
+        text(&out.stderr),
+        "protocol_emulator: illegal instruction 0x8E00 at pc 0x04\n"
+    );
 }

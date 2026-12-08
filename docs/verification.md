@@ -120,6 +120,8 @@ veryl build
 `examples/*.hex` for 200 cycles with the input pins 00, 02, A5 and FF. Rust is the reference.
 The traps in `trap.hex` are included, so the trap message and status are compared too.
 
+Programs with LD or ST (`mem_rw.hex`) are compared by events, not cycles ([isa.md section 6.1](isa.md#61-events)), and the rule is in [section 8](isa.md#8-not-modelled). The OCaml, Hardcaml and SystemC models do not model memory. They refuse any load or store word with exit status 1, and the message names the word. `scripts/diff_traces.sh` and `scripts/sv_check.sh` still loop over every example and compare cycle traces, so they report a mismatch on `mem_rw.hex` until they skip memory programs.
+
 ## SystemVerilog
 
 Run these from the repository root in the dev container:

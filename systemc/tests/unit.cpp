@@ -258,10 +258,10 @@ void decode_control_words(Report& report) {
 }
 
 void decode_illegal_words(Report& report) {
-    // Each word is illegal for its own reason: sub-opcode 7, source 5, destination 5 and jump
-    // condition 7.
+    // Each word is illegal for its own reason: load or store (sub-opcode 7, not modelled), source
+    // 5, destination 5 and jump condition 7.
     constexpr auto kIllegal = std::to_array<std::uint16_t>({
-        pe::test::kIllegalWord,
+        pe::test::kLoadR1Five,
         pe::test::kIllegalSrc,
         pe::test::kIllegalDst,
         pe::test::kIllegalCond,

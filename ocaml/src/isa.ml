@@ -150,4 +150,6 @@ let decode word : (instr, int) result =
     | 4 -> Ok (Ldi { reg = bits 9; imm = word land 0xFF })
     | 5 -> Ok (Dly { cycles = word land 0xFFF })
     | 6 -> Ok Nop
+    (* Sub-opcode 7 is load or store in the Rust model (docs/isa.md section 3.3). These models
+       have no data memory, so they reject it here and cli.ml refuses such programs. *)
     | _ -> Error word

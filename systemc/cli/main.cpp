@@ -117,6 +117,17 @@ pe::Result<void, pe::Error> run(std::span<char* const> args) {
         pins = static_cast<std::uint8_t>(*value);
     }
 
+    // Load and store (sub-opcode 7) need a data memory, which this model does not have. The program
+    // is refused before its first cycle, as the OCaml model refuses it. NOPs are never memory words.
+    const auto memory = std::ranges::find_if(
+        program->image, [](std::uint16_t word) { return 0xF000U == (word & 0xF000U); });
+    if (memory != program->image.end()) {
+        const auto message = pe::format_static<pe::kMessageCapacity>(
+            "load or store 0x{:04X} at pc 0x{:02X} is not modelled here, use the Rust emulator",
+            *memory, static_cast<std::size_t>(std::distance(program->image.begin(), memory)));
+        return std::unexpected(pe::Error{std::string_view{message}}.with_context(program_path));
+    }
+
     // The sink runs on the monitor thread, once per transaction. A failed write is kept, and the
     // trace stops there. A trap is kept and reported after the trace.
     std::optional<pe::Trap> trap;

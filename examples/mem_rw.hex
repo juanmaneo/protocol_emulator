@@ -1,0 +1,11 @@
+# Assembled from examples/mem_rw.asm by `cargo xtask examples`. Do not edit.
+C25A  # ldi r1, 0x5A
+F903  # st r1, 3
+C4C3  # ldi r2, 0xC3
+FA45  # st r2, 69
+C611  # ldi r3, 0x11
+F303  # ld r3, 3
+9600  # out r3
+F445  # ld r4, 69
+9800  # out r4
+8009  # jmp done

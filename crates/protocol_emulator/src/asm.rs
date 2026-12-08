@@ -8,9 +8,10 @@
 
 use std::collections::HashMap;
 
-use crate::isa::{AluOp, Cond, Dst, EncodeError, IMEM_WORDS, Instr, NUM_REGS, Src};
+use crate::isa::{AluOp, Cond, Dst, EncodeError, IMEM_WORDS, Instr, MEM_WORDS, NUM_REGS, Src};
 
 const MAX_ADDRESS: u32 = IMEM_WORDS as u32 - 1;
+const MAX_MEM_ADDRESS: u32 = MEM_WORDS as u32 - 1;
 const MAX_PIN: u32 = 7;
 const MAX_IMMEDIATE: u32 = 0xFF;
 const MAX_DELAY: u32 = 0xFFF;
@@ -70,10 +71,12 @@ const DESTINATIONS: [(&str, Dst); 5] = [
 ];
 
 /// Lists the operand syntax of each mnemonic, which error messages quote.
-const FORMS: [(&str, &str); 14] = [
+const FORMS: [(&str, &str); 16] = [
     (".word", ".word value"),
     ("nop", "nop"),
     ("ldi", "ldi rN, imm"),
+    ("ld", "ld rN, addr"),
+    ("st", "st rN, addr"),
     ("out", "out rN"),
     ("in", "in rN"),
     ("wait", "wait high|low, pin"),
@@ -216,6 +219,14 @@ fn encode_instr(mnemonic: &str, ops: &[&str], labels: &Labels) -> Result<Instr, 
             reg: register(reg)?,
             imm: number(imm, MAX_IMMEDIATE, "immediate")? as u8,
         },
+        ("ld", [reg, addr]) => Instr::Load {
+            reg: register(reg)?,
+            addr: number(addr, MAX_MEM_ADDRESS, "address")? as u8,
+        },
+        ("st", [reg, addr]) => Instr::Store {
+            reg: register(reg)?,
+            addr: number(addr, MAX_MEM_ADDRESS, "address")? as u8,
+        },
         ("out", [reg]) => Instr::Out {
             reg: register(reg)?,
         },
@@ -355,6 +366,8 @@ mod tests {
         let source = "
             nop
             ldi r7, 0xA5
+            ld r1, 127
+            st r2, 0x45
             out r2
             in r3
             wait high, 4
@@ -371,6 +384,8 @@ mod tests {
         let expected = [
             Instr::Nop,
             Instr::Ldi { reg: 7, imm: 0xA5 },
+            Instr::Load { reg: 1, addr: 127 },
+            Instr::Store { reg: 2, addr: 0x45 },
             Instr::Out { reg: 2 },
             Instr::In { reg: 3 },
             Instr::Wait { high: true, pin: 4 },
@@ -497,6 +512,13 @@ mod tests {
             ("ldi r1, -1", 1, r#"bad immediate "-1""#),
             ("ldi r1, 0x", 1, r#"bad immediate "0x""#),
             ("ldi r1, 0xZZ", 1, r#"bad immediate "0xZZ""#),
+            ("ld r1", 1, "expected `ld rN, addr`"),
+            ("ld r1, 128", 1, "address 128 out of range 0..=127"),
+            ("ld r1, nowhere", 1, r#"bad address "nowhere""#),
+            ("ld r9, 0", 1, r#"bad register "r9", expected r0..r7"#),
+            ("st r1", 1, "expected `st rN, addr`"),
+            ("st r1, 128", 1, "address 128 out of range 0..=127"),
+            ("st r9, 0", 1, r#"bad register "r9", expected r0..r7"#),
             ("out", 1, "expected `out rN`"),
             ("out r9", 1, r#"bad register "r9", expected r0..r7"#),
             ("in r1, r2", 1, "expected `in rN`"),

@@ -393,7 +393,7 @@ void check_trap(Report& report, const Context& ctx) {
     expect_true(report, pe::Outcome::Trapped == last.outcome, "the last entry is the trap");
     expect_equal(report, last.cycle, kTrapCycle, "the trap is on cycle 7");
     expect_true(report, last.trap == pe::Trap{.pc = kTrapPc, .word = pe::test::kIllegalWord},
-                "trap at pc 4 with word F000");
+                "trap at pc 4 with word 8E00");
 }
 
 void check_wait_echo(Report& report, const Context& ctx) {

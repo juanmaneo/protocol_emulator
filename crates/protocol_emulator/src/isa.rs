@@ -9,6 +9,8 @@
 pub const PC_BITS: u32 = 6;
 /// Sets the instruction memory size, which the program counter can address in full.
 pub const IMEM_WORDS: usize = 1 << PC_BITS;
+/// Sets the data memory size in 32-bit words. A memory word address has 7 bits.
+pub const MEM_WORDS: usize = 128;
 /// Sets the number of architectural registers, R0 to R7.
 pub const NUM_REGS: usize = 8;
 /// Holds the NOP word that fills instruction memory after reset, so a fetch past the program
@@ -26,6 +28,10 @@ const SUB_WAIT: u16 = 3;
 const SUB_LDI: u16 = 4;
 const SUB_DLY: u16 = 5;
 const SUB_NOP: u16 = 6;
+/// Sub-opcode 7 holds LD and ST. Bit 11 selects the store, and bit 7 must be zero.
+const SUB_MEM: u16 = 7;
+const MEM_STORE_BIT: u16 = 0x0800;
+const MEM_ZERO_BIT: u16 = 0x0080;
 
 /// Starts a control word: sets bit 15 and places the sub-opcode in bits 14:12.
 const fn ctrl(sub: u16) -> u16 {
@@ -186,6 +192,16 @@ pub enum Instr {
         reg: u8,
         imm: u8,
     },
+    /// Loads data memory word `addr` into `reg`. The register keeps the low bits of the word.
+    Load {
+        reg: u8,
+        addr: u8,
+    },
+    /// Stores `reg`, zero-extended, into data memory word `addr`.
+    Store {
+        reg: u8,
+        addr: u8,
+    },
     /// Stalls EX for one cycle more than `cycles`, so an encoded zero still takes one cycle.
     Dly {
         cycles: u16,
@@ -242,6 +258,17 @@ impl Instr {
             Instr::Ldi { reg, imm } => {
                 ctrl(SUB_LDI) | try_const!(fits("register", reg as u32, 3)) << 9 | imm as u16
             }
+            Instr::Load { reg, addr } => {
+                ctrl(SUB_MEM)
+                    | try_const!(fits("register", reg as u32, 3)) << 8
+                    | try_const!(fits("address", addr as u32, 7))
+            }
+            Instr::Store { reg, addr } => {
+                ctrl(SUB_MEM)
+                    | MEM_STORE_BIT
+                    | try_const!(fits("register", reg as u32, 3)) << 8
+                    | try_const!(fits("address", addr as u32, 7))
+            }
             Instr::Dly { cycles } => {
                 ctrl(SUB_DLY) | try_const!(fits("DLY count", cycles as u32, 12))
             }
@@ -294,7 +321,19 @@ pub const fn decode(word: u16) -> Result<Instr, IllegalWord> {
             cycles: word & 0x0FFF,
         },
         SUB_NOP => Instr::Nop,
-        _ => return Err(IllegalWord(word)),
+        // Sub-opcode 7 is the last value of the 3-bit field, so it is the only one left for this arm.
+        _ => {
+            if word & MEM_ZERO_BIT != 0 {
+                return Err(IllegalWord(word));
+            }
+            let reg = three_bits(word, 8) as u8;
+            let addr = (word & 0x7F) as u8;
+            if word & MEM_STORE_BIT != 0 {
+                Instr::Store { reg, addr }
+            } else {
+                Instr::Load { reg, addr }
+            }
+        }
     };
     Ok(instr)
 }
@@ -319,6 +358,9 @@ mod tests {
             Ok(0x8000)
         );
         assert_eq!(Instr::Wait { high: true, pin: 0 }.encode(), Ok(0xB800));
+        assert_eq!(Instr::Load { reg: 1, addr: 5 }.encode(), Ok(0xF105));
+        assert_eq!(Instr::Store { reg: 1, addr: 5 }.encode(), Ok(0xF905));
+        assert_eq!(Instr::Load { reg: 0, addr: 69 }.encode(), Ok(0xF045));
         assert_eq!(
             Instr::Alu {
                 op: AluOp::Add,
@@ -367,6 +409,12 @@ mod tests {
                 all.push(Instr::Wait { high, pin });
             }
         }
+        for reg in 0..8 {
+            for addr in 0..MEM_WORDS as u8 {
+                all.push(Instr::Load { reg, addr });
+                all.push(Instr::Store { reg, addr });
+            }
+        }
         all.push(Instr::Dly { cycles: 0xFFF });
         all.push(Instr::Nop);
 
@@ -390,16 +438,22 @@ mod tests {
 
     #[test]
     fn reserved_fields_are_illegal() {
-        for word in [0x0E00, 0x0140, 0x8E00, 0xF000] {
+        for word in [0x0E00, 0x0140, 0x8E00, 0xF080, 0xF880] {
             assert_eq!(decode(word), Err(IllegalWord(word)), "word {word:04X}");
         }
     }
 
     #[test]
+    fn memory_words_select_load_or_store_by_bit_eleven() {
+        assert_eq!(decode(0xF105), Ok(Instr::Load { reg: 1, addr: 5 }));
+        assert_eq!(decode(0xF905), Ok(Instr::Store { reg: 1, addr: 5 }));
+    }
+
+    #[test]
     fn illegal_word_message_names_the_word() {
         assert_eq!(
-            IllegalWord(0xF000).to_string(),
-            "illegal instruction 0xF000"
+            IllegalWord(0x8E00).to_string(),
+            "illegal instruction 0x8E00"
         );
     }
 
@@ -440,6 +494,10 @@ mod tests {
             (Instr::Wait { high: true, pin: 8 }, "pin", 8, 3),
             (Instr::Ldi { reg: 8, imm: 0 }, "register", 8, 3),
             (Instr::Dly { cycles: 4096 }, "DLY count", 4096, 12),
+            (Instr::Load { reg: 8, addr: 0 }, "register", 8, 3),
+            (Instr::Load { reg: 0, addr: 128 }, "address", 128, 7),
+            (Instr::Store { reg: 8, addr: 0 }, "register", 8, 3),
+            (Instr::Store { reg: 0, addr: 128 }, "address", 128, 7),
         ];
         for (instr, field, value, bits) in cases {
             assert_eq!(

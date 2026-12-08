@@ -6,7 +6,7 @@
 mod common;
 
 use common::loaded_cpu;
-use protocol_emulator::cpu::{Cpu, Trap};
+use protocol_emulator::cpu::{Access, Cpu, Trap};
 use protocol_emulator::isa::{AluOp, Cond, Dst, IMEM_WORDS, Instr, Src};
 
 /// Holds a program that leaves Z=1 and C=0, so a jump test can depend on Z alone.
@@ -48,6 +48,16 @@ fn steps(cpu: &mut Cpu<2>, n: usize) {
     for _ in 0..n {
         cpu.step().expect("no trap expected");
     }
+}
+
+/// Runs `n` cycles and returns the memory accesses they made, in order.
+fn accesses<const SLICES: usize>(cpu: &mut Cpu<SLICES>, n: usize) -> Vec<Access> {
+    (0..n)
+        .filter_map(|_| {
+            cpu.step().expect("no trap expected");
+            cpu.last_access()
+        })
+        .collect()
 }
 
 /// Returns the output pins after `cycles` cycles with `pins_in` on the input, so a test checks the
@@ -337,8 +347,80 @@ fn taken_jump_skips_instructions_on_zero_flag() {
 }
 
 #[test]
+fn memory_starts_zeroed() {
+    let mut cpu = cpu_with(&[Instr::Load { reg: 1, addr: 9 }, Instr::Out { reg: 1 }]);
+    assert_eq!(accesses(&mut cpu, 8), [Access::Load { addr: 9, value: 0 }]);
+    assert_eq!(cpu.reg(1), 0);
+    assert_eq!(cpu.pins_out(), 0);
+}
+
+#[test]
+fn store_is_forwarded_from_mem_and_loaded_back() {
+    let mut cpu = cpu_with(&[
+        Instr::Ldi { reg: 1, imm: 0x5A },
+        Instr::Store { reg: 1, addr: 3 },
+        Instr::Load { reg: 2, addr: 3 },
+        Instr::Out { reg: 2 },
+    ]);
+    assert_eq!(
+        accesses(&mut cpu, 8),
+        [
+            Access::Store {
+                addr: 3,
+                value: 0x5A
+            },
+            Access::Load {
+                addr: 3,
+                value: 0x5A
+            },
+        ]
+    );
+    assert_eq!(cpu.pins_out(), 0x5A);
+}
+
+#[test]
+fn load_wins_over_an_ldi_still_in_mem_to_the_same_register() {
+    let mut cpu = cpu_with(&[
+        Instr::Ldi { reg: 1, imm: 0x5A },
+        Instr::Store { reg: 1, addr: 3 },
+        Instr::Ldi { reg: 3, imm: 0x11 },
+        Instr::Load { reg: 3, addr: 3 },
+        Instr::Out { reg: 3 },
+    ]);
+    steps(&mut cpu, 10);
+    assert_eq!(cpu.reg(3), 0x5A);
+    assert_eq!(cpu.pins_out(), 0x5A);
+}
+
+#[test]
+fn ldi_after_a_load_to_the_same_register_wins() {
+    let mut cpu = cpu_with(&[
+        Instr::Ldi { reg: 1, imm: 0x5A },
+        Instr::Store { reg: 1, addr: 3 },
+        Instr::Load { reg: 3, addr: 3 },
+        Instr::Ldi { reg: 3, imm: 0x11 },
+        Instr::Out { reg: 3 },
+    ]);
+    steps(&mut cpu, 10);
+    assert_eq!(cpu.reg(3), 0x11);
+    assert_eq!(cpu.pins_out(), 0x11);
+}
+
+#[test]
+fn out_event_is_reported_in_the_cycle_it_reaches_mem() {
+    let mut cpu = cpu_with(&[Instr::Ldi { reg: 1, imm: 7 }, Instr::Out { reg: 1 }]);
+    let outs: Vec<u8> = (0..8)
+        .filter_map(|_| {
+            cpu.step().expect("no trap expected");
+            cpu.last_out()
+        })
+        .collect();
+    assert_eq!(outs, [7]);
+}
+
+#[test]
 fn illegal_instruction_traps_at_fetch_address() {
-    let mut cpu = loaded_cpu(&[0xF000]);
+    let mut cpu = loaded_cpu(&[0x8E00]);
     let trap = (0..5)
         .find_map(|_| cpu.step().err())
         .expect("trap within 5 cycles");
@@ -346,7 +428,7 @@ fn illegal_instruction_traps_at_fetch_address() {
         trap,
         Trap {
             pc: 0,
-            word: 0xF000
+            word: 0x8E00
         }
     );
     assert_eq!(cpu.step(), Err(trap), "machine stays halted");
@@ -358,7 +440,7 @@ fn older_instructions_retire_before_trap() {
         word(Instr::Ldi { reg: 1, imm: 6 }),
         word(Instr::Out { reg: 1 }),
         word(Instr::Ldi { reg: 3, imm: 9 }),
-        0xF000,
+        0x8E00,
     ]);
     let trap = (0..10)
         .find_map(|_| cpu.step().err())
@@ -371,7 +453,7 @@ fn older_instructions_retire_before_trap() {
 
 #[test]
 fn run_executes_cycles_and_reports_the_trap() {
-    let mut cpu = loaded_cpu(&[0xE000, 0xF000]);
+    let mut cpu = loaded_cpu(&[0xE000, 0x8E00]);
     assert_eq!(cpu.run(2), Ok(()));
     assert_eq!(cpu.cycles(), 2);
     assert_eq!(cpu.pc(), 2);
@@ -379,7 +461,7 @@ fn run_executes_cycles_and_reports_the_trap() {
         cpu.run(10),
         Err(Trap {
             pc: 1,
-            word: 0xF000
+            word: 0x8E00
         })
     );
 }
@@ -388,9 +470,9 @@ fn run_executes_cycles_and_reports_the_trap() {
 fn trap_message_names_word_and_address() {
     let trap = Trap {
         pc: 4,
-        word: 0xF000,
+        word: 0x8E00,
     };
-    assert_eq!(trap.to_string(), "illegal instruction 0xF000 at pc 0x04");
+    assert_eq!(trap.to_string(), "illegal instruction 0x8E00 at pc 0x04");
 }
 
 #[test]

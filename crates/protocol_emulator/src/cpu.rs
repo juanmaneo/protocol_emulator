@@ -7,7 +7,9 @@
 //! `mem_wb` is written back in WB. Stages read their input latch and write the
 //! output latch, so all stages see the state from the start of the cycle.
 
-use crate::isa::{AluOp, Cond, Dst, IMEM_WORDS, IllegalWord, Instr, NOP_WORD, Src, decode};
+use crate::isa::{
+    AluOp, Cond, Dst, IMEM_WORDS, IllegalWord, Instr, MEM_WORDS, NOP_WORD, Src, decode,
+};
 use crate::slice::Datapath;
 
 /// An illegal instruction reached EX. The machine halts.
@@ -27,6 +29,15 @@ pub struct ProgramTooLong {
 }
 
 type RegWrite = (u8, u32);
+
+/// Describes a data memory access made in one cycle, which the events output reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Access {
+    /// Reads word `addr`. `value` is the whole 32-bit word, before the register keeps its low bits.
+    Load { addr: u8, value: u32 },
+    /// Writes `value` to word `addr`, zero-extended to 32 bits.
+    Store { addr: u8, value: u32 },
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Fetched {
@@ -99,6 +110,12 @@ pub struct Cpu<const SLICES: usize> {
     delay_left: Option<u16>,
     cycles: u64,
     trap: Option<Trap>,
+    /// Holds the data memory, which is ideal: every access completes in its EX cycle.
+    mem: [u32; MEM_WORDS],
+    /// Holds the pin value that the last cycle drove in MEM, if any.
+    out_written: Option<u8>,
+    /// Holds the memory access that the last cycle made in EX, if any.
+    access: Option<Access>,
 }
 
 impl<const SLICES: usize> Default for Cpu<SLICES> {
@@ -127,6 +144,9 @@ impl<const SLICES: usize> Cpu<SLICES> {
             delay_left: None,
             cycles: 0,
             trap: None,
+            mem: [0; MEM_WORDS],
+            out_written: None,
+            access: None,
         }
     }
 
@@ -169,6 +189,16 @@ impl<const SLICES: usize> Cpu<SLICES> {
         self.cycles
     }
 
+    /// Returns the pin value that the last cycle drove in MEM, or `None` if no OUT reached MEM.
+    pub const fn last_out(&self) -> Option<u8> {
+        self.out_written
+    }
+
+    /// Returns the data memory access that the last cycle made in EX, or `None` if it made none.
+    pub const fn last_access(&self) -> Option<Access> {
+        self.access
+    }
+
     /// Returns register `reg` as one word, so a test can read it without knowing the slice layout.
     pub const fn reg(&self, reg: u8) -> u32 {
         self.dp.read_reg(reg)
@@ -199,6 +229,8 @@ impl<const SLICES: usize> Cpu<SLICES> {
     /// Runs one clock cycle. Once a trap has halted the machine, every further call returns that
     /// trap.
     pub const fn step(&mut self) -> Result<(), Trap> {
+        self.out_written = None;
+        self.access = None;
         if let Some(trap) = self.trap {
             return Err(trap);
         }
@@ -211,6 +243,7 @@ impl<const SLICES: usize> Cpu<SLICES> {
         // MEM drives the output pins and passes the register write on to WB.
         if let Some(pin) = ex_mem.pin_out {
             self.pins_out = pin;
+            self.out_written = Some(pin);
         }
         self.mem_wb = ex_mem.wb;
 
@@ -327,6 +360,23 @@ impl<const SLICES: usize> Cpu<SLICES> {
                 wb: Some((reg, (imm as u32) & self.dp.mask())),
                 pin_out: None,
             }),
+            Instr::Load { reg, addr } => {
+                let value = self.mem[addr as usize];
+                self.access = Some(Access::Load { addr, value });
+                // The register is written now, so an older write to it still waiting in MEM is
+                // dropped. Otherwise that write would land in WB after this load.
+                if matches!(self.mem_wb, Some((older, _)) if older == reg) {
+                    self.mem_wb = None;
+                }
+                self.dp.write_reg(reg, value & self.dp.mask());
+                Exec::Done(Pending::IDLE)
+            }
+            Instr::Store { reg, addr } => {
+                let value = self.operand(reg, ex_mem);
+                self.mem[addr as usize] = value;
+                self.access = Some(Access::Store { addr, value });
+                Exec::Done(Pending::IDLE)
+            }
             Instr::Dly { cycles } => {
                 let left = match self.delay_left {
                     Some(left) => left,

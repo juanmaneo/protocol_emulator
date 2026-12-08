@@ -18,8 +18,11 @@ inline constexpr std::uint16_t kJmpZero = 0x8000;    // JMP 0
 // Holds the words of examples/trap.hex.
 inline constexpr std::uint16_t kLdiR3Five = 0xC605;  // LDI R3, 5
 inline constexpr std::uint16_t kOutR3 = 0x9600;      // OUT R3
-// Sub-opcode 7 is illegal, so the machine traps when this word reaches EX.
-inline constexpr std::uint16_t kIllegalWord = 0xF000;
+// JMP condition 7 is illegal, so the machine traps when this word reaches EX.
+inline constexpr std::uint16_t kIllegalWord = 0x8E00;
+// Sub-opcode 7 is load or store in the Rust model. This model has no data memory, so it decodes
+// the word as illegal, and the command line refuses any program that contains it.
+inline constexpr std::uint16_t kLoadR1Five = 0xF105;  // LD R1, 5
 
 // Holds other words that the decoder tests use. Several are illegal or have unused bits set.
 inline constexpr std::uint16_t kAddAbRam = 0x028A;     // add ab, ram, r1, r2
