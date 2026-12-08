@@ -137,12 +137,14 @@ module tb_br_efpga_client;
   int          stall_count = 0;
   logic [22:0] last_cmd = '0;
   logic [15:0] expect_rsp = '0;
+  logic        wait_rsp = 1'b0;
   logic        pending = 1'b0;
   logic        stalled = 1'b0;
   logic [22:0] held_req = '0;
 
   always @(posedge clk) begin
     if (!rst_n) begin
+      wait_rsp = 1'b0;
       pending = 1'b0;
       stalled = 1'b0;
     end else begin
@@ -154,7 +156,7 @@ module tb_br_efpga_client;
         $display("FAIL response data %h want %h", rsp_data, expect_rsp);
         errors++;
       end
-      if (pending && f_req_valid) begin
+      if ((wait_rsp || pending) && f_req_valid) begin
         $display("FAIL second request while a response is pending");
         errors++;
       end
@@ -173,14 +175,17 @@ module tb_br_efpga_client;
       if (f_req_valid && req_ready[CLIENT]) begin
         accepts++;
         last_cmd = {f_req_write, f_req_addr, f_req_wdata};
-        // A write response is the word before the write.
-        expect_rsp = model[f_req_addr];
+        // The SRAM is write-through, so a write responds with the word it wrote. A read responds
+        // with the word committed before its grant.
+        expect_rsp = f_req_write ? f_req_wdata : model[f_req_addr];
       end
       for (int c = 0; c < 4; c++) begin
         if (req_valid[c] && req_ready[c] && req_write[c]) model[req_addr[c]] = req_wdata[c];
       end
 
-      pending = f_req_valid && req_ready[CLIENT];
+      // The response is two cycles after the grant, so it is checked one cycle after wait_rsp.
+      pending = wait_rsp;
+      wait_rsp = f_req_valid && req_ready[CLIENT];
       stalled = f_req_valid && !req_ready[CLIENT];
       held_req = {f_req_write, f_req_addr, f_req_wdata};
     end
@@ -207,6 +212,9 @@ module tb_br_efpga_client;
     #1;
     c0_valid = 1'b0;
     c0_write = 1'b0;
+    // The response is two cycles after the grant.
+    @(posedge clk);
+    #1;
     if (rsp_valid[0] !== 1'b1) begin
       $display("FAIL bench client response missing");
       errors++;
@@ -331,15 +339,15 @@ module tb_br_efpga_client;
 
     for (int i = 0; i < 64; i++) sram_access(1'b1, 6'(i), 16'(16'hA500 ^ (i * 16'h0107)), want);
 
-    // Uncontended write then read-back: busy for exactly two cycles each.
-    transact("write", wr(6'd5, 16'h1234), 1'b0, 16'h0000, 2);
+    // Uncontended write then read-back: busy for exactly three cycles each.
+    transact("write", wr(6'd5, 16'h1234), 1'b0, 16'h0000, 3);
     want = expect_rsp;
-    if (want !== (16'hA500 ^ 16'(5 * 16'h0107))) begin
-      $display("FAIL write response %h is not the old word", want);
+    if (want !== 16'h1234) begin
+      $display("FAIL write response %h is not the written word", want);
       errors++;
     end
     sram_check("write", 6'd5, 16'h1234);
-    transact("read", rd(6'd5), 1'b0, want, 2);
+    transact("read", rd(6'd5), 1'b0, want, 3);
     if (expect_rsp !== 16'h1234) begin
       $display("FAIL read response %h want 1234", expect_rsp);
       errors++;
@@ -354,8 +362,8 @@ module tb_br_efpga_client;
     end
 
     // go rising with the last command bit uses the full command.
-    transact("go with last bit", wr(6'd6, 16'hBEEF), 1'b1, 16'h0000, 2);
-    transact("read after go with last bit", rd(6'd6), 1'b1, expect_rsp, 2);
+    transact("go with last bit", wr(6'd6, 16'hBEEF), 1'b1, 16'h0000, 3);
+    transact("read after go with last bit", rd(6'd6), 1'b1, expect_rsp, 3);
     if (expect_rsp !== 16'hBEEF) begin
       $display("FAIL go with last bit read %h want BEEF", expect_rsp);
       errors++;
@@ -437,7 +445,7 @@ module tb_br_efpga_client;
       end
       shift = 1'b0;
       bit_in = 1'b0;
-      if (cycles < 2 || (pass == 1 && cycles < 3)) begin
+      if (cycles < 3 || (pass == 1 && cycles < 4)) begin
         $display("FAIL busy pass %0d: busy for only %0d cycles", pass, cycles);
         errors++;
       end
@@ -516,7 +524,7 @@ module tb_br_efpga_client;
       $display("FAIL after reset: issued %h want a read of address 0", last_cmd);
       errors++;
     end
-    transact("after reset", rd(6'd5), 1'b0, model[0], 2);
+    transact("after reset", rd(6'd5), 1'b0, model[0], 3);
 
     if (responses != accepts) begin
       $display("FAIL %0d requests but %0d responses", accepts, responses);

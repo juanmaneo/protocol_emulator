@@ -143,19 +143,24 @@ The checks that `sv_check.sh` runs:
 
 1. No `negedge` in `rtl/`, `tb/` or `tiny_tapeout/`. Every state change is on the rising edge of
    `clk`, so the netlist matches the RTL without a falling-edge timing path.
-2. Verilator lint with `-Wall`, for the core, the wrapper, `br_efpga`, `br_sram`, `br_sram_arbiter`,
-   `br_efpga_client`, `br_sram_macro` and `br_bridge` (the last two against the macro lint stub),
-   `br_cache`, `etpu`, `etpu_port`, `etpu_dual`, `br_etpu_grid`, `pe_cache`, `pe_cache_bridge`
-   and `pe_cache_hier` (bridge-containing modules against the macro lint stub). `br_bridge` includes
-   the arbiter, the cache and the eFPGA client.
+2. Verilator lint with `-Wall`, for the core, wrapper and `pe_cpu32` (the core at eight slices),
+   `br_efpga`, `br_sram`, `br_sram_arbiter`, `br_efpga_client`, `br_sram_macro` and `br_bridge`
+   (bridge/macro modules against the macro lint stub), `br_cache`, `etpu` at accumulator widths
+   32, 8 and 24, `etpu_port`, `etpu_dual`, `br_etpu_grid`, `pe_cache`, `pe_cache_bridge` and
+   `pe_cache_hier`.
 3. Yosys `synth` followed by `check -assert`, which fails on structural problems such as
-   multiple drivers or combinational loops. It runs on the same modules as the lint, except
-   `br_sram` and `br_sram_macro`, which are linted only (`br_sram` is synthesized inside `br_efpga`).
+   multiple drivers or combinational loops. It runs on the linted RTL modules except `br_sram`,
+   `br_sram_macro`, and the extra eTPU parameter configurations: those are linted only (`br_sram`
+   is synthesized inside `br_efpga`); `etpu` is synthesized at its default `ACC_W = 32`.
 4. Icarus Verilog simulation of the core testbench (`tb/tb_protocol_emulator.sv`) and the
    wrapper testbench, on the same programs and pin patterns as the cross-model traces. The
    core's stdout and stderr must match the Rust CLI byte for byte. The exit status is inferred
    from stderr, because `vvp` always exits 0. The wrapper loads the program through its byte
-   loader, and its stdout must match too.
+   loader, and its stdout must match too. The eight-slice `pe_cpu32` testbench must print `PASS`,
+   and traces for every example and pin pattern must match `protocol_emulator --slices 8`. Without
+   `+HEX`, its directed checks exercise cross-byte carry/borrow and shifts, full-width zero flags,
+   Q, branches, `IN`/`LDI` extension and low-byte `OUT`; trace comparisons check visible outputs,
+   not internal state.
 5. Icarus simulation of the bridge testbench (`tb/tb_bridge.sv`). It loads an XOR configuration
    into the fabric, checks all four input pairs, then loads a configuration that uses the
    fabric's internal ports (a registered LUT reading `int_in[0]`, `int_in[1]` routed to an
@@ -163,11 +168,12 @@ The checks that `sv_check.sh` runs:
    over all 16 input combinations. It then writes and reads back one SRAM word. It must print
    `PASS`.
 
-6. Icarus simulation of the eTPU testbench (`tb/tb_etpu.sv`) on every `crates/etpu/tests/vectors/*.ops`.
-   The Rust CLI writes the operations and the expected `{valid, data}` words with `--hex`, and
-   the testbench must match every clock. The vectors cover the matmul, the INT8 extremes and ReLU.
-   The 32-bit accumulator wrap (133,200 streams) is checked by the Rust model test and the Marlin
-   test, not by a vector.
+6. Icarus simulation of the eTPU testbench (`tb/tb_etpu.sv`) on every
+   `crates/etpu/tests/vectors/*.ops` at `ACC_W = 32` and every
+   `crates/etpu/tests/vectors/acc24/*.ops` at `ACC_W = 24`. The Rust CLI writes operations and
+   expected `{valid, data}` words with `--hex`; the testbench must match every clock. These vector
+   sets cover matmul, INT8 extremes, ReLU, and 24-bit wrap. The 32-bit accumulator wrap (133,200
+   streams) remains checked by the Rust model and Marlin tests.
 
 7. Icarus simulation of the wired bridge testbench (`tb/tb_br_bridge.sv`), with `-DFUNCTIONAL`
    and the PDK's macro models from `target/pdk`. It checks that reset blocks grants and
@@ -183,12 +189,12 @@ The checks that `sv_check.sh` runs:
    reset. The fabric outputs must hold through the SRAM traffic. It must print `PASS`.
 8. Icarus simulation of the bridge cache testbench (`tb/tb_br_cache.sv`). `br_cache` with
    `LINES = 4` is arbiter client 0, against `br_sram_arbiter` and `br_sram`; the bench drives
-   client 1 as another writer. It checks read misses (two cycles, one SRAM access), read hits
-   (one cycle, none), write-through on a write hit, its own snoop ignored, invalidation on another
-   client's write, another client's write to a different word on the same line (the line stays
-   valid), write misses that do not allocate,
-   conflict eviction, a refill that coincides with another client's write to the same word, and
-   reset invalidating every line. It must print `PASS`.
+   client 1 as another writer. Latencies are counted from the acceptance edge: a read hit responds
+   in 2 cycles, while an immediate-grant miss or write responds in 3. The bench also checks
+   write-through on a write hit, its own snoop ignored, invalidation on another client's write,
+   another client's write to a different word on the same line (the line stays valid), write misses
+   that do not allocate, conflict eviction, a refill racing another client's write to the same
+   word, and reset invalidating every line. It must print `PASS`.
 9. Icarus simulation of the eTPU operand port testbench (`tb/tb_etpu_port.sv`). `etpu_port` is
    arbiter client 2, with `br_sram_arbiter`, `br_sram` and `etpu`. Client 0 is the bench's SRAM
    port, and clients 1 and 3 issue random background reads. A monitor checks one request
@@ -201,7 +207,7 @@ The checks that `sv_check.sh` runs:
 10. Icarus simulation of the eFPGA SRAM client testbench (`tb/tb_br_efpga_client.sv`), after the
     lint and synthesis of `br_efpga_client` alone. The adapter is client 3 of `br_sram_arbiter`
     with `br_sram`; the bench's own SRAM port is client 0, and background readers are clients 1
-    and 2. It checks 23-bit commands and MSB-first responses, `busy` for exactly two cycles
+    and 2. It checks 23-bit commands and MSB-first responses, `busy` for exactly three cycles
     without contention, `go` rising with the last command bit, random contended traffic, a held
     `go` issuing once, shifts and `go` edges ignored while busy, a repeated command, and a reset
     before the grant. It must print `PASS`.
@@ -209,9 +215,10 @@ The checks that `sv_check.sh` runs:
     `-DFUNCTIONAL` and the PDK's macro models, after the lint and synthesis of `pe_cache`,
     `pe_cache_bridge` and `pe_cache_hier`. `pe_cache_hier` with its default 1/2/4 lines drives
     client 0 of four real `br_bridge` instances, and the bench drives clients 1 and 2 as foreign
-    writers. Directed tests check exact values and latencies (L1 hit 1 cycle, L2 hit 2, L3 hit 3,
-    a hit in the bridge cache 5, a cold miss 8, a write 8), conflict eviction, write hits and
-    misses, a foreign write racing a cold fill at every edge, four foreign writes in one cycle, and
+    writers. Latencies are counted from the CPU request acceptance edge. Directed tests check exact
+    values and latencies (L1/L2/L3 hit 1/2/3 cycles; bridge-cache hit 7; low-hit/high-miss 8;
+    low-miss/high-hit 9; cold miss and write 10), conflict eviction, write hits and misses, a
+    foreign write racing a cold fill at every edge, four foreign writes in one cycle, and
     reset. A checker compares every L1 copy and every L2 copy each cycle; two forced disagreements
     check that a dropped slice stalls the hierarchy until reset and that a held L2 still
     completes. 4,000 random operations (seed `32'h5eed_cace`) with random foreign writes are
@@ -222,8 +229,11 @@ The checks that `sv_check.sh` runs:
 12. Icarus simulation of the four-bridge, four-eTPU grid (`tb/tb_br_etpu_grid.sv`), with
     `-DFUNCTIONAL` and the PDK's macro models, after lint and synthesis of `etpu_dual` and
     `br_etpu_grid` (the latter against the macro lint stub). It checks solo jobs for each eTPU and
-    each `sel`, with exact latency 18 + 3 × `stream_count` cycles and zero stalls; all four eTPUs
-    running concurrently; and random CPU traffic on all four bridges. Cache coherence checks cover
+    each `sel`, with the exact latency derived by the bench as
+    `2 + n + 2 × (read_lat + 1) + (6 + n) × (SRAM_LAT + 1)` cycles, where `SRAM_LAT = 2`, `n` is
+    the stream count, and `read_lat` is measured from a `READ` operation to `out_valid`. Latency is
+    counted from the job-start edge to `done`; the test also checks zero stalls, all four eTPUs
+    running concurrently, and random CPU traffic on all four bridges. Cache coherence checks cover
     eTPU result writes, including a refill racing a write. It also runs 16 random rounds. It must
     print `PASS`.
 
@@ -233,8 +243,10 @@ the Rust and RTL trap behaviour is in [isa.md](isa.md), section 5.
 
 ## SRAM
 
-The bridge SRAM model (`rtl/br_sram.sv`) is a 64 × 16 single-port memory with a one-cycle read.
-The hardware version is `rtl/br_sram_macro.sv`, a wrapper around the IHP macro
+The bridge SRAM model (`rtl/br_sram.sv`) is a 64 × 16 single-port memory with a registered read.
+The arbiter's client interface returns data two cycles after grant (grant cycle `g`, response in
+`g+2`); the bridge cache adds its own acceptance-to-response latency. The hardware version is
+`rtl/br_sram_macro.sv`, a wrapper around the IHP macro
 `RM_IHPSG13_1P_64x16_c2`. The wrapper maps `ce` onto `A_MEN` and `A_REN`, `we` onto `A_WEN`,
 and ties `A_DLY` high.
 
@@ -253,8 +265,10 @@ What is checked:
   `A_WEN`, and a mandatory `A_DLY` tied to 1.
 - The slow corner (1.08 V, 125 °C) gives clock to data out of about 4.9 to 5.1 ns (from the PDK
   datasheet and liberty; not re-checked here). The setup and hold arcs on the address, data and
-  enable pins are small or negative. At the 50 MHz working target (20 ns period) the read fits in
-  one cycle, with the caveat that the worst path is only known after place and route.
+  enable pins are small or negative. At the 20 ns period of the earlier runs the read took about
+  a quarter of the cycle (derived: 4.9 to 5.1 ns is 24.5% to 25.5% of 20 ns). At the 10.4 ns
+  target it takes about half (derived: 47% to 49% of 10.4 ns), which is why the bridge registers
+  the SRAM read. The worst path is only known after place and route.
 - `tb/tb_br_sram_macro.sv` runs random reads and writes through `br_sram` and through the
   wrapper, with the PDK's functional core in place of the macro. The outputs must match on every
   cycle. It prints `PASS` when they do. `scripts/sv_check.sh` runs it, and it needs the PDK in
@@ -274,8 +288,9 @@ What is checked:
 `rtl/br_efpga.sv` with `N_EXT = 8`, `N_LUT = 8`, `N_OUT = 8` was hardened alone with
 LibreLane 3.1.0.dev4 and the older CMOS5L PDK snapshot `89d42ee6`. This is historical run data
 (see [Tiny Tapeout](#tiny-tapeout)). The run used 20 ns, and the config is
-`scripts/librelane/br_efpga.json`. The run is in `target/librelane/runs/br_efpga`. The post-route
-check is `scripts/librelane/br_efpga_sta.tcl`.
+`scripts/librelane/br_efpga.json`, which now targets 10.4 ns and 85% density. The run has not been
+redone. The run is in `target/librelane/runs/br_efpga`. The post-route check is
+`scripts/librelane/br_efpga_sta.tcl`.
 
 | Metric | Result |
 | --- | ---: |
@@ -302,8 +317,19 @@ internal outputs). The fabric then had 17 bus lines and 336 configuration bits; 
 client (`br_efpga_client`, arbiter client 3), the arbiter (`br_sram_arbiter`), the 2-line CPU cache
 (`br_cache`, client 0) and `br_sram_macro` with the real CMOS5L 64 × 16 macro (its LEF, GDS and
 liberty, not the stub). Run it with `scripts/librelane/br_bridge_harden.sh <tag>`; scratch goes under
-`target/tmp`. Timing uses `scripts/librelane/br_bridge.sdc`: one 50 MHz clock, 4 ns input and output
-delay (20% of the period), a 6 fF output load and the liberty max fanout of 8.
+`target/tmp`. Timing uses `scripts/librelane/br_bridge.sdc`: one clock, input and output
+delay of 20% of the period, a 6 fF output load and the liberty max fanout of 8. The `A7` run
+below used 20 ns. The config now targets 10.4 ns and 85% density, and the run has not been
+redone. Its worst setup path was input to output (`ext_in[3]` to `ext_out[7]`, +5.93 ns at
+20 ns). That path has 60% of the period less the 0.25 ns clock uncertainty, so with the same path
+delay (5.82 ns, derived) its slack at 10.4 ns would be about +0.17 ns (derived: 5.93 − 0.6 × 9.6).
+That is a thin margin. The flow re-places and repairs at each period, so it is not a prediction.
+In the A7 slow-corner setup report, 911 of the 914 listed paths start at an input port, so the
+report does not show the worst register-to-register setup slack at 20 ns, and none is derived for
+10.4 ns. The input delay falls from 4.0 ns to 2.08 ns (derived: 0.2 × 10.4 ns), which cuts
+input-to-register hold slack by about 1.9 ns (derived). The worst hold path at 20 ns (+0.116 ns,
+fast corner) was register-to-register. The 20 ns hold reports list no path that starts at an input
+port, so input-to-register hold slack is not in the record, and the rerun must check it.
 
 Current result, run `br_bridge_A7` (LibreLane 3.1.0.dev8, PDK `e73adb40`):
 
@@ -347,8 +373,9 @@ The flow log keeps two kinds of warning:
 
 `rtl/etpu.sv` was hardened alone with LibreLane 3.1.0.dev4 and the older CMOS5L PDK snapshot
 `89d42ee6`. This is historical run data (see [Tiny Tapeout](#tiny-tapeout)). The config is
-`scripts/librelane/etpu.json`, with 20 ns, the same utilization and density as the bridge, and
-KLayout DRC on. The run is in `target/librelane/runs/etpu`, and the log is `target/librelane/etpu.log`.
+`scripts/librelane/etpu.json`. The run used 20 ns, 40% core utilization and 60% placement density,
+with KLayout DRC on. The config now targets 10.4 ns and 85% density, and the run has not been
+redone. The run is in `target/librelane/runs/etpu`, and the log is `target/librelane/etpu.log`.
 
 | Metric | Result |
 | --- | ---: |
@@ -386,9 +413,11 @@ Run time is not recorded in this repository.
 
 This result used the older LibreLane 3.1.0.dev4 and PDK snapshot `89d42ee6`, so it is historical
 (see [Tiny Tapeout](#tiny-tapeout)). The `build` and `precheck` were reported as passing for the
-8 × 4 IHP CMOS5L target, with a 20 ns clock period from the resolved project config. No log or
-report is in this checkout (`target/tt-support-tools/precheck/reports` is empty). The values are
-recorded here so they stay available after a cleanup.
+8 × 4 IHP CMOS5L target, with a 20 ns clock period and 60% density from the resolved project
+config. The config now targets 10.4 ns and 85%, and the run has not been redone; see the Clock
+entry in [STATUS](STATUS.md#hardware-not-built) for what the 9.304 ns slack below implies at
+10.4 ns. No log or report is in this checkout (`target/tt-support-tools/precheck/reports` is
+empty). The values are recorded here so they stay available after a cleanup.
 
 | Metric | Result |
 | --- | ---: |

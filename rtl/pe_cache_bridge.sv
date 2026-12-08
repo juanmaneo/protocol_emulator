@@ -12,8 +12,10 @@
 // requested in the low half's response cycle when the bridge is ready then (a bridge cache read
 // hit), otherwise from the next cycle.
 //
-// The two halves are not atomic: another client may write either half between them, so a read can
-// return a low half older than its high half (see pe_cache_hier).
+// The two halves are not atomic. A single foreign write cannot tear the result, but two, one to
+// each half, can: the low write lands after the low read and before the high write, and the high
+// write lands before the high read. The result then has the old low half and the new high half
+// (see pe_cache_hier).
 module pe_cache_bridge (
     input  logic             clk,
     input  logic             rst_n,

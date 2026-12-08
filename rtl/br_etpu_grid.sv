@@ -14,9 +14,10 @@
 // index b. Their use is not decided (docs/STATUS.md, Decisions to be made).
 module br_etpu_grid #(
     parameter int N_EXT = 8,
-    parameter int N_LUT = 8,
+    parameter int N_LUT = 4,
     parameter int N_OUT = 8,
-    parameter int CPU_CACHE_LINES = 2
+    parameter int CPU_CACHE_LINES = 2,
+    parameter int ACC_W = 32
 ) (
     input  logic                 clk,
     input  logic                 rst_n,
@@ -114,7 +115,9 @@ module br_etpu_grid #(
   end
 
   for (genvar k = 0; k < 4; k++) begin : g_etpu
-    etpu_dual tpu (
+    etpu_dual #(
+        .ACC_W(ACC_W)
+    ) tpu (
         .clk,
         .rst_n,
         .start       (etpu_start[k]),

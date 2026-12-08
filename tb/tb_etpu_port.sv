@@ -157,6 +157,7 @@ module tb_etpu_port;
   logic [31:0] out_log [8];
   int          done_count = 0;
   int          stall_count = 0;
+  logic        in_flight = 1'b0;
   logic        pending = 1'b0;
   logic        stalled = 1'b0;
   logic        prev_done = 1'b0;
@@ -166,6 +167,7 @@ module tb_etpu_port;
 
   always @(posedge clk) begin
     if (!rst_n) begin
+      in_flight = 1'b0;
       pending = 1'b0;
       stalled = 1'b0;
       prev_done = 1'b0;
@@ -174,7 +176,7 @@ module tb_etpu_port;
         $display("FAIL response tag: pending=%b rsp_valid=%b", pending, rsp_valid[PORT]);
         errors++;
       end
-      if (pending && p_req_valid) begin
+      if ((pending || in_flight) && p_req_valid) begin
         $display("FAIL second request while a response is pending");
         errors++;
       end
@@ -215,7 +217,8 @@ module tb_etpu_port;
       if (done) done_count++;
       if (p_req_valid && !req_ready[PORT]) stall_count++;
 
-      pending = p_req_valid && req_ready[PORT];
+      pending = in_flight;
+      in_flight = p_req_valid && req_ready[PORT];
       stalled = p_req_valid && !req_ready[PORT];
       held_write = p_req_write;
       held_addr = p_req_addr;
@@ -240,6 +243,10 @@ module tb_etpu_port;
     #1;
     c0_valid = 1'b0;
     c0_write = 1'b0;
+    // The response is in cycle g+2, where g is the grant cycle (rtl/br_sram_arbiter.sv), so one
+    // more edge passes before it is sampled.
+    @(posedge clk);
+    #1;
     if (rsp_valid[0] !== 1'b1) begin
       $display("FAIL testbench client response missing");
       errors++;

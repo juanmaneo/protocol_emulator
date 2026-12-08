@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Timing constraints for br_bridge (PnR and signoff).
-# Single 50 MHz clock; I/O budgets are 20 % of the period on each side.
+# Single 96 MHz clock; I/O budgets are 20 % of the period on each side.
 
-set clk_period 20.0
+set clk_period 10.4
 set io_delay [expr {$clk_period * 0.2}]
 
 create_clock -name clk -period $clk_period [get_ports clk]

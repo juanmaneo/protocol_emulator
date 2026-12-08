@@ -2,7 +2,7 @@
 
 This document specifies the instruction set, pipeline and trace format of the protocol emulator. It does not depend on any implementation language or tool.
 
-Every implementation must produce byte-identical traces (see Trace format) for the same program. The programs in `examples/` are the conformance vectors.
+Every implementation must produce byte-identical traces (see Trace format) for the same program and slice count. The programs in `examples/` are the conformance vectors.
 
 The datapath is inspired by the AMD Am2901 bit-slice ALU: 4-bit slices, R/S operand selection, a function field, a destination field, and carry rippling between slices. It is **not** compatible with the Am2901 instruction set or pinout. A five-stage MIPS-style pipeline is added for branch, I/O and timing behaviour.
 
@@ -18,7 +18,7 @@ The datapath is inspired by the AMD Am2901 bit-slice ALU: 4-bit slices, R/S oper
 | pins_in | 8 bits | Read by IN, WAIT and pin conditions in EX. |
 | pins_out | 8 bits | Written by OUT in MEM. Holds its value until the next OUT. |
 
-`W = 4 * slices`, with 1 to 4 slices. The default is 2 slices (W = 8).
+`W = 4 * slices`, with 1 to 8 slices. The default is 2 slices (W = 8), the tiny CPU; 8 slices (W = 32) is the 32-bit CPU. The pins stay 8 bits at every width: OUT drives pins_out from bits 7:0 of Rn, and IN and LDI write their 8-bit value zero-extended to W bits (truncated when W = 4).
 
 ## 2. Bit-slicing
 
@@ -79,7 +79,7 @@ Bits 14:12 are the sub-opcode.
 | sub | Mnemonic | Layout (bits 11..0) | Meaning |
 | --- | --- | --- | --- |
 | 0 | `JMP cond, pin, addr` | cond[11:9] pin[8:6] addr[5:0] | Jump to `addr` if `cond` holds |
-| 1 | `OUT Rn` | reg[11:9] | Drive pins_out from Rn |
+| 1 | `OUT Rn` | reg[11:9] | Drive pins_out from Rn[7:0] |
 | 2 | `IN Rn` | reg[11:9] | Rn <- pins_in |
 | 3 | `WAIT level, pin` | level[11] pin[10:8] | Stall until pin == level |
 | 4 | `LDI Rn, imm` | reg[11:9] imm[7:0] | Rn <- imm (zero-extended) |

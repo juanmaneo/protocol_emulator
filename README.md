@@ -8,9 +8,10 @@ fixed logic.
 
 ## Design goal
 
-The name is the Russian nesting dolls (матрёшки, "Matriochki"): every level is built only from
-copies of the level below, so the design scales in width and in eFPGA and eTPU capacity. The one
-design element is a tiny 4-bit CPU. New features must justify the area they add, because every
+The name comes from Russian nesting dolls (матрёшки, "Matriochki"). The architecture grows in
+layers: 4-bit slices form 8-bit tiny CPUs; four tiny CPUs form a 32-bit CPU; four bridges and four
+eTPUs join that CPU to make a brick. Bricks are intended to connect into wider systems, though the
+inter-brick interface is still open. New features must justify the area they add, because every
 copy pays for them.
 
 ## Architecture
@@ -28,8 +29,9 @@ eTPUs at the corners.
 
 - **Bridge.** An eFPGA, a 64 × 16 SRAM, a four-client round-robin arbiter and a 2-line cache on the
   CPU's client. The SRAM is local to its bridge.
-- **eTPU.** A 2 × 2 INT8 multiply-accumulate array with 32-bit accumulators and ReLU, for
-  inference. It has no memory of its own: it streams operands from the SRAM of either of the two
+- **eTPU.** A 2 × 2 INT8 multiply-accumulate array with configurable 8–32-bit accumulators
+  (32-bit default) and ReLU for inference. It has no memory of its own: it streams operands from the
+  SRAM of either of the two
   bridges next to its corner (a job uses one bridge).
 - **Caches.** The CPU reaches a bridge through three levels, 8 L1s of 4 bits, 4 L2s of 8 bits and
   one 32-bit L3, then the bridge cache.
@@ -41,9 +43,10 @@ The detail is in [docs/architecture.md](docs/architecture.md): [levels](docs/arc
 [bridge](docs/architecture.md#bridge-block), [eTPU](docs/architecture.md#etpu),
 [caches](docs/architecture.md#cache-hierarchy) and [area](docs/architecture.md#area).
 
-Only the tiny CPU (the core and its wrapper) is in the Tiny Tapeout design in `tiny_tapeout/`
-today, and one brick does not fit the 8 × 4 tile at the target densities (derived). See
-[Status](#status).
+The Tiny Tapeout submission currently contains only the small CPU core and wrapper, not the full
+brick. The current mixed-method, pre-placement estimate is below the 85%-density reference, but it
+does not establish that the brick fits; only an integrated place-and-route run can answer that.
+See [Status](#status).
 
 ## Implementations
 

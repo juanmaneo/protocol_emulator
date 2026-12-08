@@ -7,7 +7,9 @@
 // out_data go to both ports: only the busy port's read-wait state consumes them.
 // A start is accepted on a rising edge while both ports are idle; a start edge while either is
 // busy is ignored, as in etpu_port.
-module etpu_dual (
+module etpu_dual #(
+    parameter int ACC_W = 32
+) (
     input  logic        clk,
     input  logic        rst_n,
     input  logic        start,
@@ -111,7 +113,9 @@ module etpu_dual (
       .out_data
   );
 
-  etpu tpu (
+  etpu #(
+      .ACC_W(ACC_W)
+  ) tpu (
       .clk,
       .rst_n,
       .op,

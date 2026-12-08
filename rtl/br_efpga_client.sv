@@ -17,19 +17,25 @@
 // - Shifts sampled while busy are ignored: cmd_q and rsp_q hold, and cmd_q drives the arbiter
 //   request directly. A later go without new shifts repeats the same command.
 //
-// Timing, with E the edge that samples the go rising edge and G the first edge after E at which
-// the arbiter grants (req_ready high):
+// Timing, with E the edge that samples the go rising edge, and G the edge that ends the grant cycle
+// (the first cycle after E in which req_ready is high):
 //   after E    busy and req_valid go high; the request is cmd_q.
-//   edge G     the SRAM performs the access; req_valid drops.
-//   edge G+1   the arbiter response cycle ends: rsp_q <= rsp_data and busy drops.
-// busy is high for the cycles from E to G+1: two cycles without contention, one more per cycle the
-// arbiter stalls the request (at most three with four round-robin clients). Edge G+1 still sees
-// busy, so the next shift or go is sampled on edge G+2 at the earliest. As with every arbiter
-// client, a write response is the SRAM read data of the write cycle: the word before the write.
+//   edge G     the SRAM performs the access; req_valid drops and the client waits for the response.
+//   edge G+2   the response cycle ends: rsp_q <= rsp_data and busy drops.
+// Without contention busy is high for three cycles: the grant cycle, the wait cycle and the response
+// cycle. Each cycle the grant is delayed adds one. A delay is either another client's grant, of
+// which there are at most three because each one advances the round-robin pointer toward this
+// client, or a cycle in which the bridge hides this client after a client 0 read (br_bridge).
+// Hidden cycles are never consecutive: after a client 0 read, the bridge does not accept another
+// one while this client requests (cpu_yield), so each hidden cycle is followed by a grant, and
+// there are at most four. That gives at most seven delays and ten busy cycles. The bound follows
+// from the arbiter and bridge rules; no bench sweep checks it. The client is idle from edge G+2, so
+// the next shift or go is sampled on edge G+3 at the earliest. A shift or go sampled on edge G+2 is
+// ignored. A write response is the word written, since the SRAM is write-through.
 //
 // Arbiter side, the same shape as br_cache's arb_* port (from br_sram_arbiter):
 // - req_ready is the combinational grant; the SRAM performs the access on that rising edge.
-// - rsp_valid/rsp_data are valid during the following cycle, with no backpressure.
+// - rsp_valid/rsp_data are valid two cycles after the grant cycle, with no backpressure.
 // req_valid and req_write are low in reset. req_addr and req_wdata always show cmd_q, which the
 // arbiter only uses while req_valid is high (and req_wdata only for writes).
 //

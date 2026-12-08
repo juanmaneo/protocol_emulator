@@ -11,7 +11,10 @@
 // passes if each half equals a value the word held between the acceptance edge and the response,
 // which allows a read to be ordered before or after a concurrent foreign write (and a torn
 // 32-bit read, see pe_cache_hier), but never a stale value. Directed tests without concurrent
-// foreign traffic check the exact value and the latency of each path.
+// foreign traffic check the exact value and the latency of each path. Window tests put one foreign
+// write on the word of a bridge read in the cycle after its grant (g+1) or two cycles after it
+// (g+2). The CPU read must return the old word in LAT_COLD cycles, and the next read must miss at
+// every level and at the bridge for the written half, then return the new word.
 //
 // Lockstep: every cycle the eight L1s must agree on state, readiness, responses, up requests, hit,
 // valid bits and tags, and so must the four L2s. Two directed tests force one copy to disagree and
@@ -24,16 +27,21 @@ module tb_pe_cache_hier #(
   localparam int HIST = 16;
   localparam int OP_LIMIT = 100;
   localparam int RANDOM_OPS = 4000;
-  // Latencies, in cycles from the acceptance edge (1 = the cycle right after it).
+  // Latencies, in cycles from the acceptance edge (1 = the cycle right after it). The L3 issues to
+  // the bridge in cycle LAT_L3. SRAM_RSP is the grant-to-response delay of the arbiter (its macro
+  // read is registered). A bridge cache hit responds two cycles after its accept: both hit halves
+  // take LAT_L3 + 4. For a mixed hit/miss, the first miss takes SRAM_RSP + 1 cycles after bridge
+  // accept; the second half is accepted in the low response cycle on a hit, or the next cycle after
+  // a miss. Two misses or writes each take SRAM_RSP + 1 cycles from their accept.
   localparam int LAT_L1 = 1;
   localparam int LAT_L2 = 2;
   localparam int LAT_L3 = 3;
-  localparam int LAT_BRIDGE_HIT = 5;
-  localparam int LAT_COLD = 8;
-  localparam int LAT_WRITE = 8;
-  // read_expect latency codes besides an exact count.
-  localparam int MISS = 0;
-  localparam int ANY = -1;
+  localparam int SRAM_RSP = 2;
+  localparam int LAT_BRIDGE_HIT = LAT_L3 + 4;
+  localparam int LAT_HI_MISS = LAT_L3 + 3 + SRAM_RSP;
+  localparam int LAT_LO_MISS = LAT_L3 + 4 + SRAM_RSP;
+  localparam int LAT_COLD = LAT_L3 + 3 + 2 * SRAM_RSP;
+  localparam int LAT_WRITE = LAT_COLD;
 
   logic clk = 1'b0;
   logic rst_n = 1'b0;
@@ -58,6 +66,12 @@ module tb_pe_cache_hier #(
   logic [3:0][1:0]  snoop_client;
   logic [3:0][15:0] commit_data;
 
+  // Window probes: client 0 read grants of each bridge and their word addresses, and the bridge
+  // cache's line valid bits (two lines, indexed by the half).
+  logic [3:0]       br_rd_grant;
+  logic [3:0][5:0]  br_rd_addr;
+  logic [3:0][1:0]  br_line_valid;
+
   // Foreign writers: index [b][0] is client 1 of bridge b, [b][1] client 2.
   logic                  fw_valid [4][2];
   logic [5:0]            fw_addr [4][2];
@@ -76,6 +90,9 @@ module tb_pe_cache_hier #(
   int     ops_done = 0;
   int     rsp_cycles = 0;
   int     foreign_commits = 0;
+  // Clock edges so far, and the cycle of the last foreign write committed on each bridge.
+  int     cyc = 0;
+  int     last_fw_cyc [4];
   int     l1_hits = 0;
   int     l2_hits = 0;
   int     l3_hits = 0;
@@ -140,6 +157,10 @@ module tb_pe_cache_hier #(
     assign br_req_ready[b] = bridge_ready[b][0];
     assign br_rsp_valid[b] = bridge_rsp_valid[b][0];
     assign commit_data[b] = u_bridge.sram_wdata;
+    assign br_rd_grant[b] = u_bridge.arb_req_valid[0] && u_bridge.arb_req_ready[0] &&
+                            !u_bridge.arb_req_write[0];
+    assign br_rd_addr[b] = u_bridge.arb_req_addr[0];
+    assign br_line_valid[b] = u_bridge.g_cpu_cache.cpu_cache.line_valid_q;
   end
 
   // Lockstep probes.
@@ -209,6 +230,7 @@ module tb_pe_cache_hier #(
 
   // Reference model: commits on the edge where the arbiter drives the write into the SRAM.
   always @(posedge clk) begin
+    cyc <= cyc + 1;
     for (int b = 0; b < 4; b++) begin
       if (snoop_valid[b]) begin
         int i;
@@ -216,7 +238,10 @@ module tb_pe_cache_hier #(
         ver[i] = ver[i] + 1;
         mem[i] = commit_data[b];
         hist[i][ver[i] % HIST] = commit_data[b];
-        if (snoop_client[b] != 2'd0) foreign_commits++;
+        if (snoop_client[b] != 2'd0) begin
+          foreign_commits++;
+          last_fw_cyc[b] <= cyc;
+        end
       end
     end
   end
@@ -362,8 +387,7 @@ module tb_pe_cache_hier #(
     end
   endtask
 
-  // A read with no concurrent foreign traffic: exact data, and latency want_lat (MISS: above
-  // LAT_L3, that is a miss at every level; ANY: not checked).
+  // A read with no concurrent foreign traffic: exact data and exact latency.
   task automatic read_expect(input string what, input logic [6:0] addr, input int want_lat);
     logic [31:0] d;
     int lat;
@@ -372,9 +396,8 @@ module tb_pe_cache_hier #(
       fail($sformatf("%s: addr %h got %h want %h", what, addr, d,
                      {mem[{addr, 1'b1}], mem[{addr, 1'b0}]}));
     end
-    if (want_lat == MISS ? (lat <= LAT_L3) : (want_lat != ANY && lat != want_lat)) begin
-      fail($sformatf("%s: addr %h latency %0d want %0d (0 = full miss)", what, addr, lat,
-                     want_lat));
+    if (lat != want_lat) begin
+      fail($sformatf("%s: addr %h latency %0d want %0d", what, addr, lat, want_lat));
     end
   endtask
 
@@ -405,6 +428,20 @@ module tb_pe_cache_hier #(
     if (fw_count[b][c] == n) fail($sformatf("foreign write bridge %0d client %0d timeout", b, c + 1));
   endtask
 
+  // Waits for the client 0 read grant of word addr on bridge b and returns its cycle. Returns at
+  // the start of the next cycle.
+  task automatic wait_read_grant(input int b, input logic [5:0] addr, output int grant_cyc);
+    logic found;
+    found = 1'b0;
+    for (int n = 0; n < OP_LIMIT && !found; n++) begin
+      @(posedge clk);
+      found = br_rd_grant[b] && (br_rd_addr[b] == addr);
+    end
+    if (!found) fail($sformatf("bridge %0d: no read grant for word %h", b, addr));
+    grant_cyc = cyc;
+    #1;
+  endtask
+
   function automatic logic [6:0] word(input int b, input int w);
     return {2'(b), 5'(w)};
   endfunction
@@ -424,6 +461,10 @@ module tb_pe_cache_hier #(
     logic [6:0] a;
     logic [6:0] p [4];
     logic [3:0][1:0] counts_before;
+    logic [31:0] old_word;
+    int gc;
+    int bb;
+    logic [1:0] line_v;
 
     reset_all();
 
@@ -446,21 +487,22 @@ module tb_pe_cache_hier #(
 
     // L1 hits, back to back, one cycle each.
     for (int r = 0; r < 4; r++) read_expect("L1 hit", word(3, 7), LAT_L1);
-    read_expect("other bridge", word(0, 4), ANY);
+    // L2 lost word(0,4) to word(2,6), while L3 still holds it.
+    read_expect("other bridge", word(0, 4), LAT_L3);
     read_expect("L1 hit other bridge", word(0, 4), LAT_L1);
 
     // L2 hit: B evicts A from L1 only (needs more L2 lines than L1 lines).
     reset_all();
     a = word(1, 0);
-    read_expect("L2 setup A", a, MISS);
-    read_expect("L2 setup B", a + 7'(L1_LINES), MISS);
+    read_expect("L2 setup A", a, LAT_COLD);
+    read_expect("L2 setup B", a + 7'(L1_LINES), LAT_COLD);
     if (L2_LINES > L1_LINES) read_expect("L2 hit", a, LAT_L2);
 
     // L3 hit: C evicts A from L1 and L2 only.
     reset_all();
     a = word(2, 0);
-    read_expect("L3 setup A", a, MISS);
-    read_expect("L3 setup C", a + 7'(L2_LINES), MISS);
+    read_expect("L3 setup A", a, LAT_COLD);
+    read_expect("L3 setup C", a + 7'(L2_LINES), LAT_COLD);
     if (L3_LINES > L2_LINES) read_expect("L3 hit", a, LAT_L3);
 
     // Conflict eviction at every level; with A and D on different bridges, A's halves are still
@@ -476,32 +518,32 @@ module tb_pe_cache_hier #(
     // Write hit: every level updates its line; the own-write snoop does not invalidate.
     reset_all();
     a = word(3, 9);
-    read_expect("write hit setup", a, MISS);
+    read_expect("write hit setup", a, LAT_COLD);
     read_expect("write hit setup", a, LAT_L1);
     write_expect("write hit", a, 32'hcafe_f00d);
     read_expect("after write hit (L1)", a, LAT_L1);
-    read_expect("evict from L1", a + 7'(L1_LINES), ANY);
+    read_expect("evict from L1", a + 7'(L1_LINES), LAT_COLD);
     if (L2_LINES > L1_LINES) read_expect("after write hit (L2)", a, LAT_L2);
-    read_expect("evict from L2", a + 7'(L2_LINES), ANY);
+    read_expect("evict from L2", a + 7'(L2_LINES), LAT_COLD);
     if (L3_LINES > L2_LINES) read_expect("after write hit (L3)", a, LAT_L3);
 
     // Write miss: no level allocates.
     reset_all();
     a = word(2, 21);
     write_expect("write miss", a, 32'h1234_5678);
-    read_expect("after write miss", a, MISS);
+    read_expect("after write miss", a, LAT_COLD);
     read_expect("after write miss", a, LAT_L1);
 
     // Foreign writes to either half invalidate the word at every level.
     reset_all();
     a = word(0, 5);
-    read_expect("foreign setup", a, MISS);
+    read_expect("foreign setup", a, LAT_COLD);
     read_expect("foreign setup", a, LAT_L1);
     foreign_write(0, 0, {5'd5, 1'b0}, 16'h1111);
-    read_expect("after foreign low write", a, MISS);
+    read_expect("after foreign low write", a, LAT_LO_MISS);
     read_expect("after foreign low write", a, LAT_L1);
     foreign_write(0, 1, {5'd5, 1'b1}, 16'h2222);
-    read_expect("after foreign high write", a, MISS);
+    read_expect("after foreign high write", a, LAT_HI_MISS);
     // An unrelated foreign write leaves the line alone.
     foreign_write(0, 0, {5'd6, 1'b0}, 16'h3333);
     read_expect("unrelated foreign write", a, LAT_L1);
@@ -509,19 +551,20 @@ module tb_pe_cache_hier #(
     // The same at each level alone: A only in L2 and L3, then only in L3.
     reset_all();
     a = word(1, 12);
-    read_expect("L2 inval setup", a, MISS);
-    read_expect("L2 inval setup", a + 7'(L1_LINES), ANY);
+    read_expect("L2 inval setup", a, LAT_COLD);
+    // Both words share A's bridge cache line, so this access evicts both halves of A.
+        read_expect("L2 inval setup", a + 7'(L1_LINES), LAT_COLD);
     foreign_write(1, 1, {5'd12, 1'b1}, 16'h4444);
-    read_expect("after foreign write (L2 copy)", a, MISS);
-    read_expect("L3 inval setup", a + 7'(L2_LINES), ANY);
+    read_expect("after foreign write (L2 copy)", a, LAT_COLD);
+    read_expect("L3 inval setup", a + 7'(L2_LINES), LAT_COLD);
     foreign_write(1, 0, {5'd12, 1'b0}, 16'h5555);
-    read_expect("after foreign write (L3 copy)", a, MISS);
+    read_expect("after foreign write (L3 copy)", a, LAT_COLD);
 
     // Four foreign writes in one cycle, one per bridge, each hitting a cached word.
     reset_all();
     for (int b = 0; b < 4; b++) begin
       p[b] = word(b, 24 + b);
-      read_expect("4-snoop setup", p[b], MISS);
+      read_expect("4-snoop setup", p[b], LAT_COLD);
     end
     for (int b = 0; b < 4; b++) counts_before[b] = 2'(fw_count[b][0]);
     for (int b = 0; b < 4; b++) begin
@@ -533,28 +576,78 @@ module tb_pe_cache_hier #(
     for (int b = 0; b < 4; b++) begin
       if (2'(fw_count[b][0]) == counts_before[b]) fail("4-snoop: writes not on the same edge");
     end
-    for (int b = 3; b >= 0; b--) read_expect("after 4 snoops", p[b], MISS);
+    for (int b = 3; b >= 0; b--) begin
+      read_expect("after 4 snoops", p[b], (b % 2 == 0) ? LAT_LO_MISS : LAT_HI_MISS);
+    end
 
-    // A foreign write racing a cold fill, committing at every edge from the CPU acceptance edge
-    // (delay 0) to after the response. The racing read may see either value; the next read must
-    // see the new one. L1 accepts the read on the delay 0 edge, L2 on the delay 1 edge and L3 on
-    // the delay 2 edge. A write landing on the edge a level accepts the read is older than the
-    // SRAM read below, so that level keeps the fill and the next read hits there; a write landing
-    // later drops (or invalidates) the fill at that level and every level below it.
+    // Race a foreign write against a cold read at each offset. The read may observe either
+    // value permitted by the reference history. Check the next read's exact latency from the
+    // observed result: one of the hierarchy fills may retain the new value, or all levels miss.
     reset_all();
     for (int h = 0; h < 2; h++) begin
       for (int dly = 0; dly < 14; dly++) begin
+        logic [15:0] new_half;
+        logic new_seen;
         a = word((dly + h) % 4, 10 + dly);
+        new_half = 16'(16'hb000 + 16 * h + dly);
         fork
           cpu_op("racing read", 1'b0, a, 32'd0, d, lat);
           begin
             repeat (dly) step();
-            foreign_write(int'(a[6:5]), h, {a[4:0], 1'(h)}, 16'(16'hb000 + 16 * h + dly));
+            foreign_write(int'(a[6:5]), h, {a[4:0], 1'(h)}, new_half);
           end
         join
+        new_seen = (d[16*h +: 16] == new_half);
+        if (lat != LAT_COLD && lat != LAT_COLD + 1) begin
+          fail($sformatf("racing read: latency %0d want %0d or %0d", lat, LAT_COLD, LAT_COLD + 1));
+        end
         read_expect("after race", a,
-                    (dly == 0) ? LAT_L1 : (dly == 1) ? LAT_L2 : (dly == 2) ? LAT_L3 : MISS);
+                    (dly == 0) ? LAT_L1 : (dly == 1) ? LAT_L2 : (dly == 2) ? LAT_L3 :
+                    new_seen ? LAT_BRIDGE_HIT : (h == 0) ? LAT_LO_MISS : LAT_HI_MISS);
         read_expect("after race", a, LAT_L1);
+      end
+    end
+
+    // Window tests: a foreign write to the word of a bridge read, granted in the cycle after the
+    // read's grant (k = 1) or two cycles after it (k = 2). The arbiter captures the macro output at
+    // the end of the cycle after the grant, while that output still holds the grant-time word. No
+    // level may keep that word: the bridge line stays invalid and the next read misses at every
+    // level and at the bridge for the written half, then returns the new word. Each
+    // half is tested, since the high half is a second bridge read issued after the low half.
+    for (int half = 0; half < 2; half++) begin
+      for (int k = 1; k <= 2; k++) begin
+        reset_all();
+        a = word(1 + half, 20 + k);
+        bb = a[6:5];
+        old_word = {mem[{a, 1'b1}], mem[{a, 1'b0}]};
+        last_fw_cyc[bb] = -1;
+        fork
+          cpu_op("window read", 1'b0, a, 32'd0, d, lat);
+          begin
+            wait_read_grant(bb, {a[4:0], 1'(half)}, gc);
+            repeat (k - 1) step();
+            foreign_write(bb, half, {a[4:0], 1'(half)}, 16'(16'hd000 + 16 * half + k));
+          end
+        join
+        if (last_fw_cyc[bb] - gc != k) begin
+          fail($sformatf("window %0d/%0d: write committed %0d cycles after the read grant", half, k,
+                         last_fw_cyc[bb] - gc));
+        end
+        if (d !== old_word) begin
+          fail($sformatf("window %0d/%0d: read got %h want old %h", half, k, d, old_word));
+        end
+        if (lat != LAT_COLD) begin
+          fail($sformatf("window %0d/%0d: read latency %0d want %0d", half, k, lat, LAT_COLD));
+        end
+        // A high-half fill lands on the edge that ends its response cycle, and the join can return
+        // in that cycle, so look one cycle later.
+        step();
+        line_v = br_line_valid[bb];
+        if (line_v[half]) begin
+          fail($sformatf("window %0d/%0d: bridge kept a fill of the old word", half, k));
+        end
+        read_expect("after window", a, (half == 0) ? LAT_LO_MISS : LAT_HI_MISS);
+        read_expect("after window", a, LAT_L1);
       end
     end
 
@@ -601,6 +694,10 @@ module tb_pe_cache_hier #(
       end
     join
     if (d !== {mem[{a, 1'b1}], mem[{a, 1'b0}]}) fail("held L2 read data");
+    // Six cycles of the eight-cycle hold extend the normal cold-miss pipeline latency.
+    if (lat != LAT_COLD + 6) begin
+      fail($sformatf("held L2 read latency %0d want %0d", lat, LAT_COLD + 6));
+    end
     if (mismatches_seen == 0) fail("lockstep checker missed an L2 disagreement");
     expect_mismatch = 1'b0;
     step();

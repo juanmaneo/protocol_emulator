@@ -13,7 +13,7 @@ set is in `docs/isa.md` in the repository.
 
 The ISA has no data memory, no load or store and no subroutine call. A program therefore cannot
 yet read the bridge SRAMs. Most instructions take one clock cycle. The stall and branch rules are
-in `docs/isa.md`, section 4.2. The working clock target is 50 MHz. The final figure comes from
+in `docs/isa.md`, section 4.2. The working clock target is 96 MHz. The final figure comes from
 post-route timing, see `docs/STATUS.md`.
 
 # Build status

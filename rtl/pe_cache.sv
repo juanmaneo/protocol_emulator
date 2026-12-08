@@ -25,9 +25,10 @@
 // of bridge b on the next rising edge" (pe_cache_hier derives them from the bridges' snoops, so
 // up to four arrive per cycle). Every valid line holding such a word is invalidated on that edge,
 // after any fill or write-hit update, so the invalidation wins. A fill is not stored if a matching
-// invalidation arrived at any time between accepting the read and storing its data, since the data
-// may have been read below before the write; the requester still gets the data, which is
-// equivalent to the read happening before that write.
+// invalidation arrived at any time between accepting the read and storing its data, since the level
+// below may have read the word before that write. The requester gets the word the level below
+// returned: a read that overlaps one foreign write gets the old or the new value. Two writes can
+// tear a 32-bit word read as two 16-bit halves (see pe_cache_hier).
 //
 // Only state_q, line_valid_q and poison_q are reset. Tags, data and the pending request are only
 // read when a valid bit or the state says they were written, so they need no reset, which saves a

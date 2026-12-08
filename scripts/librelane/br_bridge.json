@@ -11,7 +11,7 @@
   "PDK": "ihp-sg13cmos5l",
   "STD_CELL_LIBRARY": "sg13cmos5l_stdcell",
   "CLOCK_PORT": "clk",
-  "CLOCK_PERIOD": 20,
+  "CLOCK_PERIOD": 10.4,
   "PNR_SDC_FILE": "dir::br_bridge.sdc",
   "SIGNOFF_SDC_FILE": "dir::br_bridge.sdc",
   "FP_SIZING": "absolute",
@@ -22,7 +22,7 @@
     ["Metal4", 131.52, 420, 368.32, 484.36],
     ["Metal3", 131.52, 419.2, 368.32, 420]
   ],
-  "PL_TARGET_DENSITY_PCT": 60,
+  "PL_TARGET_DENSITY_PCT": 85,
   "RUN_LINTER": 1,
   "RUN_KLAYOUT_XOR": 0,
   "RUN_MAGIC_DRC": 1,

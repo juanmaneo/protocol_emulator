@@ -162,3 +162,106 @@ fn full_stdout_is_reported_when_a_full_buffer_is_written() {
     assert_eq!(out.status.code(), Some(1));
     assert!(text(&out.stderr).contains("No space left on device"));
 }
+
+#[test]
+fn slices_eight_runs_the_thirty_two_bit_cpu() {
+    // carry.asm adds 0x01FF + 1. On the default 8-bit CPU the carry out of bit 7 is C, so the
+    // second OUT shows 0x02. On the 32-bit CPU the same carry lands in bit 8, and C is the carry
+    // out of bit 31, which is clear, so the second OUT shows 0x01.
+    let carry = example("carry");
+    let default = run(&[carry.as_str(), "12"]);
+    let explicit = run(&["--slices", "2", carry.as_str(), "12"]);
+    let wide = run(&["--slices", "8", carry.as_str(), "12"]);
+    assert_eq!(explicit.status.code(), Some(0));
+    assert_eq!(text(&explicit.stdout), text(&default.stdout));
+    assert_eq!(wide.status.code(), Some(0));
+    assert!(wide.stderr.is_empty());
+
+    let narrow = text(&default.stdout);
+    let wide = text(&wide.stdout);
+    let narrow_lines: Vec<&str> = narrow.lines().collect();
+    let wide_lines: Vec<&str> = wide.lines().collect();
+    assert_eq!(narrow_lines[..10], wide_lines[..10]);
+    assert_eq!(narrow_lines[10..], ["11 00 02", "12 01 02"]);
+    assert_eq!(wide_lines[10..], ["11 00 01", "12 01 01"]);
+}
+
+#[test]
+fn slices_option_is_accepted_before_or_after_the_arguments() {
+    let toggle = example("toggle");
+    let t = toggle.as_str();
+    let orders: [&[&str]; 5] = [
+        &[t, "3", "--slices", "8"],
+        &[t, "3", "--slices=8"],
+        &["--slices", "8", t, "3"],
+        &["--slices=8", t, "3"],
+        &[t, "--slices", "8", "3"],
+    ];
+    for args in orders {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        assert_eq!(text(&out.stdout), "1 01 00\n2 02 00\n3 03 00\n", "{args:?}");
+        assert!(out.stderr.is_empty(), "{args:?}");
+    }
+}
+
+#[test]
+fn slice_count_outside_one_to_eight_is_rejected() {
+    let toggle = example("toggle");
+    for count in ["0", "9", "x", "-1"] {
+        let out = run(&["--slices", count, toggle.as_str(), "3"]);
+        assert_eq!(out.status.code(), Some(1), "count {count}");
+        assert!(out.stdout.is_empty(), "count {count}");
+        let expected = format!("bad slice count \"{count}\", expected 1 to 8");
+        assert!(text(&out.stderr).contains(&expected), "count {count}");
+    }
+}
+
+#[test]
+fn slices_without_a_value_prints_usage() {
+    let toggle = example("toggle");
+    let cases: [&[&str]; 2] = [&["--slices"], &[toggle.as_str(), "3", "--slices"]];
+    for args in cases {
+        let out = run(args);
+        assert_eq!(out.status.code(), Some(1), "{args:?}");
+        assert!(out.stdout.is_empty(), "{args:?}");
+        assert!(
+            text(&out.stderr).starts_with("protocol_emulator: --slices needs a value\nusage: "),
+            "{args:?}"
+        );
+    }
+}
+
+#[test]
+fn slices_option_does_not_count_as_an_argument() {
+    let toggle = example("toggle");
+    let out = run(&["--slices", "8", toggle.as_str()]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(out.stdout.is_empty());
+    assert!(text(&out.stderr).starts_with("protocol_emulator: usage: "));
+}
+
+#[test]
+fn every_slice_count_runs_a_width_independent_program() {
+    // toggle.asm loads only 0 and 1, so its trace is the same at every width.
+    let toggle = example("toggle");
+    let default = run(&[toggle.as_str(), "20"]);
+    for slices in 1..=8 {
+        let count = slices.to_string();
+        let out = run(&["--slices", count.as_str(), toggle.as_str(), "20"]);
+        assert_eq!(out.status.code(), Some(0), "slices {slices}");
+        assert_eq!(text(&out.stdout), text(&default.stdout), "slices {slices}");
+        assert!(out.stderr.is_empty(), "slices {slices}");
+    }
+}
+
+#[test]
+fn slices_eight_traps_at_the_same_place() {
+    let trap = example("trap");
+    let narrow = run(&[trap.as_str(), "10"]);
+    let wide = run(&["--slices", "8", trap.as_str(), "10"]);
+    assert_eq!(wide.status.code(), Some(1));
+    assert_eq!(text(&wide.stdout), text(&narrow.stdout));
+    assert_eq!(text(&wide.stderr), text(&narrow.stderr));
+    assert!(text(&wide.stderr).contains("illegal instruction 0xF000 at pc 0x04"));
+}

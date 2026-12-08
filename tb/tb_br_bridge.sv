@@ -16,7 +16,7 @@
 // dut.arb_req_ready[3] and its responses on rsp_valid[3].
 module tb_br_bridge;
   localparam int N_EXT = 8;
-  localparam int N_LUT = 8;
+  localparam int N_LUT = 4;
   localparam int N_OUT = 8;
   // The bridge's fabric has two internal inputs (busy, rsp_bit) and three internal outputs
   // (bit_in, shift, go). Bus line 0 is the constant zero.
@@ -56,7 +56,6 @@ module tb_br_bridge;
   logic [N_OUT-1:0] fabric_want = 8'h01;
   // While client_config is loaded, ext_out[2:1] must show the client's busy and rsp_bit.
   logic             client_cfg = 1'b0;
-  logic [15:0]      write_rsp;
 
   always #5 clk = ~clk;
 
@@ -168,27 +167,11 @@ module tb_br_bridge;
     check_fabric(what, fabric_want);
   endtask
 
-  // A direct client (1 or 2) access while the cache is idle and client 0 is not requesting:
-  // checks the grant and snoop, takes the edge, checks the response, then drops the request.
-  task automatic access(
-      input string what,
-      input int client,
-      input logic check_data,
-      input logic [15:0] want_data
-  );
-    #1;
-    check_request(what, (4'b0001 << client) | 4'b0001, req_write[client], req_addr[client],
-                  client[1:0]);
-    @(posedge clk);
-    #1;
-    check_response(what, 4'b0001 << client, check_data, want_data);
-    req_valid[client] = 1'b0;
-  endtask
-
   // A client 0 access through the cache, with clients 1 to 3 idle. Checks the response latency
-  // (cycles from acceptance), the number of SRAM accesses the cache makes, and that a write, and
-  // only a write, is broadcast once as a snoop from client 0. Ends one cycle after the response,
-  // when the cache is idle again.
+  // (cycles from acceptance: 2 for a hit, 3 for a miss or a write), the number of SRAM accesses the
+  // cache makes, and that a write, and only a write, is broadcast once as a snoop from client 0.
+  // Ends one cycle after the response, when the cache is idle again. A hit keeps req_ready high
+  // while its response is pending, so the ready check applies only to accesses that use the SRAM.
   task automatic cpu_access(
       input string what,
       input logic write_request,
@@ -218,7 +201,7 @@ module tb_br_bridge;
 
     latency = 1;
     while (rsp_valid[0] !== 1'b1 && latency < 10) begin
-      if (req_ready[0]) begin
+      if (req_ready[0] && want_grants != 0) begin
         $display("FAIL %s: ready while a request is outstanding", what);
         errors++;
       end
@@ -342,7 +325,8 @@ module tb_br_bridge;
     ext_in[PIN_GO] = 1'b0;
   endtask
 
-  // A whole uncontended client 3 access of the command already shifted in.
+  // A whole uncontended client 3 access of the command already shifted in. The grant is followed
+  // by a wait cycle, and the response comes two cycles after the grant.
   task automatic efpga_run(
       input string what,
       input logic write_request,
@@ -351,9 +335,10 @@ module tb_br_bridge;
       input logic [15:0] want_data
   );
     efpga_start(what);
-    tick({what, ": granted"}, 4'b1001, write_request, address, 2'd3, 4'b1000, check_data,
-         want_data);
+    tick({what, ": granted"}, 4'b1001, write_request, address, 2'd3, 4'b0000, 1'b0, '0);
     check_busy({what, ": granted"}, 1'b1);
+    tick({what, ": waiting"}, 4'b0001, 1'b0, '0, '0, 4'b1000, check_data, want_data);
+    check_busy({what, ": waiting"}, 1'b1);
     tick({what, ": response taken"}, 4'b0001, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
     check_busy({what, ": response taken"}, 1'b0);
   endtask
@@ -404,79 +389,127 @@ module tb_br_bridge;
     efpga_start("eFPGA write 13");
     req_write = 3'b111;
     req_valid = 3'b111;
-    tick("write: cache accepts, client 1 granted", 4'b0011, 1'b1, 6'd11, 2'd1, 4'b0010, 1'b0, '0);
+    tick("write: cache accepts, client 1 granted", 4'b0011, 1'b1, 6'd11, 2'd1, 4'b0000, 1'b0, '0);
     req_valid[1:0] = 2'b00;
-    tick("write: client 2 granted", 4'b0100, 1'b1, 6'd12, 2'd2, 4'b0100, 1'b0, '0);
+    tick("write: client 2 granted", 4'b0100, 1'b1, 6'd12, 2'd2, 4'b0010, 1'b0, '0);
     req_valid[2] = 1'b0;
     check_busy("write: eFPGA waiting", 1'b1);
-    tick("write: eFPGA granted", 4'b1000, 1'b1, 6'd13, 2'd3, 4'b1000, 1'b0, '0);
-    // A write response is the macro's data during the write cycle; the client keeps it.
-    write_rsp = rsp_data;
-    tick("write: cache granted slot 0", 4'b0000, 1'b1, 6'd10, 2'd0, 4'b0001, 1'b0, '0);
+    tick("write: eFPGA granted", 4'b1000, 1'b1, 6'd13, 2'd3, 4'b0100, 1'b0, '0);
+    tick("write: cache granted slot 0", 4'b0000, 1'b1, 6'd10, 2'd0, 4'b1000, 1'b1, 16'hD333);
+    tick("write: cache response", 4'b0000, 1'b0, '0, '0, 4'b0001, 1'b1, 16'hA000);
     check_busy("write: eFPGA done", 1'b0);
     tick("idle after writes", 4'b0000, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
 
-    // The next command reads word 13 and shifts out the write's response.
-    efpga_shift("eFPGA read 13", {1'b0, 6'd13, 16'h0000}, write_rsp);
+    // The next command reads word 13 and shifts out the write's response, which is the word written
+    // (the SRAM is write-through).
+    efpga_shift("eFPGA read 13", {1'b0, 6'd13, 16'h0000}, 16'hD333);
 
-    // All four clients read at once. The cycle the cache accepts a read, the other clients
-    // (including the eFPGA) are held so that the next response cycle is free for a hit. Word 10
-    // misses, and the refill waits for its round-robin turn after clients 1, 2 and 3.
+    // All four clients read at once. In the cycle the cache accepts a read, the other clients
+    // (including the eFPGA) are held, so no grant shares the bus with the hit's response, which
+    // comes two cycles after the accept. Word 10 misses, and the refill waits for its round-robin
+    // turn after clients 1, 2 and 3.
     efpga_start("eFPGA read 13");
     req_write = '0;
     req_valid = 3'b111;
     tick("read: cache accepts, others held", 4'b0001, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
     req_valid[0] = 1'b0;
-    tick("read: client 1 granted", 4'b0010, 1'b0, '0, '0, 4'b0010, 1'b1, 16'hB111);
+    tick("read: client 1 granted", 4'b0010, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
     req_valid[1] = 1'b0;
-    tick("read: client 2 granted", 4'b0100, 1'b0, '0, '0, 4'b0100, 1'b1, 16'hC222);
+    tick("read: client 2 granted", 4'b0100, 1'b0, '0, '0, 4'b0010, 1'b1, 16'hB111);
     req_valid[2] = 1'b0;
-    tick("read: eFPGA granted", 4'b1000, 1'b0, '0, '0, 4'b1000, 1'b1, 16'hD333);
-    tick("read: cache refill", 4'b0000, 1'b0, '0, '0, 4'b0001, 1'b1, 16'hA000);
+    tick("read: eFPGA granted", 4'b1000, 1'b0, '0, '0, 4'b0100, 1'b1, 16'hC222);
+    tick("read: cache refill", 4'b0000, 1'b0, '0, '0, 4'b1000, 1'b1, 16'hD333);
+    tick("read: refill response", 4'b0000, 1'b0, '0, '0, 4'b0001, 1'b1, 16'hA000);
     check_busy("read: eFPGA done", 1'b0);
     tick("idle after reads", 4'b0000, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
-    cpu_access("CPU read hit 10", 1'b0, 6'd10, '0, 1'b1, 16'hA000, 1, 0);
+    cpu_access("CPU read hit 10", 1'b0, 6'd10, '0, 1'b1, 16'hA000, 2, 0);
 
     // Uncontended miss, then hit.
-    cpu_access("CPU read miss 11", 1'b0, 6'd11, '0, 1'b1, 16'hB111, 2, 1);
-    cpu_access("CPU read hit 11", 1'b0, 6'd11, '0, 1'b1, 16'hB111, 1, 0);
+    cpu_access("CPU read miss 11", 1'b0, 6'd11, '0, 1'b1, 16'hB111, 3, 1);
+    cpu_access("CPU read hit 11", 1'b0, 6'd11, '0, 1'b1, 16'hB111, 2, 0);
 
-    // A hit beside a client 2 read: client 2 is held for the accept cycle, so the hit and the
-    // SRAM response never share rsp_data. Client 0 keeps requesting, and yields the next cycle.
+    // A hit beside a client 2 read: client 2 is held in the accept cycle, so the hit's response,
+    // two cycles later, never shares rsp_data with a grant made in that cycle. Client 0 keeps
+    // requesting, yields to client 2 in the next cycle, and then hits again.
     req_addr[0] = 6'd11;
     req_addr[2] = 6'd12;
     req_write = '0;
     req_valid = 3'b101;
-    tick("hit beside client 2", 4'b0001, 1'b0, '0, '0, 4'b0001, 1'b1, 16'hB111);
-    tick("client 0 yields to client 2", 4'b0100, 1'b0, '0, '0, 4'b0100, 1'b1, 16'hC222);
+    tick("hit beside client 2", 4'b0001, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
+    tick("client 0 yields to client 2", 4'b0100, 1'b0, '0, '0, 4'b0001, 1'b1, 16'hB111);
     req_valid[2] = 1'b0;
-    tick("hit after yielding", 4'b0001, 1'b0, '0, '0, 4'b0001, 1'b1, 16'hB111);
+    tick("hit after yielding", 4'b0001, 1'b0, '0, '0, 4'b0100, 1'b1, 16'hC222);
     req_valid[0] = 1'b0;
+    tick("hit after yielding response", 4'b0001, 1'b0, '0, '0, 4'b0001, 1'b1, 16'hB111);
     tick("idle after contended hits", 4'b0001, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
 
-    // Write-through on a hit: the line takes the new word, and so does the SRAM.
-    cpu_access("CPU write hit 11", 1'b1, 6'd11, 16'h1234, 1'b0, '0, 2, 1);
-    cpu_access("CPU read hit after write 11", 1'b0, 6'd11, '0, 1'b1, 16'h1234, 1, 0);
+    // Write-through on a hit: the line takes the new word, and so does the SRAM. The write's
+    // response is the word written.
+    cpu_access("CPU write hit 11", 1'b1, 6'd11, 16'h1234, 1'b1, 16'h1234, 3, 1);
+    cpu_access("CPU read hit after write 11", 1'b0, 6'd11, '0, 1'b1, 16'h1234, 2, 0);
     efpga_shift("eFPGA read 11", {1'b0, 6'd11, 16'h0000}, 16'hD333);
     efpga_run("eFPGA reads write-through 11", 1'b0, 6'd11, 1'b1, 16'h1234);
 
-    // Client 1 reads word 10 while the eFPGA overwrites it. Round robin serves client 1 first,
-    // so it sees the old word, and the write is broadcast as a snoop from client 3. The snoop
-    // invalidates the cache's copy of word 10, so client 0 then misses and reads the new word.
-    cpu_access("CPU read hit 10 before shared write", 1'b0, 6'd10, '0, 1'b1, 16'hA000, 1, 0);
+    // Client 1 reads word 10 while the eFPGA overwrites it. Round robin serves client 1 first, and
+    // the eFPGA's write is granted the next cycle. That write commits on the edge that also captures
+    // client 1's read data, so client 1 sees the old word, and the write is broadcast as a snoop
+    // from client 3. The snoop invalidates the cache's copy of word 10, so client 0 then misses and
+    // reads the new word.
+    cpu_access("CPU read hit 10 before shared write", 1'b0, 6'd10, '0, 1'b1, 16'hA000, 2, 0);
     efpga_shift("eFPGA write 10", {1'b1, 6'd10, 16'h5A5A}, 16'h1234);
     efpga_start("eFPGA write 10");
     req_addr[1] = 6'd10;
     req_write = '0;
     req_valid = 3'b010;
-    #1;
-    check_request("shared read and write", 4'b0011, 1'b0, '0, '0);
-    access("shared read", 1, 1'b1, 16'hA000);
-    tick("shared write: eFPGA granted", 4'b1001, 1'b1, 6'd10, 2'd3, 4'b1000, 1'b0, '0);
+    tick("shared read: client 1 granted", 4'b0011, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
+    req_valid[1] = 1'b0;
+    tick("shared write: eFPGA granted", 4'b1001, 1'b1, 6'd10, 2'd3, 4'b0010, 1'b1, 16'hA000);
+    tick("shared write: eFPGA response", 4'b0001, 1'b0, '0, '0, 4'b1000, 1'b1, 16'h5A5A);
+    check_busy("shared write: waiting", 1'b1);
     tick("shared write: response taken", 4'b0001, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
     check_busy("shared write: done", 1'b0);
-    cpu_access("CPU read after shared write", 1'b0, 6'd10, '0, 1'b1, 16'h5A5A, 2, 1);
-    cpu_access("CPU read hit after refill", 1'b0, 6'd10, '0, 1'b1, 16'h5A5A, 1, 0);
+    cpu_access("CPU read after shared write", 1'b0, 6'd10, '0, 1'b1, 16'h5A5A, 3, 1);
+    cpu_access("CPU read hit after refill", 1'b0, 6'd10, '0, 1'b1, 16'h5A5A, 2, 0);
+
+    // Client 0 misses on word 20 and client 1 writes it one cycle after the cache's grant (g+1).
+    // The write commits on the edge that captures the read data, so the read returns the old word,
+    // the snoop makes the cache drop its fill, and the next read misses and returns the new word.
+    cpu_access("CPU write miss 20", 1'b1, 6'd20, 16'h0F0F, 1'b1, 16'h0F0F, 3, 1);
+    req_addr[0] = 6'd20;
+    req_valid = 3'b001;
+    tick("race g+1: cache accepts", 4'b0001, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
+    req_valid[0] = 1'b0;
+    tick("race g+1: cache granted", 4'b0000, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
+    req_addr[1] = 6'd20;
+    req_wdata[1] = 16'h2B2B;
+    req_write[1] = 1'b1;
+    req_valid[1] = 1'b1;
+    tick("race g+1: client 1 granted", 4'b0010, 1'b1, 6'd20, 2'd1, 4'b0001, 1'b1, 16'h0F0F);
+    req_valid[1] = 1'b0;
+    req_write[1] = 1'b0;
+    tick("race g+1: client 1 response", 4'b0000, 1'b0, '0, '0, 4'b0010, 1'b1, 16'h2B2B);
+    cpu_access("CPU read after race g+1", 1'b0, 6'd20, '0, 1'b1, 16'h2B2B, 3, 1);
+    cpu_access("CPU read hit after race g+1", 1'b0, 6'd20, '0, 1'b1, 16'h2B2B, 2, 0);
+
+    // The same with the write two cycles after the cache's grant (g+2): it commits on the edge that
+    // would store the fill, and the snoop in the response cycle blocks the fill.
+    cpu_access("CPU write miss 21", 1'b1, 6'd21, 16'h0C0C, 1'b1, 16'h0C0C, 3, 1);
+    req_addr[0] = 6'd21;
+    req_valid = 3'b001;
+    tick("race g+2: cache accepts", 4'b0001, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
+    req_valid[0] = 1'b0;
+    tick("race g+2: cache granted", 4'b0000, 1'b0, '0, '0, 4'b0000, 1'b0, '0);
+    tick("race g+2: read responds", 4'b0000, 1'b0, '0, '0, 4'b0001, 1'b1, 16'h0C0C);
+    req_addr[1] = 6'd21;
+    req_wdata[1] = 16'h3C3C;
+    req_write[1] = 1'b1;
+    req_valid[1] = 1'b1;
+    tick("race g+2: client 1 granted", 4'b0010, 1'b1, 6'd21, 2'd1, 4'b0000, 1'b0, '0);
+    req_valid[1] = 1'b0;
+    req_write[1] = 1'b0;
+    tick("race g+2: client 1 response", 4'b0001, 1'b0, '0, '0, 4'b0010, 1'b1, 16'h3C3C);
+    cpu_access("CPU read after race g+2", 1'b0, 6'd21, '0, 1'b1, 16'h3C3C, 3, 1);
+    cpu_access("CPU read hit after race g+2", 1'b0, 6'd21, '0, 1'b1, 16'h3C3C, 2, 0);
 
     req_valid = 3'b111;
     req_write = 3'b111;
@@ -494,7 +527,7 @@ module tb_br_bridge;
 
     // Reset invalidates the cache, but the SRAM keeps its contents.
     rst_n = 1'b1;
-    cpu_access("CPU read miss after reset", 1'b0, 6'd10, '0, 1'b1, 16'h5A5A, 2, 1);
+    cpu_access("CPU read miss after reset", 1'b0, 6'd10, '0, 1'b1, 16'h5A5A, 3, 1);
 
     // Reset also clears the eFPGA client: after reloading the fabric, the first command shifts
     // out a zero response, and the eFPGA reads the word it wrote before the reset.

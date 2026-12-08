@@ -4,7 +4,7 @@
 // exits with a nonzero status through $fatal on failure.
 module tb_bridge;
   localparam int N_EXT = 8;
-  localparam int N_LUT = 8;
+  localparam int N_LUT = 4;
   localparam int N_OUT = 8;
   localparam int N_INT_IN = 2;
   localparam int N_INT_OUT = 3;
@@ -162,8 +162,8 @@ module tb_bridge;
     ext_in = '0;
     int_in = '0;
 
-    // SRAM: write one word, then read it back. The read-first model returns the old word on a
-    // write cycle, so the readback is on the next cycle.
+    // SRAM: write one word, then read it back. A write is write-through, so the readback can be on
+    // the next cycle.
     sram_ce = 1'b1;
     sram_we = 1'b1;
     sram_addr = 6'd5;

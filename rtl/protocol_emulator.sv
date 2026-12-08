@@ -114,10 +114,11 @@ module protocol_emulator #(
   // Operand reads with forwarding from MEM.
   logic [W-1:0] op_a;
   logic [W-1:0] op_b;
-  logic [W-1:0] op_c;
+  // OUT drives 8 pins from bits 7:0 of its register, however wide the datapath is.
+  logic [7:0]   op_c;
   assign op_a = (exmem_wb_v && exmem_wb_reg == reg_a) ? exmem_wb_val : rf_wb[reg_a];
   assign op_b = (exmem_wb_v && exmem_wb_reg == reg_b) ? exmem_wb_val : rf_wb[reg_b];
-  assign op_c = (exmem_wb_v && exmem_wb_reg == ctl_reg) ? exmem_wb_val : rf_wb[ctl_reg];
+  assign op_c = 8'((exmem_wb_v && exmem_wb_reg == ctl_reg) ? exmem_wb_val : rf_wb[ctl_reg]);
 
   // ALU: R and S operands, then a chain of 4-bit slices.
   logic [W-1:0]    alu_r;
@@ -241,7 +242,7 @@ module protocol_emulator #(
           pe_pkg::CTL_JMP: taken = cond_met;
           pe_pkg::CTL_OUT: begin
             out_v   = 1'b1;
-            out_val = 8'(op_c);
+            out_val = op_c;
           end
           pe_pkg::CTL_IN: begin
             wb_v   = 1'b1;

@@ -5,14 +5,16 @@
 //! The datapath is `SLICES` slices of 4 bits. Slice `k` holds bits `4k..4k+4` of every
 //! register and of Q, and has its own 4-bit ALU. The carry ripples from slice 0 upwards,
 //! like cascaded 4-bit ALU slices in the AM2901 family. The slice count is a const
-//! generic, so a count outside `1..=MAX_SLICES` does not compile.
+//! generic, so a count outside `1..=MAX_SLICES` does not compile. Eight slices make the 32-bit
+//! CPU: four 8-bit tiny CPUs of two slices each.
 
 use crate::isa::{AluOp, NUM_REGS};
 
 /// Sets the width of one slice in bits.
 pub const SLICE_BITS: u32 = 4;
-/// Sets the largest slice count the datapath is built for.
-pub const MAX_SLICES: usize = 4;
+/// Sets the largest slice count the datapath is built for. Eight slices fill the 32 bits of a
+/// `u32` word.
+pub const MAX_SLICES: usize = 8;
 
 /// Selects the four bits that one slice holds.
 const NIBBLE_MASK: u32 = (1 << SLICE_BITS) - 1;
@@ -79,7 +81,7 @@ impl<const SLICES: usize> Datapath<SLICES> {
         const {
             assert!(
                 SLICES >= 1 && SLICES <= MAX_SLICES,
-                "slices must be in 1..=4"
+                "slices must be in 1..=8"
             )
         };
         Self {
@@ -92,9 +94,10 @@ impl<const SLICES: usize> Datapath<SLICES> {
         SLICE_BITS * SLICES as u32
     }
 
-    /// Returns the mask of `width()` bits, which keeps a result inside the datapath.
+    /// Returns the mask of `width()` bits, which keeps a result inside the datapath. It is built
+    /// by shifting down from all ones, because `1 << 32` overflows at the full 32-bit width.
     pub const fn mask(&self) -> u32 {
-        (1 << self.width()) - 1
+        u32::MAX >> (u32::BITS - self.width())
     }
 
     /// Returns register `reg` as one word, with each slice's nibble in its place.
@@ -225,6 +228,33 @@ mod tests {
         assert_eq!((add.f, add.carry), (0x0100, Some(false)));
         let sub = dp.alu(AluOp::Sub, 0x0100, 1, true);
         assert_eq!((sub.f, sub.carry), (0x00FF, Some(true)));
+    }
+
+    #[test]
+    fn carry_ripples_across_thirty_two_bits() {
+        let dp = Datapath::<8>::new();
+        let add = dp.alu(AluOp::Add, 0xFFFF_FFFF, 1, false);
+        assert_eq!((add.f, add.carry), (0, Some(true)));
+        let add = dp.alu(AluOp::Add, 0x00FF_FFFF, 1, false);
+        assert_eq!((add.f, add.carry), (0x0100_0000, Some(false)));
+        let sub = dp.alu(AluOp::Sub, 0x0100_0000, 1, true);
+        assert_eq!((sub.f, sub.carry), (0x00FF_FFFF, Some(true)));
+        let sub = dp.alu(AluOp::Sub, 0, 1, true);
+        assert_eq!((sub.f, sub.carry), (0xFFFF_FFFF, Some(false)));
+    }
+
+    #[test]
+    fn full_width_datapath_masks_to_thirty_two_bits() {
+        let mut dp = Datapath::<8>::new();
+        assert_eq!((dp.width(), dp.mask()), (32, u32::MAX));
+        assert_eq!(Datapath::<1>::new().mask(), 0xF);
+        assert_eq!(dp.shift_left(0x8000_0001), 0x0000_0002);
+        assert_eq!(dp.shift_right(0x8000_0001), 0x4000_0000);
+        dp.write_reg(7, 0xDEAD_BEEF);
+        dp.set_q(0x0123_4567);
+        assert_eq!((dp.read_reg(7), dp.q()), (0xDEAD_BEEF, 0x0123_4567));
+        assert_eq!(dp.slices[7].ram[7], 0xD);
+        assert_eq!(dp.slices[0].ram[7], 0xF);
     }
 
     #[test]

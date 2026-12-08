@@ -113,21 +113,31 @@ example addresses the target directly.
 - D+ is `pins_out` bit 0 and D− is bit 1. For low speed, J is `10`, K is `01`, and SE0 is `00`.
 - The trace contains an idle-J bit time, the SYNC field (`0x80`), ACK PID (`0xD2`, LSB first), two bit times of SE0, and one J bit time.
 - Bits use NRZI: a zero changes J/K state and a one keeps the current state. The ACK data has no run of six ones, so it does not need a stuffed bit.
-- At the current optimistic 50 MHz target, each bit is 33 CPU cycles (660 ns, about 1.515 Mbit/s). This is about 1.01% above the nominal 1.5 Mbit/s low-speed rate. The exact interval is checked in `proto_usb_ls.rs`.
+- Each bit is exactly 64 CPU cycles, checked in `proto_usb_ls.rs`: `out` plus `dly 62` when the
+  line changes, `dly 63` when it holds. Assuming a nominal 96 MHz clock, that is 666.7 ns and
+  1.5 Mbit/s (derived, not measured). The ±1.5% low-speed tolerance corresponds to 94.56–97.44 MHz
+  for this 64-cycle bit time; the configured clock has not been physically verified.
 - Logic levels only. The board must provide the low-speed pull-up, open-drain behaviour and
   electrical protection. The example does not receive tokens, wait for a host or retry.
 
-This is the first USB increment, not general USB support. Full-speed is not feasible at the current
-50 MHz timing base. The USB 2.0 specification sets a 12.000 Mb/s full-speed transmit rate (±0.25%
-for full-speed-only functions) and limits source jitter to ±2 ns between consecutive differential
-transitions and ±1 ns for paired transitions (sections 7.1.11 and 7.1.13.1.1). At 50 MHz, pin
-changes are quantized to 20 ns: four-cycle and five-cycle bit intervals are 80 ns and 100 ns,
-corresponding to 12.5 Mb/s and 10 Mb/s. Mixing those intervals can approximate an average but
-cannot meet the per-transition timing limits. A compliant full-speed example needs a finer,
-deterministic timing source or a USB PHY; this CPU cannot provide it as-is. The specification is
-available from the [USB-IF USB 2.0 document archive](https://www.usb.org/sites/default/files/usb_20_20250603.zip).
+This is the first USB increment, not general USB support. The USB 2.0 specification sets a
+12.000 Mb/s full-speed transmit rate (±0.25% for full-speed-only functions) and limits source
+jitter to ±2 ns between consecutive differential transitions and ±1 ns for paired transitions
+(sections 7.1.11 and 7.1.13.1.1). No test checks these specification figures or the low-speed
+±1.5% tolerance. The specification is available from the
+[USB-IF USB 2.0 document archive](https://www.usb.org/sites/default/files/usb_20_20250603.zip).
 
-High-speed USB, SuperSpeed, and USB4 also require PHY/SerDes hardware that this bit-banging core
+Full-speed is not implemented or physically verified. In the cycle-level model, an 8-cycle bit at
+nominal 96 MHz is 83.3 ns (derived), and the ISA can schedule ideal bit boundaries on clock edges.
+This establishes timing resolution only; it does not establish that the configured clock, CPU or
+pins meet USB timing requirements. One cycle is about 10.4 ns, greater than the ±2 ns source-jitter
+limit. The ±0.25% full-speed rate tolerance corresponds to 95.76–96.24 MHz (derived), but meeting
+that range, the jitter limit, and pad transition/skew requirements has not been demonstrated. The
+64-word IMEM could hold a handshake (the ACK would be 38 words), but not much longer packets.
+Full-speed J is `01` (D+ high), and the board must provide the D+ pull-up and electrical protection.
+It is deferred until the design is finished.
+
+High-speed USB, SuperSpeed, and USB4 still require PHY/SerDes hardware that this bit-banging core
 does not provide.
 
 ## Wait and echo

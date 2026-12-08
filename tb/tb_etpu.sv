@@ -3,12 +3,20 @@
 // Self-checking test for rtl/etpu.sv. It replays the operations written by
 // `etpu <ops-file> --hex <dir>` and compares {out_valid, out_data} after every clock with the
 // expected words from the Rust model. It prints PASS or FAIL, and exits through $fatal on error.
+// The RTL registers the operation port, so expected word i is the output after the clock that
+// samples operation i, which shows operation i-1. A READ's result therefore appears on the next
+// word, and a file should end with a NOP to check the last READ.
+//
+// ACC_W is the accumulator width, 32 by default. To test a narrower unit, run the model with
+// `etpu <ops-file> --acc-width N --hex <dir>` and simulate with `-Ptb_etpu.ACC_W=N`.
 //
 // Plusargs: +OPS=<dir>/ops.hex  one 5-digit word per line: opcode in bits [17:16], data in [15:0]
 //           +EXPECTED=<dir>/expected.hex  one 9-digit word per line: valid in bit 32, data below
 // Both files are read to end of file (no $readmemh, which warns when a file is shorter than the
 // array), and must hold the same number of words, at most MAX_OPS.
-module tb_etpu;
+module tb_etpu #(
+    parameter int ACC_W = 32
+);
   localparam int MAX_OPS = 4096;
 
   logic        clk = 1'b0;
@@ -18,7 +26,9 @@ module tb_etpu;
   logic        out_valid;
   logic [31:0] out_data;
 
-  etpu dut (
+  etpu #(
+      .ACC_W(ACC_W)
+  ) dut (
       .clk      (clk),
       .rst_n    (rst_n),
       .op       (op),

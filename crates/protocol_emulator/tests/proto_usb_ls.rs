@@ -12,10 +12,15 @@ use common::{assert_only_driven, program, run_closed_loop};
 const J: u8 = 0b10;
 const K: u8 = 0b01;
 const SE0: u8 = 0;
-const BIT_CYCLES: usize = 33;
+const BIT_CYCLES: usize = 64;
+// Target clock (`clock_hz` in `tiny_tapeout/info.yaml`) and the USB low-speed bit rate.
+const CLOCK_HZ: usize = 96_000_000;
+const LOW_SPEED_BPS: usize = 1_500_000;
+// At the target clock a bit of BIT_CYCLES is exactly one low-speed bit time.
+const _: () = assert!(BIT_CYCLES * LOW_SPEED_BPS == CLOCK_HZ);
 const FIRST_SLOT_CYCLE: usize = 7;
 const PACKET_SLOTS: usize = 20;
-const TRACE_CYCLES: usize = 700;
+const TRACE_CYCLES: usize = 1350;
 
 /// Returns the output trace for one ACK packet and the following idle period.
 fn pins_trace() -> Vec<u8> {

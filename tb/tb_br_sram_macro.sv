@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 // Drives the same random accesses into br_sram (the model) and br_sram_macro (the CMOS5L macro
-// through its behavioural core), and checks that the read data matches on every cycle.
+// through its behavioural core), and checks that the data output matches on every enabled access.
+// The output is sampled in the cycle after the access, as br_sram_arbiter samples it. A write must
+// show the new word there (write-through), so writes are checked as well as reads.
 module tb_br_sram_macro;
   logic        clk = 1'b0;
   logic        ce = 1'b0;
@@ -42,9 +44,10 @@ module tb_br_sram_macro;
       wdata = 16'($urandom);
       @(posedge clk);
       #1;
-      if (ce && !we && model_rdata !== macro_rdata) begin
+      if (ce && model_rdata !== macro_rdata) begin
         errors++;
-        $display("FAIL cycle %0d addr %0d: model %h macro %h", i, addr, model_rdata, macro_rdata);
+        $display("FAIL cycle %0d addr %0d we %b: model %h macro %h", i, addr, we, model_rdata,
+                 macro_rdata);
       end
     end
     if (errors == 0) $display("PASS");

@@ -1,12 +1,12 @@
 # Tiny Tapeout project information
 project:
-  title:        "Protocol emulator"
+  title:        "Matriochki: A protocol emulator"
   author:       "Juan Manuel CABA"
   discord:      ""
-  description:  "Bit-sliced, reprogrammable bit-banging CPU for UART, SPI, I2C and other pin protocols"
+  description:  "A bit-sliced protocol-emulator CPU core; the larger Matriochki brick adds four bridges and four eTPUs"
   language:     "SystemVerilog"
   # Working target, optimistic. The final value comes from the worst path after place and route.
-  clock_hz:     50000000
+  clock_hz:     96000000
 
   # Tile size fixed by the competition rules: 8x4 tiles (32 tiles) on the IHP CMOS5L shuttle (March 2027).
   tiles: "8x4"

@@ -1,5 +1,6 @@
 # Edge cases the RTL must match: INT8 extremes, ReLU on a negative sum, the NOP hold, and a
-# stream of large products. Same encoding as matmul.ops: the first INT8 in the low byte.
+# stream of large products. Same encoding as matmul.ops: the first INT8 in the low byte. A READ's
+# result shows on the line after it, so the final NOP shows the last READ.
 1 8080   # row 0 weights [-128, -128]
 1 807F   # row 1 weights [127, -128]
 2 7F80   # activations [-128, 127]: row 0 = 128, row 1 = -32512
@@ -11,3 +12,4 @@
 2 7F7F   # activations [127, 127]: row 0 = 32258, row 1 = 0
 3 0000   # read row 0: 32258
 3 0000   # read row 1: 0
+0 0000   # nop: flushes the last read to the output

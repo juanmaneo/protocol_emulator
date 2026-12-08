@@ -17,15 +17,15 @@
 // combinational. rsp_valid[3] tags the client's responses on rsp_data, for observation only.
 //
 // rsp_data is one bus shared by all four clients, so at most one response may be valid per cycle.
-// A cache read hit responds the cycle after acceptance without using the SRAM, which would collide
-// with an arbiter response to client 1, 2 or 3 granted on the same edge. Whether a read hits is not
-// known outside the cache, so the cycle the cache accepts a client 0 read, clients 1 to 3 are not
-// granted, and the next response cycle belongs to client 0 whether the read hits or misses. If any
-// of clients 1 to 3 is requesting in the cycle after such a read, client 0 is not ready for that
-// cycle, so a stream of client 0 reads cannot starve them.
+// A cache read hit responds two cycles after its accept cycle c, without using the SRAM, and would
+// collide with an arbiter response to clients 1 to 3 granted in cycle c. Whether a read hits is not
+// known here, so in every cycle a client 0 read is accepted, clients 1 to 3 are hidden from the
+// arbiter, hit or miss. The cache is idle in cycle c, so it grants nothing then either. That masking
+// is the collision guard. cpu_yield is for fairness only: after a client 0 read, client 0 is not
+// ready in the next cycle if clients 1 to 3 request, so a stream of client 0 reads cannot starve them.
 module br_bridge #(
     parameter int N_EXT = 8,
-    parameter int N_LUT = 8,
+    parameter int N_LUT = 4,
     parameter int N_OUT = 8,
     parameter int CPU_CACHE_LINES = 2
 ) (

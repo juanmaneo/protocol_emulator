@@ -9,15 +9,18 @@
 #
 # 0. No negedge in rtl/, tb/ or tiny_tapeout/: every state change is on the rising edge of clk.
 # 1. Verilator lint (-Wall) and a Yosys synthesis with `check -assert`, for the core, the
-#    wrapper, the bridge (eFPGA, its serial SRAM client on arbiter client 3, SRAM arbiter, CPU
-#    cache and macro), the arbiter, the eFPGA serial client, the bridge cache, the L1/L2/L3 data
-#    cache hierarchy on four bridges, the eTPU, its SRAM operand port, the dual-port eTPU and the
-#    four-bridge eTPU grid, followed by the grid Icarus testbench, which must print PASS.
-# 1b. Icarus simulation of rtl/etpu.sv on each crates/etpu/tests/vectors/*.ops, cycle for cycle
-#    against the Rust model's `--hex` output.
+#    wrapper, the 32-bit CPU (the core at eight slices), the bridge (eFPGA, its serial SRAM
+#    client on arbiter client 3, SRAM arbiter, CPU cache and macro), the arbiter, the eFPGA
+#    serial client, the bridge cache, the L1/L2/L3 data cache hierarchy on four bridges, the
+#    eTPU, its SRAM operand port, the dual-port eTPU and the four-bridge eTPU grid, followed by
+#    the grid Icarus testbench, which must print PASS.
+# 1b. Icarus simulation of rtl/etpu.sv, cycle for cycle against the Rust model's `--hex` output:
+#    crates/etpu/tests/vectors/*.ops at ACC_W 32 and 8, and vectors/acc24/*.ops at ACC_W 24.
 # 2. Icarus Verilog simulation of every examples/*.hex with several pin inputs. stdout and
 #    stderr must match the Rust CLI exactly, and the exit status must be 1 exactly when
 #    the Rust CLI reports a trap. (vvp always exits 0, so the status is derived from stderr.)
+#    The 32-bit CPU (pe_cpu32) runs the same programs against `protocol_emulator --slices 8`,
+#    under the same rules.
 # 3. The same runs through the Tiny Tapeout wrapper, which loads the program through its
 #    two-cycle byte loader. Its stdout (pc and pins) must match the Rust CLI stdout, and it must
 #    write nothing to stderr.
@@ -31,7 +34,6 @@ build="$root/target/sv"
 etpu_build="$root/target/etpu"
 mkdir -p "$build" "$etpu_build" "$root/target/tmp"
 tmp=$(mktemp -d "$root/target/tmp/sv_check.XXXXXX")
-trap 'rm -rf "$tmp"' EXIT
 
 rtl="$root/rtl"
 tb="$root/tb"
@@ -91,6 +93,15 @@ sim_pass() {
   fi
 }
 
+# trace_matches RUST SIM RUST_STATUS: the stdout and stderr of the Icarus run SIM must equal those
+# of the Rust run RUST (files in $tmp). The Rust status is 1 exactly when it wrote to stderr.
+trace_matches() {
+  expect_rc=0
+  if [ -s "$tmp/$1.err" ]; then expect_rc=1; fi
+  [ "$3" -eq "$expect_rc" ] && cmp -s "$tmp/$1.out" "$tmp/$2.out" &&
+    cmp -s "$tmp/$1.err" "$tmp/$2.err"
+}
+
 # Core and Tiny Tapeout wrapper.
 set -- "$rtl/pe_pkg.sv" "$rtl/pe_alu_slice.sv" "$rtl/pe_instruction_memory_bank.sv" \
   "$rtl/pe_instruction_memory.sv" "$rtl/protocol_emulator.sv"
@@ -101,6 +112,16 @@ synth protocol_emulator "$@"
 synth tt_um_protocol_emulator "$@" "$tt_src"
 icarus -o "$build/tb.vvp" "$@" "$tb/tb_protocol_emulator.sv"
 icarus -o "$build/tt.vvp" "$@" "$tt_src" "$tt_tb"
+
+# The 32-bit CPU is the core at eight slices: one shared fetch block, four 8-bit datapaths. Its
+# traces are checked against `protocol_emulator --slices 8` in the example loop below.
+set -- "$rtl/pe_pkg.sv" "$rtl/pe_alu_slice.sv" "$rtl/pe_instruction_memory_bank.sv" \
+  "$rtl/pe_instruction_memory.sv" "$rtl/protocol_emulator.sv" "$rtl/pe_cpu32.sv"
+no_negedge "$@" "$tb/tb_pe_cpu32.sv"
+lint pe_cpu32 "$@"
+synth pe_cpu32 "$@"
+icarus -s tb_pe_cpu32 -o "$build/pe_cpu32.vvp" "$@" "$tb/tb_pe_cpu32.sv"
+sim_pass "32-bit CPU" "$build/pe_cpu32.vvp"
 
 # eFPGA fabric and behavioural SRAM.
 no_negedge "$rtl/br_efpga.sv" "$rtl/br_sram.sv" "$tb/tb_bridge.sv"
@@ -172,6 +193,8 @@ sim_pass "cache hierarchy" "$build/pe_cache_hier.vvp"
 # eTPU and its SRAM operand port.
 no_negedge "$rtl/etpu.sv" "$tb/tb_etpu.sv" "$rtl/etpu_port.sv" "$tb/tb_etpu_port.sv"
 lint etpu "$rtl/etpu.sv"
+lint etpu -GACC_W=8 "$rtl/etpu.sv"
+lint etpu -GACC_W=24 "$rtl/etpu.sv"
 synth etpu "$rtl/etpu.sv"
 lint etpu_port "$rtl/etpu_port.sv"
 synth etpu_port "$rtl/etpu_port.sv"
@@ -181,20 +204,27 @@ sim_pass "eTPU operand port" "$build/etpu_port.vvp"
 
 # Dual-port eTPU and the four-bridge eTPU grid.
 set -- "$rtl/etpu.sv" "$rtl/etpu_port.sv" "$rtl/etpu_dual.sv"
-no_negedge "$@"
+no_negedge "$@" "$tb/tb_etpu_dual_width.sv"
 lint etpu_dual "$@"
+lint etpu_dual -GACC_W=24 "$@"
 synth etpu_dual "$@"
+icarus -s tb_etpu_dual_width -o "$build/etpu_dual_width.vvp" "$@" \
+  "$tb/tb_etpu_dual_width.sv"
+sim_pass "16-bit eTPU dual" "$build/etpu_dual_width.vvp"
 
 set -- "$rtl/br_efpga.sv" "$rtl/br_efpga_client.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_cache.sv" \
   "$rtl/br_sram_macro.sv" "$rtl/br_bridge.sv" "$rtl/etpu.sv" "$rtl/etpu_port.sv" \
   "$rtl/etpu_dual.sv" "$rtl/br_etpu_grid.sv"
 no_negedge "$@" "$tb/tb_br_etpu_grid.sv"
 lint br_etpu_grid "$@" "$sram_stub"
+lint br_etpu_grid -GACC_W=24 "$@" "$sram_stub"
 synth br_etpu_grid "$@" "$sram_stub"
 icarus -DFUNCTIONAL -s tb_br_etpu_grid -o "$build/br_etpu_grid.vvp" "$timeunit" "$@" \
   "$tb/tb_br_etpu_grid.sv" "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
 sim_pass "eTPU grid" "$build/br_etpu_grid.vvp"
 icarus -o "$etpu_build/tb.vvp" "$rtl/etpu.sv" "$tb/tb_etpu.sv"
+icarus -Ptb_etpu.ACC_W=24 -o "$etpu_build/tb_acc24.vvp" "$rtl/etpu.sv" "$tb/tb_etpu.sv"
+icarus -Ptb_etpu.ACC_W=8 -o "$etpu_build/tb_acc8.vvp" "$rtl/etpu.sv" "$tb/tb_etpu.sv"
 
 clean cargo build -q --manifest-path "$root/Cargo.toml" -p protocol_emulator -p etpu
 
@@ -214,11 +244,7 @@ for hex in "$root"/examples/*.hex; do
       >"$tmp/sv.out" 2>"$tmp/sv.err"
     vvp -n "$build/tt.vvp" +HEX="$tmp/prog.hex" +CYCLES="$cycles" +PINS="$pins" \
       >"$tmp/tt.out" 2>"$tmp/tt.err"
-    expect_rc=0
-    if [ -s "$tmp/rust.err" ]; then expect_rc=1; fi
-    if [ "$rc_rust" -ne "$expect_rc" ] ||
-      ! cmp -s "$tmp/rust.out" "$tmp/sv.out" ||
-      ! cmp -s "$tmp/rust.err" "$tmp/sv.err"; then
+    if ! trace_matches rust sv "$rc_rust"; then
       echo "MISMATCH: $(basename "$hex") pins=$pins (rust exit $rc_rust)"
       diff "$tmp/rust.out" "$tmp/sv.out" | head -n 10 || true
       diff "$tmp/rust.err" "$tmp/sv.err" | head -n 10 || true
@@ -230,26 +256,50 @@ for hex in "$root"/examples/*.hex; do
       head -n 10 "$tmp/tt.err"
       failed=$((failed + 1))
     fi
+
+    runs=$((runs + 1))
+    rc32=0
+    "$rust" --slices 8 "$hex" "$cycles" "$pins" >"$tmp/rust32.out" 2>"$tmp/rust32.err" || rc32=$?
+    vvp -n "$build/pe_cpu32.vvp" +HEX="$tmp/prog.hex" +CYCLES="$cycles" +PINS="$pins" \
+      >"$tmp/cpu32.out" 2>"$tmp/cpu32.err"
+    if ! trace_matches rust32 cpu32 "$rc32"; then
+      echo "MISMATCH (32-bit CPU): $(basename "$hex") pins=$pins (rust --slices 8 exit $rc32)"
+      diff "$tmp/rust32.out" "$tmp/cpu32.out" | head -n 10 || true
+      diff "$tmp/rust32.err" "$tmp/cpu32.err" | head -n 10 || true
+      failed=$((failed + 1))
+    fi
   done
 done
 
+# etpu_vectors WIDTH VVP OPS...: runs each operation file through the Rust model at ACC_W = WIDTH,
+# and checks {valid, data} from the RTL simulation VVP against it on every clock.
+etpu_vectors() {
+  width=$1
+  vvp_file=$2
+  shift 2
+  for ops in "$@"; do
+    name=$(basename "$ops" .ops)
+    dir="$tmp/etpu_${width}_$name"
+    "$etpu_rust" "$ops" --acc-width "$width" --hex "$dir" >/dev/null
+    runs=$((runs + 1))
+    if ! vvp -n "$vvp_file" +OPS="$dir/ops.hex" +EXPECTED="$dir/expected.hex" \
+      >"$tmp/etpu.log" 2>&1 ||
+      grep -Eiq 'warning|sorry' "$tmp/etpu.log" || ! grep -qx PASS "$tmp/etpu.log"; then
+      echo "MISMATCH: eTPU RTL on $name.ops at ACC_W=$width"
+      head -n 10 "$tmp/etpu.log"
+      failed=$((failed + 1))
+    fi
+  done
+}
+
 # The eTPU runs each operation file through the Rust model and checks {valid, data} every clock.
 etpu_rust="$root/target/x86_64-unknown-linux-musl/debug/etpu"
-for ops in "$root"/crates/etpu/tests/vectors/*.ops; do
-  name=$(basename "$ops" .ops)
-  "$etpu_rust" "$ops" --hex "$tmp/etpu_$name" >/dev/null
-  runs=$((runs + 1))
-  if ! vvp -n "$etpu_build/tb.vvp" +OPS="$tmp/etpu_$name/ops.hex" \
-    +EXPECTED="$tmp/etpu_$name/expected.hex" >"$tmp/etpu.log" 2>&1 ||
-    grep -Eiq 'warning|sorry' "$tmp/etpu.log" || ! grep -qx PASS "$tmp/etpu.log"; then
-    echo "MISMATCH: eTPU RTL on $name.ops"
-    head -n 10 "$tmp/etpu.log"
-    failed=$((failed + 1))
-  fi
-done
+etpu_vectors 32 "$etpu_build/tb.vvp" "$root"/crates/etpu/tests/vectors/*.ops
+etpu_vectors 24 "$etpu_build/tb_acc24.vvp" "$root"/crates/etpu/tests/vectors/acc24/*.ops
+etpu_vectors 8 "$etpu_build/tb_acc8.vvp" "$root"/crates/etpu/tests/vectors/*.ops
 
 if [ "$failed" -ne 0 ]; then
   echo "$failed mismatches in $runs runs"
   exit 1
 fi
-echo "lint, synthesis and simulation warning-free; all $runs core, wrapper and eTPU runs identical to Rust ($cycles cycles)"
+echo "lint, synthesis and simulation warning-free; all $runs core, wrapper, 32-bit CPU and eTPU runs identical to Rust ($cycles cycles)"

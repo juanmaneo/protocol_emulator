@@ -31,10 +31,17 @@
 // an invalidation to every level (up to four per cycle, one per bridge). A fill that overlaps a
 // matching invalidation is not stored at that level (see pe_cache).
 //
-// Known limitation: a 32-bit read is two 16-bit SRAM reads, so a foreign write landing between
-// them can make the returned word mix an older low half with a newer high half (a torn read).
-// Other clients write 16 bits at a time, so 32-bit atomicity is not defined for them anyway. Such
-// a fill is not cached, so the next read sees both new halves.
+// Known limitation: a 32-bit read is two 16-bit SRAM reads, low half first, so the returned word
+// can be torn. A single foreign write cannot tear it: the result equals the array just before or
+// just after that write. Two writes, one to each half, can: if the low write lands after the low
+// read and before the high write, and the high write lands before the high read, the result has the
+// old low half and the new high half, a state the array never held. Other clients write 16 bits at
+// a time, so 32-bit atomicity is not defined for them anyway. No level caches a torn result: a
+// foreign write that commits to a level's pending word after the level accepts the request, and
+// no later than the edge ending the response cycle, stops that level's fill. A write that commits
+// on the accept edge is seen by the level below's read, so it cannot stale the fill.
+// The two reads lie inside every level's pending window, so a later read that starts after both
+// halves are written sees both new halves.
 module pe_cache_hier #(
     parameter int L1_LINES = 1,
     parameter int L2_LINES = 2,

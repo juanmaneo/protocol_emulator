@@ -7,6 +7,8 @@ module tb_br_etpu_grid;
   localparam int CPU_WORDS = 16;
   localparam int REGION_WORDS = 24;
   localparam int RANDOM_ROUNDS = 16;
+  localparam int RACE_OFFSETS = 48;
+  localparam int ETPU_READ_LAT = 2;
 
   logic clk = 1'b0;
   logic rst_n = 1'b0;
@@ -81,6 +83,7 @@ module tb_br_etpu_grid;
   wire [3:0][3:0] mon_bridge_arb_rsp;
   wire [3:0][5:0] mon_cache_pending_addr;
   wire [3:0] mon_cache_arb_cpu_rsp;
+  wire [3:0] mon_cache_read_grant;
   wire [3:0] mon_efpga_rsp_tag;
   wire [3:0] mon_efpga_arb_rsp_tag;
 
@@ -108,6 +111,8 @@ module tb_br_etpu_grid;
     assign mon_cache_pending_addr[b] =
         dut.g_bridge[b].bridge.g_cpu_cache.cpu_cache.pending_addr_q;
     assign mon_cache_arb_cpu_rsp[b] = dut.g_bridge[b].bridge.arb_rsp_valid[0];
+    assign mon_cache_read_grant[b] = dut.g_bridge[b].bridge.arb_req_valid[0] &&
+        dut.g_bridge[b].bridge.arb_req_ready[0] && !dut.g_bridge[b].bridge.arb_req_write[0];
   end
 
   int errors = 0;
@@ -116,8 +121,12 @@ module tb_br_etpu_grid;
   logic [15:0] mem [4][64];
   logic [15:0] mem_old [4][64];
   int w_edge [4][64];
+  // Race counts per bridge: reads overlapping a foreign write, and fills dropped by a write granted
+  // at grant+1 (poison_q) or grant+2 (pending_snoop) of the cache's read.
   int race_reads [4];
+  int grant1_discards [4];
   int refill_discards [4];
+  logic prev_cache_read_grant [4];
   int cpu_outstanding [4];
   int cpu_stalls [4];
   int cpu_ops [4];
@@ -143,6 +152,9 @@ module tb_br_etpu_grid;
   int stall_count [4];
   int start_edge [4];
   int done_edge [4];
+  int read_issue_edge [4];
+
+  logic read_pending [4];
   logic [17:0] op_log [4][128];
   logic [31:0] out_log [4][8];
   logic pending_port [8];
@@ -151,6 +163,7 @@ module tb_br_etpu_grid;
   logic [5:0] held_addr [8];
   logic [15:0] held_wdata [8];
   logic prev_done [4];
+  logic in_flight_port [8];
 
   function automatic int rnd(input int n);
     rnd = int'($unsigned($random(seed)) % n);
@@ -198,7 +211,7 @@ module tb_br_etpu_grid;
                flat % 2, pending_port[flat], rv);
       errors++;
     end
-    if (pending_port[flat] && v) begin
+    if ((pending_port[flat] || in_flight_port[flat]) && v) begin
       $display("FAIL eTPU %0d port %0d requested with a response pending", k, flat % 2);
       errors++;
     end
@@ -251,7 +264,8 @@ module tb_br_etpu_grid;
         rd_count[k]++;
       end
     end
-    pending_port[flat] = v && rdy;
+    pending_port[flat] = in_flight_port[flat];
+    in_flight_port[flat] = v && rdy;
     stalled_port[flat] = v && !rdy;
     held_write[flat] = w;
     held_addr[flat] = a;
@@ -261,12 +275,19 @@ module tb_br_etpu_grid;
   always @(posedge clk) begin
     cycle++;
     if (!rst_n) begin
-      for (int b = 0; b < 4; b++) cpu_outstanding[b] = 0;
+      for (int b = 0; b < 4; b++) begin
+        cpu_outstanding[b] = 0;
+        prev_cache_read_grant[b] = 1'b0;
+      end
       for (int f = 0; f < 8; f++) begin
         pending_port[f] = 1'b0;
+        in_flight_port[f] = 1'b0;
         stalled_port[f] = 1'b0;
       end
-      for (int k = 0; k < 4; k++) prev_done[k] = 1'b0;
+      for (int k = 0; k < 4; k++) begin
+        prev_done[k] = 1'b0;
+        read_pending[k] = 1'b0;
+      end
     end else begin
       if (ext_out !== '0) begin
         $display("FAIL unconfigured fabric drives ext_out=%h", ext_out);
@@ -290,6 +311,11 @@ module tb_br_etpu_grid;
             snoop_addr[b] == mon_cache_pending_addr[b]) begin
           refill_discards[b]++;
         end
+        if (prev_cache_read_grant[b] && snoop_valid[b] && snoop_client[b] != 2'd0 &&
+            snoop_addr[b] == mon_cache_pending_addr[b]) begin
+          grant1_discards[b]++;
+        end
+        prev_cache_read_grant[b] = mon_cache_read_grant[b];
         if (rsp_valid[b]) begin
           if (cpu_outstanding[b] != 1) begin
             $display("FAIL bridge %0d CPU response with %0d requests outstanding", b,
@@ -323,6 +349,27 @@ module tb_br_etpu_grid;
         if (mon_out_valid[k] && out_count[k] < 8) begin
           out_log[k][out_count[k]] = mon_out_data[k];
           out_count[k]++;
+        end
+        // The answer is checked first: a READ may be sampled on the edge its predecessor's out_valid is.
+        if (mon_out_valid[k]) begin
+          if (!read_pending[k]) begin
+            $display("FAIL eTPU %0d out_valid without a READ", k);
+            errors++;
+          end
+          if (cycle - read_issue_edge[k] != ETPU_READ_LAT) begin
+            $display("FAIL eTPU %0d READ latency: %0d cycles, want %0d", k,
+                     cycle - read_issue_edge[k], ETPU_READ_LAT);
+            errors++;
+          end
+          read_pending[k] = 1'b0;
+        end
+        if (mon_op[k] == 2'd3) begin
+          if (read_pending[k]) begin
+            $display("FAIL eTPU %0d READ issued before the previous out_valid", k);
+            errors++;
+          end
+          read_pending[k] = 1'b1;
+          read_issue_edge[k] = cycle;
         end
         prev_done[k] = etpu_done[k];
       end
@@ -516,6 +563,15 @@ module tb_br_etpu_grid;
     job_cycles = done_edge[k] - start_edge[k];
   endfunction
 
+  // Start edge to done for n stream words: the two LOAD and n STREAM states, the two READ states,
+  // and every SRAM access (two LOADs, n STREAMs, four writes), which takes one request cycle plus
+  // SRAM_LAT response-wait cycles. Each READ state costs its operation cycle plus the fixed READ
+  // response latency, asserted independently above so this expectation cannot drift with RTL.
+  localparam int SRAM_LAT = 2;
+  function automatic int job_cycles_expected(input int n);
+    job_cycles_expected = 2 + n + 2 * (ETPU_READ_LAT + 1) + (6 + n) * (SRAM_LAT + 1);
+  endfunction
+
   task automatic check_job(input string what, input int k);
     int latency;
     logic [5:0] a;
@@ -576,7 +632,7 @@ module tb_br_etpu_grid;
     if ($test$plusargs("VERBOSE"))
       $display("INFO %s: eTPU %0d bridge=%0d client=%0d sel=%0d count=%0d cycles=%0d expected=%0d stalls=%0d",
                what, k, job_bridge[k], job_client[k], job_sel[k], job_count[k], job_cycles(k),
-               18 + 3 * int'(job_count[k]), stall_count[k]);
+               job_cycles_expected(int'(job_count[k])), stall_count[k]);
   endtask
 
   task automatic random_job(input int k, input logic sel);
@@ -619,11 +675,14 @@ module tb_br_etpu_grid;
                 16'(rnd(65536)));
   endtask
 
-  task automatic race_reader(input int b, input int k);
+  // The first read starts first_delay cycles after the jobs, so sweeping first_delay moves the
+  // CPU miss across every cycle of the writer's result window.
+  task automatic race_reader(input int b, input int k, input int first_delay);
     int latency;
     int pick;
     logic [5:0] r;
     r = job_raddr[k];
+    idle_cycles(first_delay);
     while (traffic_on[b]) begin
       pick = (wr_count[k] < 4) ? wr_count[k] : rnd(4);
       idle_cycles(1 + rnd(3));
@@ -652,6 +711,7 @@ module tb_br_etpu_grid;
       cpu_ops[bridge] = 0;
       traffic_on[bridge] = 1'b0;
       race_reads[bridge] = 0;
+      grant1_discards[bridge] = 0;
       refill_discards[bridge] = 0;
       for (int a = 0; a < 64; a++) w_edge[bridge][a] = -1;
     end
@@ -675,7 +735,7 @@ module tb_br_etpu_grid;
     for (int bridge = 0; bridge < 4; bridge++)
       for (int a = 0; a < 64; a++) cpu_read_check(bridge, "preload", 6'(a), latency);
 
-    // Solo job on each eTPU/sel combination; the expected cycle formula is the tile's 18+3n.
+    // Solo job on each eTPU/sel combination; the cycle count must match job_cycles_expected.
     for (int sel_loop = 0; sel_loop < 2; sel_loop++) begin
       for (int i = 0; i < 4; i++) begin
         for (int j = 0; j < 5 + i; j++)
@@ -689,10 +749,11 @@ module tb_br_etpu_grid;
         start_jobs(4'(1 << i));
         wait_jobs("solo", 4'(1 << i));
         report("solo", i);
-        if (job_cycles(i) != 18 + 3 * int'(job_count[i]) || stall_count[i] != 0) begin
+        if (job_cycles(i) != job_cycles_expected(int'(job_count[i])) ||
+            stall_count[i] != 0) begin
           $display("FAIL solo eTPU %0d sel=%0d: %0d cycles, %0d stalls, want %0d and 0",
                    i, sel_loop, job_cycles(i), stall_count[i],
-                   18 + 3 * int'(job_count[i]));
+                   job_cycles_expected(int'(job_count[i])));
           errors++;
         end
         check_job("solo", i);
@@ -766,13 +827,13 @@ module tb_br_etpu_grid;
         cpu_read_check(b, "coherence fill", r, latency);
         cpu_read_check(b, "coherence fill", r + 6'd1, latency);
         cpu_read_check(b, "coherence hit", r, latency);
-        if (latency != 1) begin
+        if (latency != 2) begin
           $display("FAIL coherence: eTPU %0d sel=%0d first word hit latency %0d", i,
                    sel_loop, latency);
           errors++;
         end
         cpu_read_check(b, "coherence hit", r + 6'd1, latency);
-        if (latency != 1) begin
+        if (latency != 2) begin
           $display("FAIL coherence: eTPU %0d sel=%0d second word hit latency %0d", i,
                    sel_loop, latency);
           errors++;
@@ -781,9 +842,9 @@ module tb_br_etpu_grid;
         wait_jobs("coherence", 4'(1 << i));
         for (int j = 0; j < 2; j++) begin
           cpu_read_check(b, "coherence after job", r + 6'(j), latency);
-          if (latency < 2) begin
-            $display("FAIL coherence: eTPU %0d sel=%0d result %0d still hit", i, sel_loop,
-                     r + j);
+          if (latency != 3) begin
+            $display("FAIL coherence: eTPU %0d sel=%0d result %0d latency %0d want 3 (miss)", i,
+                     sel_loop, r + j, latency);
             errors++;
           end
           if (mem[b][r+6'(j)] !== exp_half[i][j]) begin
@@ -796,44 +857,49 @@ module tb_br_etpu_grid;
     end
 
     // Refill/write races: the short writer and a long eTPU share a selected bridge, while the CPU
-    // alternates result words that alias in the two-line cache. Repeat each eTPU/sel target once.
+    // alternates result words that alias in the two-line cache. Each eTPU/sel target runs at every
+    // CPU start offset below RACE_OFFSETS, so the first CPU miss can land one or two cycles before
+    // each result store regardless of the random gaps.
     for (int rep = 0; rep < 8; rep++) begin
       k = rep % 4;
       sel_int = rep / 4;
       partner = partner_for(k, 1'(sel_int));
       b = bridge_for(k, 1'(sel_int));
       for (int j = 0; j < 14; j++) job_words[partner][j] = 16'(16'h0B0D * (j + rep) + k);
-      // The partner occupies the other arbiter client and therefore the other eTPU region.
-      region = (client_for(partner, 1'(sel_int)) == 1) ? 24 : 48;
-      prepare_job(partner, 1'(sel_int), 6'(region), 6'(region + 2), 6'd14,
-                  6'(region + 18), 16'(16'h0302 + rep), 16'(16'hFD04 - rep), 16'h9999);
       for (int j = 0; j < 4; j++) job_words[k][j] = 16'(16'h1357 * (j + 5 + rep) + k);
-      region = (client_for(k, 1'(sel_int)) == 1) ? 24 : 48;
-      prepare_job(k, 1'(sel_int), 6'(region), 6'(region + 2), 6'd4,
-                  6'(region + 12), 16'(16'h7F01 + rep), 16'(16'hF00F - rep), 16'h5555);
-      traffic_on[b] = 1'b1;
-      fork
-        begin
-          start_jobs((4'(1 << k)) | (4'(1 << partner)));
-          wait_jobs("coherence race", (4'(1 << k)) | (4'(1 << partner)));
-          traffic_on[b] = 1'b0;
-        end
-        race_reader(b, k);
-      join
-      for (int j = 0; j < 4; j++) cpu_read_check(b, "coherence race after job",
-                                                 job_raddr[k] + 6'(j), latency);
-      check_job("coherence race", partner);
-      check_job("coherence race", k);
+      for (int d0 = 0; d0 < RACE_OFFSETS; d0++) begin
+        // The partner occupies the other arbiter client and therefore the other eTPU region.
+        region = (client_for(partner, 1'(sel_int)) == 1) ? 24 : 48;
+        prepare_job(partner, 1'(sel_int), 6'(region), 6'(region + 2), 6'd14,
+                    6'(region + 18), 16'(16'h0302 + rep), 16'(16'hFD04 - rep), 16'h9999);
+        region = (client_for(k, 1'(sel_int)) == 1) ? 24 : 48;
+        prepare_job(k, 1'(sel_int), 6'(region), 6'(region + 2), 6'd4,
+                    6'(region + 12), 16'(16'h7F01 + rep), 16'(16'hF00F - rep), 16'h5555);
+        traffic_on[b] = 1'b1;
+        fork
+          begin
+            start_jobs((4'(1 << k)) | (4'(1 << partner)));
+            wait_jobs("coherence race", (4'(1 << k)) | (4'(1 << partner)));
+            traffic_on[b] = 1'b0;
+          end
+          race_reader(b, k, d0);
+        join
+        for (int j = 0; j < 4; j++) cpu_read_check(b, "coherence race after job",
+                                                   job_raddr[k] + 6'(j), latency);
+        check_job("coherence race", partner);
+        check_job("coherence race", k);
+      end
     end
     for (int bridge = 0; bridge < 4; bridge++) begin
-      if (race_reads[bridge] == 0 || refill_discards[bridge] == 0) begin
-        $display("FAIL coherence race bridge %0d: %0d overlapping reads, %0d discarded refills",
-                 bridge, race_reads[bridge], refill_discards[bridge]);
+      if (race_reads[bridge] == 0 || grant1_discards[bridge] == 0 ||
+          refill_discards[bridge] == 0) begin
+        $display("FAIL race bridge %0d: %0d race reads, %0d dropped at grant+1, %0d at grant+2",
+                 bridge, race_reads[bridge], grant1_discards[bridge], refill_discards[bridge]);
         errors++;
       end
       if ($test$plusargs("VERBOSE"))
-        $display("INFO coherence race bridge %0d: %0d overlapping reads, %0d discarded refills",
-                 bridge, race_reads[bridge], refill_discards[bridge]);
+        $display("INFO race bridge %0d: %0d race reads, %0d dropped at grant+1, %0d at grant+2",
+                 bridge, race_reads[bridge], grant1_discards[bridge], refill_discards[bridge]);
     end
 
     // Sixteen seeded random layouts, masks, selected ports and start skews with CPU traffic.

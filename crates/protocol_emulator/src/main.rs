@@ -2,7 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Runs a program and prints one trace line per cycle: `cycle pc pins_out`.
 //!
-//! Usage: `protocol_emulator <program.hex> <cycles> [pins-in hex]`
+//! Usage: `protocol_emulator [--slices N] <program.hex> <cycles> [pins-in hex]`
+//!
+//! `--slices N` sets the datapath to N 4-bit slices, 1 to 8. The default is 2, the 8-bit tiny CPU.
+//! `--slices 8` is the 32-bit CPU. The trace format does not depend on the width: the pins
+//! are 8 bits, and `OUT` drives them from bits 7:0.
 
 use std::env;
 use std::fs;
@@ -11,10 +15,20 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use protocol_emulator::cpu::Cpu;
+use protocol_emulator::slice::MAX_SLICES;
 
-/// Sets the slice count to two, which makes 8-bit registers, the width the other models use.
-const SLICES: usize = 2;
-const USAGE: &str = "usage: protocol_emulator <program.hex> <cycles> [pins-in hex]";
+/// Sets the default slice count to two, which makes 8-bit registers, the width the other models
+/// use.
+const DEFAULT_SLICES: usize = 2;
+const USAGE: &str = "usage: protocol_emulator [--slices N] <program.hex> <cycles> [pins-in hex]";
+
+/// Holds the command line after option parsing.
+struct Args {
+    slices: usize,
+    program: String,
+    cycles: String,
+    pins: Option<String>,
+}
 
 /// Runs the CLI and turns a failure into the exit status, so the error is printed in one place.
 fn main() -> ExitCode {
@@ -27,23 +41,80 @@ fn main() -> ExitCode {
     }
 }
 
+/// Splits the command line into the `--slices` option and the positional arguments, which keep
+/// their original meaning. The option may stand anywhere, as `--slices N` or `--slices=N`.
+fn parse_args(args: &[String]) -> Result<Args> {
+    let mut slices_text: Option<&str> = None;
+    let mut positional: Vec<&String> = Vec::new();
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        if arg == "--slices" {
+            let Some(value) = rest.next() else {
+                bail!("--slices needs a value\n{USAGE}");
+            };
+            slices_text = Some(value);
+        } else if let Some(value) = arg.strip_prefix("--slices=") {
+            slices_text = Some(value);
+        } else {
+            positional.push(arg);
+        }
+    }
+    let slices = match slices_text {
+        Some(text) => text
+            .parse::<usize>()
+            .ok()
+            .filter(|n| (1..=MAX_SLICES).contains(n))
+            .with_context(|| format!("bad slice count {text:?}, expected 1 to {MAX_SLICES}"))?,
+        None => DEFAULT_SLICES,
+    };
+    match positional.as_slice() {
+        [program, cycles] => Ok(Args {
+            slices,
+            program: (*program).clone(),
+            cycles: (*cycles).clone(),
+            pins: None,
+        }),
+        [program, cycles, pins] => Ok(Args {
+            slices,
+            program: (*program).clone(),
+            cycles: (*cycles).clone(),
+            pins: Some((*pins).clone()),
+        }),
+        _ => bail!(USAGE),
+    }
+}
+
 /// Parses the arguments, runs the program and prints its trace. Errors return here, so `main`
 /// prints each one.
 fn run() -> Result<()> {
     let args: Vec<String> = env::args().collect();
-    let (program, cycles_text, pins_text) = match args.as_slice() {
-        [_, program, cycles] => (program, cycles, None),
-        [_, program, cycles, pins] => (program, cycles, Some(pins)),
-        _ => bail!(USAGE),
-    };
-    let words = load_hex(program)?;
-    let mut cpu = Cpu::<SLICES>::new();
-    cpu.load(&words).with_context(|| program.to_string())?;
+    let args = parse_args(&args)?;
+    let words = load_hex(&args.program)?;
+    // The slice count is a const generic of the model, so each supported width gets its own
+    // instance of the run. `parse_args` has limited the count to 1..=MAX_SLICES, which is 8.
+    match args.slices {
+        1 => trace::<1>(&args, &words),
+        2 => trace::<2>(&args, &words),
+        3 => trace::<3>(&args, &words),
+        4 => trace::<4>(&args, &words),
+        5 => trace::<5>(&args, &words),
+        6 => trace::<6>(&args, &words),
+        7 => trace::<7>(&args, &words),
+        8 => trace::<8>(&args, &words),
+        _ => unreachable!("parse_args limits the slice count to 1..=MAX_SLICES"),
+    }
+}
 
-    let cycles: u64 = cycles_text
+/// Runs `words` on a CPU of `SLICES` slices and prints the trace, one line per cycle.
+fn trace<const SLICES: usize>(args: &Args, words: &[u16]) -> Result<()> {
+    let mut cpu = Cpu::<SLICES>::new();
+    cpu.load(words).with_context(|| args.program.clone())?;
+
+    let cycles: u64 = args
+        .cycles
         .parse()
-        .with_context(|| format!("bad cycle count {cycles_text:?}"))?;
-    let pins_in = match pins_text {
+        .with_context(|| format!("bad cycle count {:?}", args.cycles))?;
+    let pins_in = match &args.pins {
         Some(text) => parse_byte(text)?,
         None => 0,
     };

@@ -45,6 +45,15 @@ module tb_br_sram_arbiter;
       .rdata(sram_rdata)
   );
 
+  // Expected responses. A grant made in cycle n is answered in cycle n+2 with the same tag. The
+  // word is the write data for a write (the SRAM is write-through) and the word read for a read.
+  // due_now_* is the response due in the current cycle. due_next_* is the grant of the previous
+  // cycle, answered next cycle. A reset in cycle n clears the response due in cycle n+1.
+  logic [3:0]  due_now_tag = '0;
+  logic [3:0]  due_next_tag = '0;
+  logic [15:0] due_now_word = '0;
+  logic [15:0] due_next_word = '0;
+
   task automatic check_grant(
       input string what,
       input logic [3:0] want_ready,
@@ -81,15 +90,26 @@ module tb_br_sram_arbiter;
     end
   endtask
 
-  task automatic tick_response(
+  // Checks one cycle: the grant made in it, and the response due in it. Inputs for the cycle are
+  // set before the call. The call returns at the start of the next cycle.
+  task automatic cycle_check(
       input string what,
-      input logic [3:0] want_valid,
-      input logic check_data,
-      input logic [15:0] want_data
+      input logic [3:0] want_ready,
+      input logic want_ce,
+      input logic want_we,
+      input logic [5:0] want_addr,
+      input logic [15:0] want_wdata,
+      input logic [15:0] want_word
   );
+    #1;
+    check_grant(what, want_ready, want_ce, want_we, want_addr, want_wdata);
+    check_response(what, due_now_tag, |due_now_tag, due_now_word);
+    due_now_tag = rst_n ? due_next_tag : '0;
+    due_now_word = due_next_word;
+    due_next_tag = want_ready;
+    due_next_word = want_word;
     @(posedge clk);
     #1;
-    check_response(what, want_valid, check_data, want_data);
   endtask
 
   initial begin
@@ -99,9 +119,7 @@ module tb_br_sram_arbiter;
     check_response("reset", '0, 1'b0, '0);
     rst_n = 1'b1;
 
-    #1;
-    check_grant("idle", '0, 1'b0, 1'b0, '0, '0);
-    tick_response("idle", '0, 1'b0, '0);
+    cycle_check("idle", '0, 1'b0, 1'b0, '0, '0, '0);
 
     req_addr[0] = 6'd10;
     req_addr[1] = 6'd11;
@@ -113,48 +131,90 @@ module tb_br_sram_arbiter;
     req_wdata[3] = 16'hD304;
     req_write = 4'b1111;
     req_valid = 4'b1111;
-
-    for (int client = 0; client < 4; client++) begin
-      #1;
-      check_grant($sformatf("contended write %0d", client), 4'b0001 << client,
-                  1'b1, 1'b1, req_addr[client], req_wdata[client]);
-      tick_response($sformatf("write response %0d", client), 4'b0001 << client,
-                    1'b0, '0);
-    end
-
+    cycle_check("contended write 0", 4'b0001, 1'b1, 1'b1, 6'd10, 16'hA001, 16'hA001);
+    cycle_check("contended write 1", 4'b0010, 1'b1, 1'b1, 6'd11, 16'hB102, 16'hB102);
+    cycle_check("contended write 2", 4'b0100, 1'b1, 1'b1, 6'd12, 16'hC203, 16'hC203);
+    cycle_check("contended write 3", 4'b1000, 1'b1, 1'b1, 6'd13, 16'hD304, 16'hD304);
     req_valid = '0;
     req_write = '0;
-    #1;
-    check_grant("idle after writes", '0, 1'b0, 1'b0, '0, '0);
-    tick_response("idle after writes", '0, 1'b0, '0);
+    cycle_check("idle after writes", '0, 1'b0, 1'b0, '0, '0, '0);
+    cycle_check("idle after writes", '0, 1'b0, 1'b0, '0, '0, '0);
+    cycle_check("idle after writes", '0, 1'b0, 1'b0, '0, '0, '0);
 
     req_valid = 4'b1111;
-    for (int client = 0; client < 4; client++) begin
-      #1;
-      check_grant($sformatf("contended read %0d", client), 4'b0001 << client,
-                  1'b1, 1'b0, req_addr[client], '0);
-      tick_response($sformatf("read response %0d", client), 4'b0001 << client,
-                    1'b1, req_wdata[client]);
-    end
-
+    cycle_check("contended read 0", 4'b0001, 1'b1, 1'b0, 6'd10, '0, 16'hA001);
+    cycle_check("contended read 1", 4'b0010, 1'b1, 1'b0, 6'd11, '0, 16'hB102);
+    cycle_check("contended read 2", 4'b0100, 1'b1, 1'b0, 6'd12, '0, 16'hC203);
+    cycle_check("contended read 3", 4'b1000, 1'b1, 1'b0, 6'd13, '0, 16'hD304);
     req_valid = '0;
-    #1;
-    check_grant("final idle", '0, 1'b0, 1'b0, '0, '0);
-    tick_response("final idle", '0, 1'b0, '0);
+    cycle_check("idle after reads", '0, 1'b0, 1'b0, '0, '0, '0);
+    cycle_check("idle after reads", '0, 1'b0, 1'b0, '0, '0, '0);
+    cycle_check("final idle", '0, 1'b0, 1'b0, '0, '0, '0);
+
+    // Word 20 holds 0F0F. A read granted in cycle g and a write to the same word granted in g-1,
+    // g+1 or g+2 are ordered by the cycle of their grant: the read samples the SRAM on the edge that
+    // ends cycle g, so it sees a write from g-1 but not one from g+1 or g+2. The read's response is
+    // registered during cycle g+1 and arrives in g+2, which is why a write in g+1 or g+2 can commit
+    // while the read is still in flight.
+    req_addr[0] = 6'd20;
+    req_wdata[0] = 16'h0F0F;
+    req_write = 4'b0001;
+    req_valid = 4'b0001;
+    cycle_check("preload 20", 4'b0001, 1'b1, 1'b1, 6'd20, 16'h0F0F, 16'h0F0F);
+    req_valid = '0;
+    req_write = '0;
+    cycle_check("preload idle", '0, 1'b0, 1'b0, '0, '0, '0);
+    cycle_check("preload idle", '0, 1'b0, 1'b0, '0, '0, '0);
 
     req_valid = 4'b0001;
-    #1;
-    check_grant("single request before reset", 4'b0001, 1'b1, 1'b0,
-                req_addr[0], '0);
-    tick_response("response before reset", 4'b0001, 1'b1, req_wdata[0]);
-
-    req_valid = 4'b1111;
-    rst_n = 1'b0;
-    #1;
-    check_grant("reset with requests", '0, 1'b0, 1'b0, '0, '0);
-    tick_response("reset clears response", '0, 1'b0, '0);
+    cycle_check("read 20, write in g+1", 4'b0001, 1'b1, 1'b0, 6'd20, '0, 16'h0F0F);
+    req_addr[1] = 6'd20;
+    req_wdata[1] = 16'h2222;
+    req_write = 4'b0010;
+    req_valid = 4'b0010;
+    cycle_check("write 20 in g+1", 4'b0010, 1'b1, 1'b1, 6'd20, 16'h2222, 16'h2222);
     req_valid = '0;
+    req_write = '0;
+    cycle_check("read 20 response is old", '0, 1'b0, 1'b0, '0, '0, '0);
+    cycle_check("write 20 response", '0, 1'b0, 1'b0, '0, '0, '0);
+
+    req_valid = 4'b0001;
+    cycle_check("read 20, write in g+2", 4'b0001, 1'b1, 1'b0, 6'd20, '0, 16'h2222);
+    req_valid = '0;
+    cycle_check("read 20 gap", '0, 1'b0, 1'b0, '0, '0, '0);
+    req_addr[1] = 6'd20;
+    req_wdata[1] = 16'h3333;
+    req_write = 4'b0010;
+    req_valid = 4'b0010;
+    cycle_check("write 20 in g+2", 4'b0010, 1'b1, 1'b1, 6'd20, 16'h3333, 16'h3333);
+    req_valid = '0;
+    req_write = '0;
+    cycle_check("read 20 response is old", '0, 1'b0, 1'b0, '0, '0, '0);
+    cycle_check("write 20 response", '0, 1'b0, 1'b0, '0, '0, '0);
+
+    req_addr[1] = 6'd20;
+    req_wdata[1] = 16'h4444;
+    req_write = 4'b0010;
+    req_valid = 4'b0010;
+    cycle_check("write 20 in g-1", 4'b0010, 1'b1, 1'b1, 6'd20, 16'h4444, 16'h4444);
+    req_addr[0] = 6'd20;
+    req_write = '0;
+    req_valid = 4'b0001;
+    cycle_check("read 20 after write in g-1", 4'b0001, 1'b1, 1'b0, 6'd20, '0, 16'h4444);
+    req_valid = '0;
+    cycle_check("write 20 response", '0, 1'b0, 1'b0, '0, '0, '0);
+    cycle_check("read 20 response sees write", '0, 1'b0, 1'b0, '0, '0, '0);
+
+    // A reset in the cycle after a grant clears that grant's response.
+    req_valid = 4'b0001;
+    cycle_check("read 20 before reset", 4'b0001, 1'b1, 1'b0, 6'd20, '0, 16'h4444);
+    rst_n = 1'b0;
+    req_valid = 4'b1111;
+    cycle_check("reset with requests", '0, 1'b0, 1'b0, '0, '0, '0);
     rst_n = 1'b1;
+    req_valid = '0;
+    cycle_check("reset drops response", '0, 1'b0, 1'b0, '0, '0, '0);
+    cycle_check("idle after reset", '0, 1'b0, 1'b0, '0, '0, '0);
 
     if (errors == 0) $display("PASS");
     else $display("FAIL: %0d errors", errors);

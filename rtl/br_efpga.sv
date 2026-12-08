@@ -27,7 +27,8 @@
 //   Internal output m, at bits [N_LUT*LUT_CFG + (N_OUT+m)*SEL +: SEL]: the bus line it drives.
 //   Bus line 0 is the constant zero; external input e is bus line e+1; LUT i is bus line
 //   N_EXT+1+i; internal input n is bus line N_EXT+N_LUT+1+n.
-//   With the defaults (8, 8, 8, 2, 3): 19 bus lines, SEL = 5, LUT_CFG = 37, CFG_BITS = 351.
+//   With the defaults (N_EXT 8, N_LUT 4, N_OUT 8, N_INT_IN 2, N_INT_OUT 3): 15 bus lines, SEL = 4,
+//   LUT_CFG = 33, CFG_BITS = 176.
 //
 // Loading is a serial scan chain. While cfg_shift is high, each rising edge moves cfg_in into
 // the chain, so after CFG_BITS shifts the first bit sits at bit CFG_BITS-1. cfg_update, on the
@@ -36,7 +37,7 @@
 // configuration can create a combinational cycle.
 module br_efpga #(
     parameter int N_EXT = 8,
-    parameter int N_LUT = 8,
+    parameter int N_LUT = 4,
     parameter int N_OUT = 8,
     parameter int N_INT_IN = 2,
     parameter int N_INT_OUT = 3
