@@ -43,6 +43,11 @@ The detail is in [docs/architecture.md](docs/architecture.md): [levels](docs/arc
 [bridge](docs/architecture.md#bridge-block), [eTPU](docs/architecture.md#etpu),
 [caches](docs/architecture.md#cache-hierarchy) and [area](docs/architecture.md#area).
 
+![Brick placement snapshot](docs/brick_layout.png)
+
+The image is a placement snapshot of the brick from an unfinished place-and-route run, not a
+passing one: the flow did not reach DRC or LVS. See [Status](#status).
+
 The Tiny Tapeout submission currently contains only the small CPU core and wrapper, not the full
 brick. The current mixed-method, pre-placement estimate is below the 85%-density reference, but it
 does not establish that the brick fits; only an integrated place-and-route run can answer that.
