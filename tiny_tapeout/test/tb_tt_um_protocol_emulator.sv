@@ -1,15 +1,29 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 
-// Loads a program through the Tiny Tapeout loader (ui_in and uio_in[0], two cycles per word)
-// and prints the trace in the Rust CLI format: <cycle> <pc> <pins_out>. The trace stops at
-// the trap cycle, as the Rust CLI does, and stderr is not checked here.
+// Bench for the Tiny Tapeout top (one br_brick behind the command loader, see
+// tiny_tapeout/docs/info.md). Two modes:
 //
-// Plusargs: +HEX=<program> (one word per line, comments removed)
-//           +CYCLES=<n>    (default 200)
-//           +PINS=<hex>    (constant ui_in after loading, default 00)
+// Trace mode (default). Loads a program with the IMEM command (header 00, then high byte and low
+// byte of each word, one byte per clock) and prints the trace in the Rust CLI format:
+// <cycle> <pc> <pins_out>. Cycle 1 is the first clock after load falls, with ui_in = PINS. The
+// trace stops at the trap cycle, as the Rust CLI does, or after CYCLES cycles.
+//   Plusargs: +HEX=<program> (one word per line, comments removed)
+//             +CYCLES=<n>    (default 200)
+//             +PINS=<hex>    (constant ui_in after loading, default 00)
+//
+// Self-test mode (+SELFTEST). Checks the loader's other commands through uo_out: eFPGA chains of
+// bridges 1 and 2 (pins routed straight and bit-reversed), output select of every source, a
+// configuration surviving a later load, an aborted chain, a no-op header, and the trap_pc and
+// trap_word views. Prints PASS, or FAIL lines. No other plusarg is read.
+//
+// Inputs change 1 time unit after a rising edge, and the checks sample at that point.
 module tb_tt_um_protocol_emulator;
   localparam int IMEM_WORDS = 64;
+  localparam int CFG_BITS = 176;
+  localparam int CFG_BYTES = CFG_BITS / 8;
+  // External output j of br_efpga is the 4-bit field at bit EXT_OUT_BASE + 4j (rtl/br_efpga.sv).
+  localparam int EXT_OUT_BASE = 4 * 33;
   localparam logic [15:0] NOP_WORD = 16'hE000;
 
   logic       clk = 1'b0;
@@ -40,6 +54,161 @@ module tb_tt_um_protocol_emulator;
   endfunction
 
   logic [15:0] prog[0:IMEM_WORDS-1];
+  int          errors = 0;
+
+  task automatic tick();
+    @(posedge clk);
+    #1;
+  endtask
+
+  task automatic send(input logic [7:0] b);
+    ui_in = b;
+    tick();
+  endtask
+
+  // IMEM command: header 00, then words 0 to 63 of prog, high byte first.
+  task automatic send_imem();
+    send(8'h00);
+    for (int i = 0; i < IMEM_WORDS; i++) begin
+      send(prog[i][15:8]);
+      send(prog[i][7:0]);
+    end
+  endtask
+
+  // eFPGA command for bridge b: header 1b, then 22 bytes of c, bit 175 first, each held 8 clocks.
+  // nbytes < CFG_BYTES sends only the first bytes (an aborted chain).
+  task automatic send_cfg(input logic [1:0] b, input logic [CFG_BITS-1:0] c, input int nbytes);
+    send({6'b0001_00, b});
+    for (int k = 0; k < nbytes; k++) begin
+      repeat (8) send(c[CFG_BITS-1-8*k -: 8]);
+    end
+  endtask
+
+  task automatic check(input bit ok, input string what);
+    if (!ok) begin
+      $display("FAIL: %s", what);
+      errors++;
+    end
+  endtask
+
+  // Starts a load, sends out_sel = s, drops load with ui_in = pins.
+  task automatic select(input logic [3:0] s, input logic [7:0] pins);
+    uio_in[0] = 1'b1;
+    send({4'h2, s});
+    uio_in[0] = 1'b0;
+    ui_in = pins;
+  endtask
+
+  // Steps the clock until trap or n cycles. ok is 0 on timeout.
+  task automatic run_to_trap(input int n, output bit ok);
+    ok = 1'b0;
+    for (int i = 0; i < n && !ok; i++) begin
+      tick();
+      ok = uio_out[1];
+    end
+  endtask
+
+  // eFPGA configuration routing external output j to external input e = map[4j +: 4], that is
+  // to bus line e + 1.
+  function automatic logic [CFG_BITS-1:0] route(input logic [31:0] map);
+    route = '0;
+    for (int j = 0; j < 8; j++) route[EXT_OUT_BASE + 4 * j +: 4] = map[4 * j +: 4] + 4'd1;
+  endfunction
+
+  task automatic self_test();
+    logic [CFG_BITS-1:0] straight;
+    logic [CFG_BITS-1:0] reversed;
+    bit                  ok;
+
+    straight = route(32'h7654_3210);
+    reversed = route(32'h0123_4567);
+    // The byte sequence given as the example in tiny_tapeout/docs/info.md.
+    check(straight == {48'h00_08_76_54_32_10, 128'd0}, "straight configuration differs from info.md");
+
+    // Program: ldi r1, 5A; out r1; jmp 2.
+    for (int i = 0; i < IMEM_WORDS; i++) prog[i] = NOP_WORD;
+    prog[0] = 16'hC25A;
+    prog[1] = 16'h9200;
+    prog[2] = 16'h8002;
+
+    // One load: IMEM, a no-op header, bridge 1 straight, bridge 2 reversed, select bridge 2.
+    uio_in[0] = 1'b1;
+    send_imem();
+    send(8'hFF);
+    send_cfg(2'd1, straight, CFG_BYTES);
+    send_cfg(2'd2, reversed, CFG_BYTES);
+    send(8'h23);
+    // The brick is in reset during load: no configuration is active yet.
+    check(uo_out == 8'h00, $sformatf("bridge 2 ext_out %h during load, want 00", uo_out));
+    uio_in[0] = 1'b0;
+    ui_in = 8'h01;
+    tick();
+    check(uo_out == 8'h80, $sformatf("bridge 2 ext_out %h for 01, want 80", uo_out));
+    ui_in = 8'h35;
+    #1;
+    check(uo_out == 8'hAC, $sformatf("bridge 2 ext_out %h for 35, want AC", uo_out));
+
+    // A later load re-applies bridge 1's configuration.
+    select(4'd2, 8'hC3);
+    tick();
+    check(uo_out == 8'hC3, $sformatf("bridge 1 ext_out %h for C3, want C3", uo_out));
+
+    // Unconfigured bridges 0 and 3, and the idle eTPUs, drive zero.
+    select(4'd1, 8'hFF);
+    tick();
+    check(uo_out == 8'h00, $sformatf("bridge 0 ext_out %h, want 00", uo_out));
+    select(4'd4, 8'hFF);
+    tick();
+    check(uo_out == 8'h00, $sformatf("bridge 3 ext_out %h, want 00", uo_out));
+    select(4'd5, 8'h00);
+    repeat (20) tick();
+    check(uo_out == 8'h00, $sformatf("eTPU busy/done %h, want 00", uo_out));
+
+    // Select 0 shows pins_out: the program drives 5A and loops.
+    select(4'd0, 8'h00);
+    repeat (20) tick();
+    check(uo_out == 8'h5A, $sformatf("pins_out %h, want 5A", uo_out));
+    check(!uio_out[1], "the CPU trapped");
+
+    // An aborted chain (load drops after 5 bytes) leaves bridge 2 unconfigured.
+    uio_in[0] = 1'b1;
+    send(8'h23);
+    send_cfg(2'd2, reversed, 5);
+    uio_in[0] = 1'b0;
+    ui_in = 8'h01;
+    tick();
+    check(uo_out == 8'h00, $sformatf("bridge 2 ext_out %h after an aborted chain, want 00", uo_out));
+    select(4'd2, 8'h5C);
+    tick();
+    check(uo_out == 8'h5C, $sformatf("bridge 1 ext_out %h for 5C, want 5C", uo_out));
+
+    // Trap views: examples/trap.hex (ldi r3, 5; out r3; nop; nop; illegal 8E00 at pc 04).
+    for (int i = 0; i < IMEM_WORDS; i++) prog[i] = NOP_WORD;
+    prog[0] = 16'hC605;
+    prog[1] = 16'h9600;
+    prog[4] = 16'h8E00;
+    uio_in[0] = 1'b1;
+    send_imem();
+    send(8'h26);
+    uio_in[0] = 1'b0;
+    ui_in = 8'h00;
+    run_to_trap(50, ok);
+    check(ok, "no trap");
+    check(uo_out == 8'h04, $sformatf("trap_pc %h, want 04", uo_out));
+    select(4'd7, 8'h00);
+    run_to_trap(50, ok);
+    check(ok && uo_out == 8'h8E, $sformatf("trap_word[15:8] %h, want 8E", uo_out));
+    select(4'd8, 8'h00);
+    run_to_trap(50, ok);
+    check(ok && uo_out == 8'h00, $sformatf("trap_word[7:0] %h, want 00", uo_out));
+    select(4'd0, 8'h00);
+    run_to_trap(50, ok);
+    check(ok && uo_out == 8'h05, $sformatf("pins_out %h at the trap, want 05", uo_out));
+    select(4'd9, 8'h00);
+    check(uo_out == 8'h00, $sformatf("out_sel 9 drives %h, want 00", uo_out));
+
+    if (errors == 0) $display("PASS");
+  endtask
 
   initial begin : run
     reg [8*256-1:0] hex_path;
@@ -48,6 +217,15 @@ module tb_tt_um_protocol_emulator;
     integer         i;
     integer         pins;
     logic     [5:0] pc;
+
+    // Reset for one cycle; the load starts on the next one.
+    tick();
+    rst_n = 1'b1;
+
+    if ($test$plusargs("SELFTEST")) begin
+      self_test();
+      $finish(0);
+    end
 
     if (!$value$plusargs("HEX=%s", hex_path)) begin
       $display("tb_tt_um_protocol_emulator: missing +HEX=<program>");
@@ -59,27 +237,15 @@ module tb_tt_um_protocol_emulator;
     for (i = 0; i < IMEM_WORDS; i++) prog[i] = NOP_WORD;
     $readmemh(hex_path, prog);
 
-    // Reset for two cycles, then load: high byte, low byte, for each word.
-    @(posedge clk);
-    #1;
-    rst_n = 1'b1;
     uio_in[0] = 1'b1;
-    for (i = 0; i < IMEM_WORDS; i++) begin
-      ui_in = prog[i][15:8];
-      @(posedge clk);
-      #1;
-      ui_in = prog[i][7:0];
-      @(posedge clk);
-      #1;
-    end
+    send_imem();
 
-    // Stop loading and drive the pins. The core starts with the next edge.
+    // Stop loading and drive the pins. The CPU starts with the next edge.
     uio_in[0] = 1'b0;
     ui_in = pins[7:0];
 
     for (cyc = 1; cyc <= cycles; cyc++) begin
-      @(posedge clk);
-      #1;
+      tick();
       if (uio_out[1]) $finish(0);
       pc = uio_out[7:2];
       $display("%0d %c%c %c%c", cyc, hex_digit({2'b00, pc[5:4]}), hex_digit(pc[3:0]),

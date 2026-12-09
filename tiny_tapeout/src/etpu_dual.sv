@@ -1,0 +1,1 @@
+../../rtl/etpu_dual.sv

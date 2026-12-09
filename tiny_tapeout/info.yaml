@@ -3,7 +3,7 @@ project:
   title:        "Matriochki: A protocol emulator"
   author:       "Juan Manuel CABA"
   discord:      ""
-  description:  "A bit-sliced protocol-emulator CPU core; the larger Matriochki brick adds four bridges and four eTPUs"
+  description:  "One Matriochki brick: a 32-bit bit-banging CPU with an L1/L2/L3 cache, four SRAM bridges with eFPGAs, and four eTPUs, behind a byte-wide loader"
   language:     "SystemVerilog"
   # Working target, optimistic. The final value comes from the worst path after place and route.
   clock_hz:     96000000
@@ -16,38 +16,56 @@ project:
 
   # Source files live in ./src. Each one is listed separately, in compile order.
   source_files:
+    - "br_efpga.sv"
+    - "br_efpga_client.sv"
+    - "br_sram_arbiter.sv"
+    - "br_cache.sv"
+    - "br_sram_macro.sv"
+    - "br_bridge.sv"
     - "pe_pkg.sv"
     - "pe_alu_slice.sv"
+    - "pe_nibble.sv"
     - "pe_instruction_memory_bank.sv"
     - "pe_instruction_memory.sv"
     - "protocol_emulator.sv"
+    - "pe_cpu32.sv"
+    - "pe_cache.sv"
+    - "pe_cache_bridge.sv"
+    - "pe_cache_hier.sv"
+    - "etpu.sv"
+    - "etpu_port.sv"
+    - "etpu_dual.sv"
+    - "br_etpu_grid.sv"
+    - "br_brick.sv"
     - "tt_um_protocol_emulator.sv"
 
 # The pinout of the project. Leave unused pins blank. Do not delete or add any pins.
-# ui_in is shared: it is the pin input while running, and the program data while loading.
+# ui_in is shared: while running it is pins_in and the ext_in of all four eFPGAs, and while
+# loading it is the command byte stream. uo_out shows the view chosen by out_sel (pins_out after
+# reset); see docs/info.md.
 pinout:
   # Inputs
-  ui[0]: "pins_in[0] / load data[0]"
-  ui[1]: "pins_in[1] / load data[1]"
-  ui[2]: "pins_in[2] / load data[2]"
-  ui[3]: "pins_in[3] / load data[3]"
-  ui[4]: "pins_in[4] / load data[4]"
-  ui[5]: "pins_in[5] / load data[5]"
-  ui[6]: "pins_in[6] / load data[6]"
-  ui[7]: "pins_in[7] / load data[7]"
+  ui[0]: "pins_in[0] + ext_in[0] / load byte[0]"
+  ui[1]: "pins_in[1] + ext_in[1] / load byte[1]"
+  ui[2]: "pins_in[2] + ext_in[2] / load byte[2]"
+  ui[3]: "pins_in[3] + ext_in[3] / load byte[3]"
+  ui[4]: "pins_in[4] + ext_in[4] / load byte[4]"
+  ui[5]: "pins_in[5] + ext_in[5] / load byte[5]"
+  ui[6]: "pins_in[6] + ext_in[6] / load byte[6]"
+  ui[7]: "pins_in[7] + ext_in[7] / load byte[7]"
 
   # Outputs
-  uo[0]: "pins_out[0]"
-  uo[1]: "pins_out[1]"
-  uo[2]: "pins_out[2]"
-  uo[3]: "pins_out[3]"
-  uo[4]: "pins_out[4]"
-  uo[5]: "pins_out[5]"
-  uo[6]: "pins_out[6]"
-  uo[7]: "pins_out[7]"
+  uo[0]: "pins_out[0] or selected view bit 0"
+  uo[1]: "pins_out[1] or selected view bit 1"
+  uo[2]: "pins_out[2] or selected view bit 2"
+  uo[3]: "pins_out[3] or selected view bit 3"
+  uo[4]: "pins_out[4] or selected view bit 4"
+  uo[5]: "pins_out[5] or selected view bit 5"
+  uo[6]: "pins_out[6] or selected view bit 6"
+  uo[7]: "pins_out[7] or selected view bit 7"
 
   # Bidirectional pins (all used as inputs or outputs as listed)
-  uio[0]: "load (input)"
+  uio[0]: "load (input, high = command stream on ui, brick in reset)"
   uio[1]: "trap (output)"
   uio[2]: "pc[0] (output)"
   uio[3]: "pc[1] (output)"
