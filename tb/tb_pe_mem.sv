@@ -57,6 +57,12 @@ module tb_pe_mem;
 
   always #5 clk = ~clk;
 
+  // Stand-alone CPU: no brick below or above, so the link takes its single-CPU values.
+  logic carry_hi_out, zero_hi_out, shl_hi_out_f, shl_hi_out_q, shr_lo_out_f, shr_lo_out_q;
+  logic flag_c_lo_out, flag_z_lo_out;
+  wire  _unused_link = &{carry_hi_out, zero_hi_out, shl_hi_out_f, shl_hi_out_q, shr_lo_out_f,
+                         shr_lo_out_q, flag_c_lo_out, flag_z_lo_out};
+
   pe_cpu32 cpu (
       .clk,
       .rst_n,
@@ -75,7 +81,23 @@ module tb_pe_mem;
       .mem_req_wdata,
       .mem_req_ready,
       .mem_rsp_valid,
-      .mem_rsp_data
+      .mem_rsp_data,
+      .carry_lo_in (1'b0),
+      .carry_hi_out,
+      .zero_lo_in  (1'b1),
+      .zero_hi_out,
+      .shl_lo_in_f (1'b0),
+      .shl_lo_in_q (1'b0),
+      .shl_hi_out_f,
+      .shl_hi_out_q,
+      .shr_hi_in_f (1'b0),
+      .shr_hi_in_q (1'b0),
+      .shr_lo_out_f,
+      .shr_lo_out_q,
+      .flag_c_hi_in(1'b0),
+      .flag_z_hi_in(1'b0),
+      .flag_c_lo_out,
+      .flag_z_lo_out
   );
 
   pe_cache_hier cache (

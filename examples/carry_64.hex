@@ -1,0 +1,16 @@
+# Assembled from examples/carry_64.asm by `cargo xtask examples`. Do not edit.
+C401  # ldi r2, 0x01
+2682  # sub zb, ram, r0, r2
+C202  # ldi r1, 0x02
+0291  # add ab, ram, r2, r1
+820C  # jz zero_seen
+8609  # jc carry_seen
+C611  # ldi r3, 0x11
+9600  # out r3
+800E  # jmp done
+C633  # ldi r3, 0x33
+9600  # out r3
+800E  # jmp done
+C622  # ldi r3, 0x22
+9600  # out r3
+800E  # jmp done

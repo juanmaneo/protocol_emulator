@@ -33,7 +33,15 @@
 // The pins stay 8 bits. OUT drives pins_out from bits 7:0 of its register, so the upper three bytes
 // never reach a pin. IN and LDI write their 8-bit value zero-extended to 32 bits, so CPUs 1 to 3
 // write zeros.
-module pe_cpu32 (
+//
+// Brick link: this 32-bit CPU is one brick of a wider CPU (protocol_emulator, "Brick link"). HAS_LO
+// and HAS_HI say whether a brick sits below or above it. The link ports are passed straight through
+// to the core. A stand-alone brick has both parameters clear. The instantiator then ties the link
+// inputs to the single-CPU values (zero_lo_in 1, the others 0) and leaves the link outputs unused.
+module pe_cpu32 #(
+    parameter bit HAS_LO = 1'b0,
+    parameter bit HAS_HI = 1'b0
+) (
     input  logic        clk,
     input  logic        rst_n,
     input  logic [7:0]  pins_in,
@@ -55,13 +63,32 @@ module pe_cpu32 (
     output logic [31:0] mem_req_wdata,
     input  logic        mem_req_ready,
     input  logic        mem_rsp_valid,
-    input  logic [31:0] mem_rsp_data
+    input  logic [31:0] mem_rsp_data,
+    // Brick link, as protocol_emulator.
+    input  logic        carry_lo_in,
+    output logic        carry_hi_out,
+    input  logic        zero_lo_in,
+    output logic        zero_hi_out,
+    input  logic        shl_lo_in_f,
+    input  logic        shl_lo_in_q,
+    output logic        shl_hi_out_f,
+    output logic        shl_hi_out_q,
+    input  logic        shr_hi_in_f,
+    input  logic        shr_hi_in_q,
+    output logic        shr_lo_out_f,
+    output logic        shr_lo_out_q,
+    input  logic        flag_c_hi_in,
+    input  logic        flag_z_hi_in,
+    output logic        flag_c_lo_out,
+    output logic        flag_z_lo_out
 );
   // Eight 4-bit slices: four 8-bit tiny CPUs of two nibbles each.
   localparam int SLICES = 8;
 
   protocol_emulator #(
-      .SLICES(SLICES)
+      .SLICES(SLICES),
+      .HAS_LO(HAS_LO),
+      .HAS_HI(HAS_HI)
   ) u_core (
       .clk,
       .rst_n,
@@ -80,6 +107,22 @@ module pe_cpu32 (
       .mem_req_wdata,
       .mem_req_ready,
       .mem_rsp_valid,
-      .mem_rsp_data
+      .mem_rsp_data,
+      .carry_lo_in,
+      .carry_hi_out,
+      .zero_lo_in,
+      .zero_hi_out,
+      .shl_lo_in_f,
+      .shl_lo_in_q,
+      .shl_hi_out_f,
+      .shl_hi_out_q,
+      .shr_hi_in_f,
+      .shr_hi_in_q,
+      .shr_lo_out_f,
+      .shr_lo_out_q,
+      .flag_c_hi_in,
+      .flag_z_hi_in,
+      .flag_c_lo_out,
+      .flag_z_lo_out
   );
 endmodule

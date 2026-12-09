@@ -30,6 +30,12 @@ module tb_pe_mem_off;
   logic        mem_rsp_valid = 1'b0;
   logic [31:0] mem_rsp_data = 32'h0000_0000;
 
+  // Stand-alone core: no brick below or above, so the link takes its single-core values.
+  logic carry_hi_out, zero_hi_out, shl_hi_out_f, shl_hi_out_q, shr_lo_out_f, shr_lo_out_q;
+  logic flag_c_lo_out, flag_z_lo_out;
+  wire  _unused_link = &{carry_hi_out, zero_hi_out, shl_hi_out_f, shl_hi_out_q, shr_lo_out_f,
+                         shr_lo_out_q, flag_c_lo_out, flag_z_lo_out};
+
   protocol_emulator #(
       .MEM_EN(1'b0)
   ) dut (
@@ -50,7 +56,23 @@ module tb_pe_mem_off;
       .mem_req_wdata,
       .mem_req_ready,
       .mem_rsp_valid,
-      .mem_rsp_data
+      .mem_rsp_data,
+      .carry_lo_in (1'b0),
+      .carry_hi_out,
+      .zero_lo_in  (1'b1),
+      .zero_hi_out,
+      .shl_lo_in_f (1'b0),
+      .shl_lo_in_q (1'b0),
+      .shl_hi_out_f,
+      .shl_hi_out_q,
+      .shr_hi_in_f (1'b0),
+      .shr_hi_in_q (1'b0),
+      .shr_lo_out_f,
+      .shr_lo_out_q,
+      .flag_c_hi_in(1'b0),
+      .flag_z_hi_in(1'b0),
+      .flag_c_lo_out,
+      .flag_z_lo_out
   );
 
   always #5 clk = ~clk;

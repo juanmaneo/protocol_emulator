@@ -1,0 +1,45 @@
+# Assembled from examples/shift_64.asm by `cargo xtask examples`. Do not edit.
+C201  # ldi r1, 0x01
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0909  # add za, shl, r1, r1
+0248  # add ab, nop, r1, r0
+8229  # jz zero_seen
+08C9  # add za, shr, r1, r1
+0248  # add ab, nop, r1, r0
+8229  # jz zero_seen
+C611  # ldi r3, 0x11
+9600  # out r3
+802B  # jmp done
+C622  # ldi r3, 0x22
+9600  # out r3
+802B  # jmp done

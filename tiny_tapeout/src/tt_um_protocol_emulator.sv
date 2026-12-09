@@ -42,6 +42,14 @@ module tt_um_protocol_emulator (
   logic        mem_req_write;
   logic [6:0]  mem_req_addr;
   logic [31:0] mem_req_wdata;
+  logic        link_carry;
+  logic        link_zero;
+  logic        link_shl_f;
+  logic        link_shl_q;
+  logic        link_shr_f;
+  logic        link_shr_q;
+  logic        link_flag_c;
+  logic        link_flag_z;
 
   // No memory on this chip: LD and ST are illegal, and the memory port is tied off.
   protocol_emulator #(
@@ -64,7 +72,24 @@ module tt_um_protocol_emulator (
       .mem_req_wdata,
       .mem_req_ready (1'b0),
       .mem_rsp_valid (1'b0),
-      .mem_rsp_data  (32'd0)
+      .mem_rsp_data  (32'd0),
+      // One brick: the link inputs take their single-core values, and the outputs are unused.
+      .carry_lo_in  (1'b0),
+      .carry_hi_out (link_carry),
+      .zero_lo_in   (1'b1),
+      .zero_hi_out  (link_zero),
+      .shl_lo_in_f  (1'b0),
+      .shl_lo_in_q  (1'b0),
+      .shl_hi_out_f (link_shl_f),
+      .shl_hi_out_q (link_shl_q),
+      .shr_hi_in_f  (1'b0),
+      .shr_hi_in_q  (1'b0),
+      .shr_lo_out_f (link_shr_f),
+      .shr_lo_out_q (link_shr_q),
+      .flag_c_hi_in (1'b0),
+      .flag_z_hi_in (1'b0),
+      .flag_c_lo_out(link_flag_c),
+      .flag_z_lo_out(link_flag_z)
   );
 
   assign uo_out  = pins_out;
@@ -72,5 +97,6 @@ module tt_um_protocol_emulator (
   assign uio_oe  = 8'b1111_1110;
 
   wire _unused = &{ena, uio_in[7:1], trap_pc, trap_word, mem_req_valid, mem_req_write,
-                   mem_req_addr, mem_req_wdata, 1'b0};
+                   mem_req_addr, mem_req_wdata, link_carry, link_zero, link_shl_f, link_shl_q,
+                   link_shr_f, link_shr_q, link_flag_c, link_flag_z, 1'b0};
 endmodule

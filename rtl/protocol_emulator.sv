@@ -7,10 +7,39 @@
 // Register writes happen in WB. EX sees the value WB writes this cycle through a bypass,
 // and the result still in MEM through a forward. Both give the same view as the Rust
 // model, which applies WB before EX.
+//
+// Brick link. Cores can be chained into one wider CPU, each brick holding W bits of the chain.
+// Every brick runs the same program and PC. HAS_LO and HAS_HI say whether a brick sits below
+// (holds lower bits) or above this one. A stand-alone core has both clear: then the link inputs
+// are ignored and the core behaves as it did with no link. The chain's C and Z come from the top
+// brick, so every brick branches on the full result. Port names give the direction: _lo is the
+// side of the lower bits, _hi the side of the upper bits. Ports:
+//   carry_lo_in, carry_hi_out     Carry ripples up. carry_lo_in is the carry into bit 0 (the brick
+//                                 below's carry_hi_out, or control at the bottom). carry_hi_out is
+//                                 the carry out of bit W-1.
+//   zero_lo_in, zero_hi_out       The zero chain ripples up. zero_hi_out is zero_lo_in AND this brick's
+//                                 W result bits are all zero. Tie zero_lo_in to 1 at the bottom. The
+//                                 top brick's zero_hi_out is the Z of the whole chain.
+//   shl_lo_in_f/_q, shl_hi_out_f/_q   SHL moves bits up. shl_hi_out_* is bit W-1 of this brick (F, or
+//                                 Q). It enters bit 0 of the brick above as its shl_lo_in_*. The
+//                                 bottom brick's shl_lo_in_* is 0.
+//   shr_hi_in_f/_q, shr_lo_out_f/_q   SHR moves bits down. shr_lo_out_* is bit 0 of this brick. It
+//                                 enters bit W-1 of the brick below as its shr_hi_in_*. The top
+//                                 brick's shr_hi_in_* is 0.
+//   flag_c_hi_in, flag_c_lo_out   C of the chain. The top brick drives it from its carry_hi_out and
+//   flag_z_hi_in, flag_z_lo_out   zero_hi_out, and each brick passes it down (flag_*_lo_out = flag_*_hi_in
+//                                 when HAS_HI). The flags are updated by ALU ops, as in the single core.
+//   IN and LDI write their 8-bit value only in the bottom brick (HAS_LO clear). A brick above writes
+//                                 zero, so the chain holds the zero-extended value, as the Rust model does.
+// Outputs must be connected to a wire even when unused.
 module protocol_emulator #(
     parameter int SLICES = 2,
     // With MEM_EN clear, LD and ST are illegal words and the memory port stays idle.
-    parameter bit MEM_EN = 1'b1
+    parameter bit MEM_EN = 1'b1,
+    // A brick sits below this one (its carry, zero and shift link are used).
+    parameter bit HAS_LO = 1'b0,
+    // A brick sits above this one (the flags come from it, and its shr link is used).
+    parameter bit HAS_HI = 1'b0
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -33,7 +62,24 @@ module protocol_emulator #(
     output logic [31:0] mem_req_wdata,
     input  logic        mem_req_ready,
     input  logic        mem_rsp_valid,
-    input  logic [31:0] mem_rsp_data
+    input  logic [31:0] mem_rsp_data,
+    // Brick link (see the header). Tie the inputs to the single-core value when the side is unused.
+    input  logic        carry_lo_in,
+    output logic        carry_hi_out,
+    input  logic        zero_lo_in,
+    output logic        zero_hi_out,
+    input  logic        shl_lo_in_f,
+    input  logic        shl_lo_in_q,
+    output logic        shl_hi_out_f,
+    output logic        shl_hi_out_q,
+    input  logic        shr_hi_in_f,
+    input  logic        shr_hi_in_q,
+    output logic        shr_lo_out_f,
+    output logic        shr_lo_out_q,
+    input  logic        flag_c_hi_in,
+    input  logic        flag_z_hi_in,
+    output logic        flag_c_lo_out,
+    output logic        flag_z_lo_out
 );
   localparam int W = 4 * SLICES;
 
@@ -161,10 +207,37 @@ module protocol_emulator #(
   logic [SLICES:0] carry;
   logic            alu_cin;
   logic            alu_cout;
+  logic            zero_below;
+  logic            zero_chain;
+  logic            shl_in_f;
+  logic            shl_in_q;
+  logic            shr_in_f;
+  logic            shr_in_q;
+  logic            flag_c;
+  logic            flag_z;
 
   assign alu_cin  = (fn == pe_pkg::ALU_SUB) || (cf && (fn == pe_pkg::ALU_ADC || fn == pe_pkg::ALU_SBC));
-  assign carry[0] = alu_cin;
+  assign carry[0] = HAS_LO ? carry_lo_in : alu_cin;
   assign alu_cout = carry[SLICES];
+  assign carry_hi_out = alu_cout;
+
+  assign zero_below = HAS_LO ? zero_lo_in : 1'b1;
+  assign zero_chain = zero_below && (alu_f == '0);
+  assign zero_hi_out = zero_chain;
+
+  assign shl_in_f = HAS_LO ? shl_lo_in_f : 1'b0;
+  assign shl_in_q = HAS_LO ? shl_lo_in_q : 1'b0;
+  assign shl_hi_out_f = alu_f[W-1];
+  assign shl_hi_out_q = q[W-1];
+  assign shr_in_f = HAS_HI ? shr_hi_in_f : 1'b0;
+  assign shr_in_q = HAS_HI ? shr_hi_in_q : 1'b0;
+  assign shr_lo_out_f = alu_f[0];
+  assign shr_lo_out_q = q[0];
+
+  assign flag_c = HAS_HI ? flag_c_hi_in : alu_cout;
+  assign flag_z = HAS_HI ? flag_z_hi_in : zero_chain;
+  assign flag_c_lo_out = flag_c;
+  assign flag_z_lo_out = flag_z;
 
   always_comb begin
     case (src)
@@ -251,8 +324,8 @@ module protocol_emulator #(
     dly_left_n = dly_left;
     if (idex_v && !illegal) begin
       if (!is_ctrl) begin
-        zf_n = (alu_f == '0);
-        if (fn <= pe_pkg::ALU_SBC) cf_n = alu_cout;
+        zf_n = flag_z;
+        if (fn <= pe_pkg::ALU_SBC) cf_n = flag_c;
         case (dst)
           pe_pkg::DST_Q: q_n = alu_f;
           pe_pkg::DST_RAM: begin
@@ -260,14 +333,14 @@ module protocol_emulator #(
             wb_val = alu_f;
           end
           pe_pkg::DST_RAMSHR: begin
-            q_n    = q >> 1;
+            q_n    = (q >> 1) | (W'(shr_in_q) << (W - 1));
             wb_v   = 1'b1;
-            wb_val = alu_f >> 1;
+            wb_val = (alu_f >> 1) | (W'(shr_in_f) << (W - 1));
           end
           pe_pkg::DST_RAMSHL: begin
-            q_n    = q << 1;
+            q_n    = (q << 1) | W'(shl_in_q);
             wb_v   = 1'b1;
-            wb_val = alu_f << 1;
+            wb_val = (alu_f << 1) | W'(shl_in_f);
           end
           default: ;
         endcase
@@ -281,13 +354,13 @@ module protocol_emulator #(
           pe_pkg::CTL_IN: begin
             wb_v   = 1'b1;
             wb_reg = ctl_reg;
-            wb_val = W'(pins_in);
+            wb_val = HAS_LO ? '0 : W'(pins_in);
           end
           pe_pkg::CTL_WAIT: stall = (pins_in[wait_pin] != wait_level);
           pe_pkg::CTL_LDI: begin
             wb_v   = 1'b1;
             wb_reg = ctl_reg;
-            wb_val = W'(ldi_imm);
+            wb_val = HAS_LO ? '0 : W'(ldi_imm);
           end
           pe_pkg::CTL_MEM: begin
             if (!mem_done) stall = 1'b1;

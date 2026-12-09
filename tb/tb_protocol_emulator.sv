@@ -27,6 +27,12 @@ module tb_protocol_emulator;
   logic [5:0]  trap_pc;
   logic [15:0] trap_word;
 
+  // Stand-alone core: no brick below or above, so the link takes its single-core values.
+  logic carry_hi_out, zero_hi_out, shl_hi_out_f, shl_hi_out_q, shr_lo_out_f, shr_lo_out_q;
+  logic flag_c_lo_out, flag_z_lo_out;
+  wire  _unused_link = &{carry_hi_out, zero_hi_out, shl_hi_out_f, shl_hi_out_q, shr_lo_out_f,
+                         shr_lo_out_q, flag_c_lo_out, flag_z_lo_out};
+
   // The Yosys netlist has no SLICES parameter, so NETLIST selects the instance without it.
 `ifdef NETLIST
   protocol_emulator dut (
@@ -48,7 +54,23 @@ module tb_protocol_emulator;
       .trap_word(trap_word),
       .mem_req_ready(1'b0),
       .mem_rsp_valid(1'b0),
-      .mem_rsp_data(32'd0)
+      .mem_rsp_data(32'd0),
+      .carry_lo_in (1'b0),
+      .carry_hi_out,
+      .zero_lo_in  (1'b1),
+      .zero_hi_out,
+      .shl_lo_in_f (1'b0),
+      .shl_lo_in_q (1'b0),
+      .shl_hi_out_f,
+      .shl_hi_out_q,
+      .shr_hi_in_f (1'b0),
+      .shr_hi_in_q (1'b0),
+      .shr_lo_out_f,
+      .shr_lo_out_q,
+      .flag_c_hi_in(1'b0),
+      .flag_z_hi_in(1'b0),
+      .flag_c_lo_out,
+      .flag_z_lo_out
   );
 
   always #5 clk = ~clk;

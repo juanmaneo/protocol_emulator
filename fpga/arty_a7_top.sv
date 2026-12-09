@@ -49,6 +49,18 @@ module arty_a7_top #(
   logic [5:0] trap_pc;
   logic [15:0] trap_word;
 
+  // The demo has no memory (MEM_EN 0), and the core is stand-alone: its link takes the single-core
+  // values, so the memory port and link outputs go to unused wires.
+  logic        mem_req_valid;
+  logic        mem_req_write;
+  logic [6:0]  mem_req_addr;
+  logic [31:0] mem_req_wdata;
+  logic        carry_hi_out, zero_hi_out, shl_hi_out_f, shl_hi_out_q, shr_lo_out_f, shr_lo_out_q;
+  logic        flag_c_lo_out, flag_z_lo_out;
+  wire  _unused_core = &{mem_req_valid, mem_req_write, mem_req_addr, mem_req_wdata, carry_hi_out,
+                         zero_hi_out, shl_hi_out_f, shl_hi_out_q, shr_lo_out_f, shr_lo_out_q,
+                         flag_c_lo_out, flag_z_lo_out};
+
   always_ff @(posedge clk100) reset_pipe <= {reset_pipe[2:0], btn0};
   assign reset = reset_pipe[3];
   assign loading = !load_count[6];
@@ -87,7 +99,8 @@ module arty_a7_top #(
   );
 
   protocol_emulator #(
-      .SLICES(2)
+      .SLICES(2),
+      .MEM_EN(1'b0)
   ) core (
       .clk      (clk100),
       .rst_n    (core_running),
@@ -99,7 +112,30 @@ module arty_a7_top #(
       .imem_data(rom_word),
       .trap     (trap),
       .trap_pc  (trap_pc),
-      .trap_word(trap_word)
+      .trap_word(trap_word),
+      .mem_req_valid,
+      .mem_req_write,
+      .mem_req_addr,
+      .mem_req_wdata,
+      .mem_req_ready (1'b0),
+      .mem_rsp_valid (1'b0),
+      .mem_rsp_data  (32'd0),
+      .carry_lo_in   (1'b0),
+      .carry_hi_out,
+      .zero_lo_in    (1'b1),
+      .zero_hi_out,
+      .shl_lo_in_f   (1'b0),
+      .shl_lo_in_q   (1'b0),
+      .shl_hi_out_f,
+      .shl_hi_out_q,
+      .shr_hi_in_f   (1'b0),
+      .shr_hi_in_q   (1'b0),
+      .shr_lo_out_f,
+      .shr_lo_out_q,
+      .flag_c_hi_in  (1'b0),
+      .flag_z_hi_in  (1'b0),
+      .flag_c_lo_out,
+      .flag_z_lo_out
   );
 
   arty_a7_spi_monitor spi_monitor (
