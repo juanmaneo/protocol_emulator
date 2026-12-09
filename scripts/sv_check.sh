@@ -22,9 +22,15 @@
 #    the Rust CLI reports a trap. (vvp always exits 0, so the status is derived from stderr.)
 #    The 32-bit CPU (pe_cpu32) runs the same programs against `protocol_emulator --slices 8`,
 #    under the same rules.
+#    A program with LD or ST (a word with bit 15 set and bits 14:12 = 111) cannot be compared
+#    cycle for cycle: the cache stalls the CPU, and the 8-bit and 32-bit benches tie the memory
+#    port off. Its events (out, ld, st, trap: `protocol_emulator --events`) are compared with the
+#    events tb_pe_mem_run prints on the 32-bit CPU memory port instead.
 # 3. The same runs through the Tiny Tapeout wrapper, which loads the program through its
 #    two-cycle byte loader. Its stdout (pc and pins) must match the Rust CLI stdout, and it must
-#    write nothing to stderr.
+#    write nothing to stderr. The wrapper ties memory off: if the Rust run executes an LD or ST
+#    (an ld or st event), the wrapper traps at the first one, so its stdout must be a shorter
+#    prefix of the Rust cycle trace. Otherwise it must match the Rust cycle trace in full.
 #
 # Usage: scripts/sv_check.sh [cycles]   (default 200)
 set -eu
@@ -101,6 +107,17 @@ trace_matches() {
   if [ -s "$tmp/$1.err" ]; then expect_rc=1; fi
   [ "$3" -eq "$expect_rc" ] && cmp -s "$tmp/$1.out" "$tmp/$2.out" &&
     cmp -s "$tmp/$1.err" "$tmp/$2.err"
+}
+
+# has_memory_op HEX: true if the listing holds an LD or ST. Those words have bit 15 set and bits
+# 14:12 = 111, the memory opcode group (CTL_MEM in pe_pkg).
+has_memory_op() {
+  for w in $(sed -e 's/#.*//' "$1"); do
+    if [ $(( (0x$w >> 15) & 1 )) -eq 1 ] && [ $(( (0x$w >> 12) & 7 )) -eq 7 ]; then
+      return 0
+    fi
+  done
+  return 1
 }
 
 # Core and Tiny Tapeout wrapper.
@@ -210,6 +227,38 @@ icarus -DFUNCTIONAL -s tb_pe_mem -o "$build/pe_mem.vvp" "$timeunit" \
   "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
 sim_pass "32-bit CPU memory port" "$build/pe_mem.vvp"
 
+# The events runner on the same memory port, with the listing read from a file. The programs with
+# LD or ST are checked against the Rust events in the example loop below.
+no_negedge "$@" "$tb/tb_pe_mem_run.sv"
+icarus -DFUNCTIONAL -s tb_pe_mem_run -o "$build/pe_mem_run.vvp" "$timeunit" \
+  "$rtl/br_efpga.sv" "$rtl/br_efpga_client.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_cache.sv" \
+  "$rtl/br_sram_macro.sv" "$rtl/br_bridge.sv" "$@" "$tb/tb_pe_mem_run.sv" \
+  "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
+
+# Two 32-bit CPUs chained by the brick link, as one 64-bit CPU. The self-check takes no plusargs.
+set -- "$rtl/pe_pkg.sv" "$rtl/pe_alu_slice.sv" "$rtl/pe_instruction_memory_bank.sv" \
+  "$rtl/pe_instruction_memory.sv" "$rtl/protocol_emulator.sv" "$rtl/pe_cpu32.sv"
+no_negedge "$@" "$tb/tb_pe_link.sv"
+icarus -s tb_pe_link -o "$build/pe_link.vvp" "$@" "$tb/tb_pe_link.sv"
+sim_pass "two 32-bit CPUs as 64-bit CPU" "$build/pe_link.vvp"
+
+# One stand-alone brick, and two bricks chained as one 64-bit CPU, on the PDK macro model.
+set -- "$rtl/br_efpga.sv" "$rtl/br_efpga_client.sv" "$rtl/br_sram_arbiter.sv" "$rtl/br_cache.sv" \
+  "$rtl/br_sram_macro.sv" "$rtl/br_bridge.sv" "$rtl/pe_pkg.sv" "$rtl/pe_alu_slice.sv" \
+  "$rtl/pe_instruction_memory_bank.sv" "$rtl/pe_instruction_memory.sv" \
+  "$rtl/protocol_emulator.sv" "$rtl/pe_cpu32.sv" "$rtl/pe_cache.sv" "$rtl/pe_cache_bridge.sv" \
+  "$rtl/pe_cache_hier.sv" "$rtl/etpu.sv" "$rtl/etpu_port.sv" "$rtl/etpu_dual.sv" \
+  "$rtl/br_etpu_grid.sv" "$rtl/br_brick.sv"
+no_negedge "$@" "$tb/tb_br_brick.sv" "$tb/tb_brick_pair.sv"
+lint br_brick "$@" "$sram_stub"
+synth br_brick "$@" "$sram_stub"
+icarus -DFUNCTIONAL -s tb_br_brick -o "$build/br_brick.vvp" "$timeunit" "$@" \
+  "$tb/tb_br_brick.sv" "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
+sim_pass "stand-alone brick" "$build/br_brick.vvp"
+icarus -DFUNCTIONAL -s tb_brick_pair -o "$build/brick_pair.vvp" "$timeunit" "$@" \
+  "$tb/tb_brick_pair.sv" "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
+sim_pass "two bricks as 64-bit CPU" "$build/brick_pair.vvp"
+
 # eTPU and its SRAM operand port.
 no_negedge "$rtl/etpu.sv" "$tb/tb_etpu.sv" "$rtl/etpu_port.sv" "$tb/tb_etpu_port.sv"
 lint etpu "$rtl/etpu.sv"
@@ -251,42 +300,93 @@ clean cargo build -q --manifest-path "$root/Cargo.toml" -p protocol_emulator -p 
 rust="$root/target/x86_64-unknown-linux-musl/debug/protocol_emulator"
 runs=0
 failed=0
+event_programs=0
 for hex in "$root"/examples/*.hex; do
   # $readmemh does not understand comments, so strip them and pad to the full IMEM.
   sed -e 's/#.*//' "$hex" | grep -v '^[[:space:]]*$' >"$tmp/prog.hex"
   words=$(wc -l <"$tmp/prog.hex")
   yes E000 | head -n $((64 - words)) >>"$tmp/prog.hex"
+  mem=0
+  if has_memory_op "$hex"; then
+    mem=1
+    event_programs=$((event_programs + 1))
+  fi
   for pins in 00 02 A5 FF; do
-    runs=$((runs + 1))
     rc_rust=0
     "$rust" "$hex" "$cycles" "$pins" >"$tmp/rust.out" 2>"$tmp/rust.err" || rc_rust=$?
-    vvp -n "$build/tb.vvp" +HEX="$tmp/prog.hex" +CYCLES="$cycles" +PINS="$pins" \
-      >"$tmp/sv.out" 2>"$tmp/sv.err"
-    vvp -n "$build/tt.vvp" +HEX="$tmp/prog.hex" +CYCLES="$cycles" +PINS="$pins" \
-      >"$tmp/tt.out" 2>"$tmp/tt.err"
-    if ! trace_matches rust sv "$rc_rust"; then
-      echo "MISMATCH: $(basename "$hex") pins=$pins (rust exit $rc_rust)"
-      diff "$tmp/rust.out" "$tmp/sv.out" | head -n 10 || true
-      diff "$tmp/rust.err" "$tmp/sv.err" | head -n 10 || true
-      failed=$((failed + 1))
+    # The wrapper must trap at an LD or ST only if the Rust run executes one.
+    reached=0
+    rc_ev=0
+    if [ "$mem" -eq 1 ]; then
+      "$rust" --slices 8 --events "$hex" "$cycles" "$pins" >"$tmp/rust_ev.out" 2>"$tmp/rust_ev.err" ||
+        rc_ev=$?
+      if grep -Eq '^(ld|st) ' "$tmp/rust_ev.out"; then reached=1; fi
     fi
-    if ! cmp -s "$tmp/rust.out" "$tmp/tt.out" || [ -s "$tmp/tt.err" ]; then
-      echo "MISMATCH (Tiny Tapeout wrapper): $(basename "$hex") pins=$pins"
-      diff "$tmp/rust.out" "$tmp/tt.out" | head -n 10 || true
-      head -n 10 "$tmp/tt.err"
-      failed=$((failed + 1))
+    if [ "$mem" -eq 0 ]; then
+      runs=$((runs + 1))
+      vvp -n "$build/tb.vvp" +HEX="$tmp/prog.hex" +CYCLES="$cycles" +PINS="$pins" \
+        >"$tmp/sv.out" 2>"$tmp/sv.err"
+      if ! trace_matches rust sv "$rc_rust"; then
+        echo "MISMATCH: $(basename "$hex") pins=$pins (rust exit $rc_rust)"
+        diff "$tmp/rust.out" "$tmp/sv.out" | head -n 10 || true
+        diff "$tmp/rust.err" "$tmp/sv.err" | head -n 10 || true
+        failed=$((failed + 1))
+      fi
     fi
 
     runs=$((runs + 1))
-    rc32=0
-    "$rust" --slices 8 "$hex" "$cycles" "$pins" >"$tmp/rust32.out" 2>"$tmp/rust32.err" || rc32=$?
-    vvp -n "$build/pe_cpu32.vvp" +HEX="$tmp/prog.hex" +CYCLES="$cycles" +PINS="$pins" \
-      >"$tmp/cpu32.out" 2>"$tmp/cpu32.err"
-    if ! trace_matches rust32 cpu32 "$rc32"; then
-      echo "MISMATCH (32-bit CPU): $(basename "$hex") pins=$pins (rust --slices 8 exit $rc32)"
-      diff "$tmp/rust32.out" "$tmp/cpu32.out" | head -n 10 || true
-      diff "$tmp/rust32.err" "$tmp/cpu32.err" | head -n 10 || true
-      failed=$((failed + 1))
+    vvp -n "$build/tt.vvp" +HEX="$tmp/prog.hex" +CYCLES="$cycles" +PINS="$pins" \
+      >"$tmp/tt.out" 2>"$tmp/tt.err"
+    if [ "$reached" -eq 0 ]; then
+      if ! cmp -s "$tmp/rust.out" "$tmp/tt.out" || [ -s "$tmp/tt.err" ]; then
+        echo "MISMATCH (Tiny Tapeout wrapper): $(basename "$hex") pins=$pins"
+        diff "$tmp/rust.out" "$tmp/tt.out" | head -n 10 || true
+        head -n 10 "$tmp/tt.err"
+        failed=$((failed + 1))
+      fi
+    else
+      tt_len=$(wc -c <"$tmp/tt.out")
+      rust_len=$(wc -c <"$tmp/rust.out")
+      if ! cmp -s -n "$tt_len" "$tmp/rust.out" "$tmp/tt.out" || [ "$tt_len" -ge "$rust_len" ] ||
+        [ -s "$tmp/tt.err" ]; then
+        echo "MISMATCH (Tiny Tapeout wrapper, LD/ST program): $(basename "$hex") pins=$pins"
+        head -n 10 "$tmp/tt.out"
+        head -n 10 "$tmp/tt.err"
+        failed=$((failed + 1))
+      fi
+    fi
+
+    if [ "$mem" -eq 0 ]; then
+      runs=$((runs + 1))
+      rc32=0
+      "$rust" --slices 8 "$hex" "$cycles" "$pins" >"$tmp/rust32.out" 2>"$tmp/rust32.err" || rc32=$?
+      vvp -n "$build/pe_cpu32.vvp" +HEX="$tmp/prog.hex" +CYCLES="$cycles" +PINS="$pins" \
+        >"$tmp/cpu32.out" 2>"$tmp/cpu32.err"
+      if ! trace_matches rust32 cpu32 "$rc32"; then
+        echo "MISMATCH (32-bit CPU): $(basename "$hex") pins=$pins (rust --slices 8 exit $rc32)"
+        diff "$tmp/rust32.out" "$tmp/cpu32.out" | head -n 10 || true
+        diff "$tmp/rust32.err" "$tmp/cpu32.err" | head -n 10 || true
+        failed=$((failed + 1))
+      fi
+    else
+      runs=$((runs + 1))
+      vvp -n "$build/pe_mem_run.vvp" +HEX="$hex" +CYCLES="$cycles" +PINS="$pins" \
+        >"$tmp/mem.out" 2>"$tmp/mem.err"
+      if ! grep -qx PASS "$tmp/mem.out" || grep -Eiq 'warning|sorry' "$tmp/mem.out" "$tmp/mem.err"; then
+        echo "FAILED (32-bit CPU events): $(basename "$hex") pins=$pins"
+        head -n 10 "$tmp/mem.out"
+        head -n 10 "$tmp/mem.err"
+        failed=$((failed + 1))
+      else
+        sed -e '/^PASS$/d' "$tmp/mem.out" >"$tmp/mem_ev.out"
+        cp "$tmp/mem.err" "$tmp/mem_ev.err"
+        if ! trace_matches rust_ev mem_ev "$rc_ev"; then
+          echo "MISMATCH (32-bit CPU events): $(basename "$hex") pins=$pins (rust --slices 8 --events exit $rc_ev)"
+          diff "$tmp/rust_ev.out" "$tmp/mem_ev.out" | head -n 10 || true
+          diff "$tmp/rust_ev.err" "$tmp/mem_ev.err" | head -n 10 || true
+          failed=$((failed + 1))
+        fi
+      fi
     fi
   done
 done
@@ -322,4 +422,4 @@ if [ "$failed" -ne 0 ]; then
   echo "$failed mismatches in $runs runs"
   exit 1
 fi
-echo "lint, synthesis and simulation warning-free; all $runs core, wrapper, 32-bit CPU and eTPU runs identical to Rust ($cycles cycles)"
+echo "lint, synthesis and simulation warning-free; all $runs core, wrapper, 32-bit CPU and eTPU runs match Rust ($cycles cycles; $event_programs programs with LD/ST compared by events)"
