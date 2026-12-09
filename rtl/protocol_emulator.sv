@@ -8,6 +8,11 @@
 // and the result still in MEM through a forward. Both give the same view as the Rust
 // model, which applies WB before EX.
 //
+// The datapath is SLICES nibbles (pe_nibble), nibble 0 holding bits 3:0. Each nibble has its own
+// registers, Q, operand reads and ALU slice. This module keeps the control: decoder, PC, pipeline,
+// flags, DLY, instruction memory, and the selects it gives every nibble. The nibble link (carry,
+// zero, shift bits) runs between neighbouring nibbles inside the chain.
+//
 // Brick link. Cores can be chained into one wider CPU, each brick holding W bits of the chain.
 // Every brick runs the same program and PC. HAS_LO and HAS_HI say whether a brick sits below
 // (holds lower bits) or above this one. A stand-alone core has both clear: then the link inputs
@@ -83,31 +88,36 @@ module protocol_emulator #(
 );
   localparam int W = 4 * SLICES;
 
-  // Architectural state.
-  logic [15:0] instruction_word;
-  logic [pe_pkg::NUM_REGS-1:0][W-1:0]  regs;
-  logic [W-1:0]                q;
-  logic                        zf;
-  logic                        cf;
-  logic                        dly_busy;
-  logic [11:0]                 dly_left;
-  logic                        mem_inflight;
+  if (SLICES < 2) begin : g_bad_slices
+    $error("protocol_emulator SLICES must be at least 2: OUT reads bits 7:0");
+  end
+
+  // Architectural state. The register file and Q live in the nibbles; regs and q are views of them,
+  // read by the benches through the hierarchy.
+  logic [15:0]                        instruction_word;
+  /* verilator lint_off UNUSEDSIGNAL */
+  wire [pe_pkg::NUM_REGS-1:0][W-1:0] regs;
+  wire [W-1:0]                       q;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic                               zf;
+  logic                               cf;
+  logic                               dly_busy;
+  logic [11:0]                        dly_left;
+  logic                               mem_inflight;
 
   // Pipeline latches.
-  logic                        ifid_v;
-  logic [5:0]                  ifid_pc;
-  logic [15:0]                 ifid_word;
-  logic                        idex_v;
-  logic [5:0]                  idex_pc;
-  logic [15:0]                 idex_word;
-  logic                        exmem_wb_v;
-  logic [2:0]                  exmem_wb_reg;
-  logic [W-1:0]                exmem_wb_val;
-  logic                        exmem_out_v;
-  logic [7:0]                  exmem_out;
-  logic                        memwb_v;
-  logic [2:0]                  memwb_reg;
-  logic [W-1:0]                memwb_val;
+  logic                               ifid_v;
+  logic [5:0]                         ifid_pc;
+  logic [15:0]                        ifid_word;
+  logic                               idex_v;
+  logic [5:0]                         idex_pc;
+  logic [15:0]                        idex_word;
+  logic                               exmem_wb_v;
+  logic [2:0]                         exmem_wb_reg;
+  logic                               exmem_out_v;
+  logic [7:0]                         exmem_out;
+  logic                               memwb_v;
+  logic [2:0]                         memwb_reg;
 
   // Small banks keep the instruction storage from becoming one oversized physical cellview.
   pe_instruction_memory u_imem (
@@ -118,21 +128,6 @@ module protocol_emulator #(
       .read_address(pc),
       .read_data(instruction_word)
   );
-
-  // Constant register indices avoid a variable packed-array write becoming a wide address
-  // calculation in the FPGA implementation.
-  for (genvar r = 0; r < pe_pkg::NUM_REGS; r++) begin : g_reg
-    always_ff @(posedge clk) begin
-      if (!rst_n) regs[r] <= '0;
-      else if (!trap && memwb_v && memwb_reg == 3'(r)) regs[r] <= memwb_val;
-    end
-  end
-
-  // Register file as EX sees it, with this cycle's WB write applied.
-  logic [pe_pkg::NUM_REGS-1:0][W-1:0] rf_wb;
-  for (genvar r = 0; r < pe_pkg::NUM_REGS; r++) begin : g_rf
-    assign rf_wb[r] = (memwb_v && memwb_reg == 3'(r)) ? memwb_val : regs[r];
-  end
 
   // Instruction in EX: field decode.
   logic       is_ctrl;
@@ -174,108 +169,123 @@ module protocol_emulator #(
          (sub == pe_pkg::CTL_JMP && cond == pe_pkg::COND_RESERVED))
       : (src > pe_pkg::SRC_ZA || dst > pe_pkg::DST_RAMSHL);
 
-  // Operand reads with forwarding from MEM.
-  logic [W-1:0] op_a;
-  logic [W-1:0] op_b;
+  // Datapath wires. A nibble drives its own bits of each vector; the chain runs in index order.
+  // cy[k] is the carry into nibble k, zc[k] the zero chain into it, shl_*[k] the shift bits into it
+  // from below, and shr_*[k] the shift bits leaving it downwards (so nibble k takes shr_*[k+1]).
+  wire [SLICES:0]           cy;
+  wire [SLICES:0]           zc;
+  wire [SLICES:0]           shl_f;
+  wire [SLICES:0]           shl_q;
+  wire [SLICES:0]           shr_f;
+  wire [SLICES:0]           shr_q;
+  wire [W-1:0]              op_m;
+  wire [SLICES-1:0][3:0]    nib_opc;
+  wire [SLICES-1:0][pe_pkg::NUM_REGS-1:0][3:0] nib_regs;
+  wire [SLICES-1:0][3:0]    nib_q;
+  logic [W-1:0]             imm_w;
+  logic [W-1:0]             mem_rsp_w;
+  logic [2:0]               wb_sel;
+  logic [1:0]               q_sel;
+
   // OUT drives 8 pins from bits 7:0 of its register, however wide the datapath is.
-  logic [7:0]   op_c;
-  assign op_a = (exmem_wb_v && exmem_wb_reg == reg_a) ? exmem_wb_val : rf_wb[reg_a];
-  assign op_b = (exmem_wb_v && exmem_wb_reg == reg_b) ? exmem_wb_val : rf_wb[reg_b];
-  assign op_c = 8'((exmem_wb_v && exmem_wb_reg == ctl_reg) ? exmem_wb_val : rf_wb[ctl_reg]);
+  wire [7:0] op_c = {nib_opc[1], nib_opc[0]};
+  if (SLICES > 2) begin : g_opc_unused
+    wire _unused = ^nib_opc[SLICES-1:2];
+  end
+
+  // The IN and LDI value, zero-extended, and the load data, both split across the nibbles.
+  assign imm_w     = W'(sub == pe_pkg::CTL_IN ? pins_in : ldi_imm);
+  assign mem_rsp_w = mem_rsp_data[W-1:0];
+  if (W < 32) begin : g_rsp_unused
+    wire _unused = &{1'b0, mem_rsp_data[31:W]};
+  end
 
   // Memory port. The store data (Rn, zero-extended) forwards like the ALU operands.
-  logic [W-1:0] op_m;
   logic         mem_op;
   logic         mem_done;
-  logic [W-1:0] mem_rsp_w;
-  assign op_m          = (exmem_wb_v && exmem_wb_reg == mem_rn) ? exmem_wb_val : rf_wb[mem_rn];
   assign mem_op        = idex_v && is_ctrl && sub == pe_pkg::CTL_MEM && !illegal;
   assign mem_req_valid = mem_op && !mem_inflight;
   assign mem_req_write = mem_op && mem_st;
   assign mem_req_addr  = mem_op ? idex_word[6:0] : '0;
   assign mem_req_wdata = mem_op ? 32'(op_m) : '0;
   assign mem_done      = mem_inflight && mem_rsp_valid;
-  assign mem_rsp_w     = mem_rsp_data[W-1:0];
-  if (W < 32) begin : g_rsp_unused
-    wire _unused = &{1'b0, mem_rsp_data[31:W]};
-  end
 
-  // ALU: R and S operands, then a chain of 4-bit slices.
-  logic [W-1:0]    alu_r;
-  logic [W-1:0]    alu_s;
-  logic [W-1:0]    alu_f;
-  logic [SLICES:0] carry;
-  logic            alu_cin;
-  logic            alu_cout;
-  logic            zero_below;
-  logic            zero_chain;
-  logic            shl_in_f;
-  logic            shl_in_q;
-  logic            shr_in_f;
-  logic            shr_in_q;
-  logic            flag_c;
-  logic            flag_z;
+  // Datapath. The links between the nibbles follow the header: carry and zero ripple up, SHL
+  // moves bits up, and SHR moves bits down. The brick links enter at the bottom and top.
+  assign cy[0]         = HAS_LO ? carry_lo_in : ((fn == pe_pkg::ALU_SUB) ||
+                         (cf && (fn == pe_pkg::ALU_ADC || fn == pe_pkg::ALU_SBC)));
+  assign zc[0]         = HAS_LO ? zero_lo_in : 1'b1;
+  assign shl_f[0]      = HAS_LO ? shl_lo_in_f : 1'b0;
+  assign shl_q[0]      = HAS_LO ? shl_lo_in_q : 1'b0;
+  assign shr_f[SLICES] = HAS_HI ? shr_hi_in_f : 1'b0;
+  assign shr_q[SLICES] = HAS_HI ? shr_hi_in_q : 1'b0;
 
-  assign alu_cin  = (fn == pe_pkg::ALU_SUB) || (cf && (fn == pe_pkg::ALU_ADC || fn == pe_pkg::ALU_SBC));
-  assign carry[0] = HAS_LO ? carry_lo_in : alu_cin;
-  assign alu_cout = carry[SLICES];
-  assign carry_hi_out = alu_cout;
+  assign carry_hi_out  = cy[SLICES];
+  assign zero_hi_out   = zc[SLICES];
+  assign shl_hi_out_f  = shl_f[SLICES];
+  assign shl_hi_out_q  = shl_q[SLICES];
+  assign shr_lo_out_f  = shr_f[0];
+  assign shr_lo_out_q  = shr_q[0];
 
-  assign zero_below = HAS_LO ? zero_lo_in : 1'b1;
-  assign zero_chain = zero_below && (alu_f == '0);
-  assign zero_hi_out = zero_chain;
-
-  assign shl_in_f = HAS_LO ? shl_lo_in_f : 1'b0;
-  assign shl_in_q = HAS_LO ? shl_lo_in_q : 1'b0;
-  assign shl_hi_out_f = alu_f[W-1];
-  assign shl_hi_out_q = q[W-1];
-  assign shr_in_f = HAS_HI ? shr_hi_in_f : 1'b0;
-  assign shr_in_q = HAS_HI ? shr_hi_in_q : 1'b0;
-  assign shr_lo_out_f = alu_f[0];
-  assign shr_lo_out_q = q[0];
-
-  assign flag_c = HAS_HI ? flag_c_hi_in : alu_cout;
-  assign flag_z = HAS_HI ? flag_z_hi_in : zero_chain;
+  logic flag_c;
+  logic flag_z;
+  assign flag_c        = HAS_HI ? flag_c_hi_in : cy[SLICES];
+  assign flag_z        = HAS_HI ? flag_z_hi_in : zc[SLICES];
   assign flag_c_lo_out = flag_c;
   assign flag_z_lo_out = flag_z;
 
-  always_comb begin
-    case (src)
-      pe_pkg::SRC_AQ: begin
-        alu_r = op_a;
-        alu_s = q;
-      end
-      pe_pkg::SRC_AB: begin
-        alu_r = op_a;
-        alu_s = op_b;
-      end
-      pe_pkg::SRC_ZQ: begin
-        alu_r = '0;
-        alu_s = q;
-      end
-      pe_pkg::SRC_ZB: begin
-        alu_r = '0;
-        alu_s = op_b;
-      end
-      default: begin
-        alu_r = '0;
-        alu_s = op_a;
-      end
-    endcase
-  end
-
-  for (genvar k = 0; k < SLICES; k++) begin : g_slice
-    pe_alu_slice u_alu (
-        .fn  (fn),
-        .r   (alu_r[4*k+:4]),
-        .s   (alu_s[4*k+:4]),
-        .cin (carry[k]),
-        .f   (alu_f[4*k+:4]),
-        .cout(carry[k+1])
+  for (genvar k = 0; k < SLICES; k++) begin : g_nib
+    pe_nibble #(
+        .HAS_IMM(k < 2 && !HAS_LO),
+        .HAS_OPC(k < 2)
+    ) u_nib (
+        .clk,
+        .rst_n,
+        .run       (!trap),
+        .fn,
+        .src,
+        .reg_a,
+        .reg_b,
+        .ctl_reg,
+        .mem_rn,
+        .exmem_wb_v,
+        .exmem_wb_reg,
+        .memwb_v,
+        .memwb_reg,
+        .wb_sel,
+        .q_sel,
+        .imm       (imm_w[4*k+:4]),
+        .mem_rsp   (mem_rsp_w[4*k+:4]),
+        .carry_in  (cy[k]),
+        .carry_out (cy[k+1]),
+        .zero_in   (zc[k]),
+        .zero_out  (zc[k+1]),
+        .shl_in_f  (shl_f[k]),
+        .shl_in_q  (shl_q[k]),
+        .shl_out_f (shl_f[k+1]),
+        .shl_out_q (shl_q[k+1]),
+        .shr_in_f  (shr_f[k+1]),
+        .shr_in_q  (shr_q[k+1]),
+        .shr_out_f (shr_f[k]),
+        .shr_out_q (shr_q[k]),
+        .op_c      (nib_opc[k]),
+        .op_m      (op_m[4*k+:4]),
+        .reg_view  (nib_regs[k]),
+        .q_view    (nib_q[k])
     );
   end
 
-  // EX: results for the instruction in EX.
+  // Views of the nibble state, for the benches.
+  for (genvar r = 0; r < pe_pkg::NUM_REGS; r++) begin : g_reg_view
+    for (genvar k = 0; k < SLICES; k++) begin : g_nib_reg
+      assign regs[r][4*k+:4] = nib_regs[k][r];
+    end
+  end
+  for (genvar k = 0; k < SLICES; k++) begin : g_nib_q
+    assign q[4*k+:4] = nib_q[k];
+  end
+
+  // Operand selects and ALU flags, which the nibbles and EX use.
   logic            trap_now;
   logic            stall;
   logic            taken;
@@ -283,10 +293,7 @@ module protocol_emulator #(
   logic [5:0]      target;
   logic            wb_v;
   logic [2:0]      wb_reg;
-  logic [W-1:0]    wb_val;
   logic            out_v;
-  logic [7:0]      out_val;
-  logic [W-1:0]    q_n;
   logic            zf_n;
   logic            cf_n;
   logic            dly_busy_n;
@@ -309,15 +316,16 @@ module protocol_emulator #(
     endcase
   end
 
+  // EX: the control results for the instruction in EX. wb_sel and q_sel tell each nibble which of
+  // its values to take.
   always_comb begin
     wb_v       = 1'b0;
     wb_reg     = reg_b;
-    wb_val     = '0;
+    wb_sel     = pe_pkg::WB_NONE;
     out_v      = 1'b0;
-    out_val    = '0;
     stall      = 1'b0;
     taken      = 1'b0;
-    q_n        = q;
+    q_sel      = pe_pkg::Q_HOLD;
     zf_n       = zf;
     cf_n       = cf;
     dly_busy_n = dly_busy;
@@ -327,47 +335,44 @@ module protocol_emulator #(
         zf_n = flag_z;
         if (fn <= pe_pkg::ALU_SBC) cf_n = flag_c;
         case (dst)
-          pe_pkg::DST_Q: q_n = alu_f;
+          pe_pkg::DST_Q: q_sel = pe_pkg::Q_ALU;
           pe_pkg::DST_RAM: begin
             wb_v   = 1'b1;
-            wb_val = alu_f;
+            wb_sel = pe_pkg::WB_ALU;
           end
           pe_pkg::DST_RAMSHR: begin
-            q_n    = (q >> 1) | (W'(shr_in_q) << (W - 1));
+            q_sel  = pe_pkg::Q_SHR;
             wb_v   = 1'b1;
-            wb_val = (alu_f >> 1) | (W'(shr_in_f) << (W - 1));
+            wb_sel = pe_pkg::WB_SHR;
           end
           pe_pkg::DST_RAMSHL: begin
-            q_n    = (q << 1) | W'(shl_in_q);
+            q_sel  = pe_pkg::Q_SHL;
             wb_v   = 1'b1;
-            wb_val = (alu_f << 1) | W'(shl_in_f);
+            wb_sel = pe_pkg::WB_SHL;
           end
           default: ;
         endcase
       end else begin
         case (sub)
           pe_pkg::CTL_JMP: taken = cond_met;
-          pe_pkg::CTL_OUT: begin
-            out_v   = 1'b1;
-            out_val = op_c;
-          end
+          pe_pkg::CTL_OUT: out_v = 1'b1;
           pe_pkg::CTL_IN: begin
             wb_v   = 1'b1;
             wb_reg = ctl_reg;
-            wb_val = HAS_LO ? '0 : W'(pins_in);
+            wb_sel = pe_pkg::WB_IMM;
           end
           pe_pkg::CTL_WAIT: stall = (pins_in[wait_pin] != wait_level);
           pe_pkg::CTL_LDI: begin
             wb_v   = 1'b1;
             wb_reg = ctl_reg;
-            wb_val = HAS_LO ? '0 : W'(ldi_imm);
+            wb_sel = pe_pkg::WB_IMM;
           end
           pe_pkg::CTL_MEM: begin
             if (!mem_done) stall = 1'b1;
             else if (!mem_st) begin
               wb_v   = 1'b1;
               wb_reg = mem_rn;
-              wb_val = mem_rsp_w;
+              wb_sel = pe_pkg::WB_MEM;
             end
           end
           pe_pkg::CTL_DLY: begin
@@ -398,7 +403,6 @@ module protocol_emulator #(
       exmem_out_v <= 1'b0;
       memwb_v     <= 1'b0;
 
-      q           <= '0;
       zf          <= 1'b0;
       cf          <= 1'b0;
       dly_busy    <= 1'b0;
@@ -410,9 +414,7 @@ module protocol_emulator #(
       if (exmem_out_v) pins_out <= exmem_out;
       memwb_v   <= exmem_wb_v;
       memwb_reg <= exmem_wb_reg;
-      memwb_val <= exmem_wb_val;
       // EX state updates. These happen only when EX completes.
-      q        <= q_n;
       zf       <= zf_n;
       cf       <= cf_n;
       dly_busy <= dly_busy_n;
@@ -439,9 +441,8 @@ module protocol_emulator #(
       end else begin
         exmem_wb_v   <= wb_v;
         exmem_wb_reg <= wb_reg;
-        exmem_wb_val <= wb_val;
         exmem_out_v  <= out_v;
-        exmem_out    <= out_val;
+        exmem_out    <= op_c;
         idex_v       <= ifid_v;
         idex_pc      <= ifid_pc;
         idex_word    <= ifid_word;

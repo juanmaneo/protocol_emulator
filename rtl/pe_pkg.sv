@@ -53,5 +53,19 @@ package pe_pkg;
   localparam logic [2:0] COND_PIN_HI = 3'd5;
   localparam logic [2:0] COND_PIN_LO = 3'd6;
   localparam logic [2:0] COND_RESERVED = 3'd7;
+
+  // Write-back value of an EX result, chosen per nibble (pe_nibble), word bits from the destination.
+  localparam logic [2:0] WB_NONE = 3'd0;
+  localparam logic [2:0] WB_ALU = 3'd1;
+  localparam logic [2:0] WB_SHR = 3'd2;
+  localparam logic [2:0] WB_SHL = 3'd3;
+  localparam logic [2:0] WB_IMM = 3'd4;
+  localparam logic [2:0] WB_MEM = 3'd5;
+
+  // Next value of Q in EX: hold, the ALU result, or Q shifted right or left.
+  localparam logic [1:0] Q_HOLD = 2'd0;
+  localparam logic [1:0] Q_ALU = 2'd1;
+  localparam logic [1:0] Q_SHR = 2'd2;
+  localparam logic [1:0] Q_SHL = 2'd3;
 endpackage
 /* verilator lint_on UNUSEDPARAM */
