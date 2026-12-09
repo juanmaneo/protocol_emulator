@@ -5,14 +5,19 @@
 # stdout, stderr and the exit status are identical. Rust is the reference; the OCaml software
 # model, the Hardcaml netlist and the SystemC model are compared with it.
 #
+# A program with LD or ST is not run here. Only the Rust model has the memory port, and the cycle
+# count of a memory access differs there (the cache stalls the CPU), so sv_check.sh compares the
+# events of those programs instead.
+#
 # Run it inside the dev container, which has the Hardcaml and SystemC toolchains.
 # Usage: scripts/diff_traces.sh [cycles]   (default 200)
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
 cycles=${1:-200}
-tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+# Scratch stays under target/, as in sv_check.sh; nothing there is deleted.
+mkdir -p "$root/target/tmp"
+tmp=$(mktemp -d "$root/target/tmp/diff_traces.XXXXXX")
 export DUNE_BUILD_DIR="$root/target/ocaml"
 
 cargo build -q --manifest-path "$root/Cargo.toml"
@@ -37,9 +42,24 @@ run_model() {
   echo "$rc" >"$tmp/$name.rc"
 }
 
+# has_memory_op HEX: true if the listing holds an LD or ST (bit 15 set, bits 14:12 = 111).
+has_memory_op() {
+  for w in $(sed -e 's/#.*//' "$1"); do
+    if [ $(( (0x$w >> 15) & 1 )) -eq 1 ] && [ $(( (0x$w >> 12) & 7 )) -eq 7 ]; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 runs=0
 failed=0
+skipped=0
 for hex in "$root"/examples/*.hex; do
+  if has_memory_op "$hex"; then
+    skipped=$((skipped + 1))
+    continue
+  fi
   for pins in 00 02 A5 FF; do
     runs=$((runs + 1))
     run_model rust "$rust" "$hex" "$pins"
@@ -63,4 +83,4 @@ if [ "$failed" -ne 0 ]; then
   echo "$failed of $((runs * 3)) model comparisons differ"
   exit 1
 fi
-echo "all $runs runs identical across 4 models ($cycles cycles)"
+echo "all $runs runs identical across 4 models ($cycles cycles); $skipped programs with LD/ST not run (no memory port in OCaml, Hardcaml or SystemC)"
