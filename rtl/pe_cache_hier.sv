@@ -73,6 +73,10 @@ module pe_cache_hier #(
     input  logic [3:0][5:0]  snoop_addr,
     input  logic [3:0][1:0]  snoop_client
 );
+  if (!(L1_LINES < L2_LINES && L2_LINES < L3_LINES)) begin : g_bad_order
+    $error("pe_cache_hier needs L1_LINES < L2_LINES < L3_LINES");
+  end
+
   logic [3:0]       inv_valid;
   logic [3:0][4:0]  inv_addr;
 
