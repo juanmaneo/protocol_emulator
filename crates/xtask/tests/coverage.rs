@@ -39,11 +39,14 @@ fn covered_crate(test: &str) -> Scratch {
         .write("crates/protocol_emulator/src/cpu.rs", "pub fn step() {}\n")
         .expect("cpu.rs");
     scratch
-        .write("crates/etpu/src/lib.rs", "pub fn model() {}\n")
-        .expect("etpu");
+        .write("crates/etpu/Cargo.toml", "[package]\nname = \"etpu\"\n")
+        .expect("etpu manifest");
     scratch
-        .write("crates/partitioner/src/lib.rs", "pub fn place() {}\n")
-        .expect("partitioner");
+        .write(
+            "crates/partitioner/Cargo.toml",
+            "[package]\nname = \"partitioner\"\n",
+        )
+        .expect("partitioner manifest");
     scratch
 }
 
@@ -74,6 +77,121 @@ fn plan_measures_only_the_covered_package_and_leaves_the_others_out() {
             "--output-path",
             lcov.to_str().expect("UTF-8 path"),
         ]
+    );
+}
+
+/// Returns the packages that the measured run leaves out of the report, in plan order.
+fn excluded(measure: &[String]) -> Vec<&str> {
+    measure
+        .windows(2)
+        .filter(|pair| pair[0] == "--exclude-from-report")
+        .map(|pair| pair[1].as_str())
+        .collect()
+}
+
+#[test]
+fn plan_uses_package_metadata_names_and_ignores_extraneous_directories() {
+    let scratch = covered_crate("plan-package-metadata");
+    scratch
+        .write(
+            "crates/hw_marlin/Cargo.toml",
+            "[lib]\nname = \"not_the_package\"\n\n[package]\nname = \"renamed_package\" # comment\nversion = \"0.1.0\"\n\n[package.metadata]\nname = \"not_either\"\n",
+        )
+        .expect("manifest");
+    scratch
+        .write("crates/scratch/no-package.txt", "not a package\n")
+        .expect("extraneous directory");
+    scratch
+        .write("crates/README.md", "not a directory\n")
+        .expect("extraneous file");
+    let [measure, _] = coverage_plan(scratch.root()).expect("plan");
+
+    assert_eq!(
+        excluded(&measure),
+        ["etpu", "partitioner", "renamed_package"],
+        "coverage exclusions must name packages, not arbitrary directories or targets"
+    );
+}
+
+#[test]
+fn plan_accepts_literal_toml_package_names() {
+    let scratch = covered_crate("plan-literal-name");
+    scratch
+        .write(
+            "crates/renamed/Cargo.toml",
+            "[package]\nname = 'actual-name'\n",
+        )
+        .expect("manifest");
+    let [measure, _] = coverage_plan(scratch.root()).expect("plan");
+    assert_eq!(
+        excluded(&measure),
+        ["actual-name", "etpu", "partitioner"],
+        "literal TOML strings must identify the package"
+    );
+}
+
+#[test]
+fn plan_rejects_invalid_manifest() {
+    let scratch = covered_crate("plan-invalid-toml");
+    scratch
+        .write(
+            "crates/broken/Cargo.toml",
+            "[package]\nname = \"broken\"\ninvalid = [\n",
+        )
+        .expect("manifest");
+    let error = coverage_plan(scratch.root()).expect_err("invalid TOML must fail");
+    assert!(
+        format!("{error:#}").contains("crates/broken/Cargo.toml"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn plan_keeps_the_covered_package_when_its_directory_has_another_name() {
+    let scratch = covered_crate("plan-covered-moved");
+    scratch
+        .write(
+            "crates/emulator/Cargo.toml",
+            "[package]\nname = \"protocol_emulator\"\n",
+        )
+        .expect("manifest");
+    let [measure, _] = coverage_plan(scratch.root()).expect("plan");
+
+    assert_eq!(excluded(&measure), ["etpu", "partitioner"]);
+}
+
+#[test]
+fn plan_fails_with_the_path_of_a_manifest_that_names_no_package() {
+    let scratch = covered_crate("plan-nameless");
+    scratch
+        .write("crates/broken/Cargo.toml", "[workspace]\n")
+        .expect("manifest");
+
+    let error = coverage_plan(scratch.root()).expect_err("no package name");
+    assert!(
+        format!("{error:#}").contains("cannot read the package name in ")
+            && format!("{error:#}").contains("crates/broken/Cargo.toml"),
+        "{error:#}"
+    );
+}
+
+#[test]
+fn plan_fails_when_the_crates_directory_is_missing() {
+    let scratch = Scratch::new("plan-no-crates").expect("scratch");
+
+    let error = coverage_plan(scratch.root()).expect_err("no crates directory");
+    assert!(format!("{error:#}").contains("cannot read "), "{error:#}");
+}
+
+#[test]
+fn plan_reports_manifest_read_errors_with_the_manifest_path() {
+    let scratch = covered_crate("plan-bad-manifest");
+    fs::create_dir_all(scratch.root().join("crates/broken/Cargo.toml")).expect("directory");
+
+    let error = coverage_plan(scratch.root()).expect_err("manifest is unreadable");
+    assert!(
+        format!("{error:#}").contains("crates/broken/Cargo.toml"),
+        "{error:#}"
     );
 }
 

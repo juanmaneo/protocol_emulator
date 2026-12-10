@@ -188,8 +188,10 @@ fn lcov_path(root: &Path) -> PathBuf {
     root.join(REPORT_DIR).join("lcov.info")
 }
 
-/// Returns the names of the workspace packages other than the covered one, sorted. Each package
-/// lives in a directory under `crates/` that bears its name.
+/// Returns the names of the workspace packages other than the covered one, sorted. A package is a
+/// directory under `crates/` with a `Cargo.toml`, and its name is the one that manifest gives,
+/// which cargo-llvm-cov matches, not the directory name. Entries without a manifest are not
+/// packages and are skipped.
 fn other_packages(root: &Path) -> Result<Vec<String>> {
     let dir = root.join("crates");
     let mut names = Vec::new();
@@ -201,16 +203,34 @@ fn other_packages(root: &Path) -> Result<Vec<String>> {
         if !file_type.is_dir() {
             continue;
         }
-        let name = entry.file_name();
-        let name = name
-            .to_str()
-            .context("crate directory name is not valid UTF-8")?;
+        let manifest = entry.path().join("Cargo.toml");
+        let text = match fs::read_to_string(&manifest) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => {
+                return Err(error).with_context(|| format!("cannot read {}", manifest.display()));
+            }
+        };
+        let name = package_name(&text)
+            .with_context(|| format!("cannot read the package name in {}", manifest.display()))?;
         if name != COVERED_PACKAGE {
-            names.push(name.to_owned());
+            names.push(name);
         }
     }
     names.sort();
     Ok(names)
+}
+
+/// Returns the `package.name` of a manifest. Fails when the manifest is not valid TOML or has no
+/// package name, as a virtual workspace manifest does.
+fn package_name(manifest: &str) -> Result<String> {
+    let table: toml::Table = manifest.parse()?;
+    let name = table
+        .get("package")
+        .and_then(|package| package.get("name"))
+        .and_then(toml::Value::as_str)
+        .context("no `package.name` key")?;
+    Ok(name.to_owned())
 }
 
 /// Assembles the named examples, or every example when none is named, and writes each listing
