@@ -1,0 +1,33 @@
+# Assembled from examples/usb_fs_ack.asm by `cargo xtask examples`. Do not edit.
+C201  # ldi r1, 1
+C402  # ldi r2, 2
+C600  # ldi r3, 0
+9200  # out r1
+D006  # dly 6
+9400  # out r2
+D006  # dly 6
+9200  # out r1
+D006  # dly 6
+9400  # out r2
+D006  # dly 6
+9200  # out r1
+D006  # dly 6
+9400  # out r2
+D006  # dly 6
+9200  # out r1
+D006  # dly 6
+9400  # out r2
+D00E  # dly 14
+9200  # out r1
+D00E  # dly 14
+9400  # out r2
+D006  # dly 6
+9200  # out r1
+D00E  # dly 14
+9400  # out r2
+D016  # dly 22
+9600  # out r3
+D00E  # dly 14
+9200  # out r1
+D006  # dly 6
+801F  # jmp hold

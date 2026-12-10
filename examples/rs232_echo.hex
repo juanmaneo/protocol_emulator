@@ -3,26 +3,30 @@ C000  # ldi r0, 0
 C201  # ldi r1, 1
 9200  # out r1
 B000  # wait low, 0
-C8F8  # ldi r4, 0xF8
-D00D  # dly 13
+C400  # ldi r2, 0
+C840  # ldi r4, 0x40
+D00C  # dly 12
 D007  # dly 7
 A600  # in r3
 0292  # add ab, ram, r2, r2
 428B  # and ab, ram, r1, r3
 529A  # or ab, ram, r3, r2
-028C  # add ab, ram, r1, r4
-8406  # jnz rx
-C8F8  # ldi r4, 0xF8
+06C4  # add zb, shr, r0, r4
+8407  # jnz rx
+C840  # ldi r4, 0x40
 D00F  # dly 15
 9000  # out r0
-D00C  # dly 12
-0292  # add ab, ram, r2, r2
+D00A  # dly 10
+C680  # ldi r3, 0x80
+4293  # and ab, ram, r2, r3
+2259  # sub ab, nop, r3, r1
 1883  # adc za, ram, r0, r3
 9600  # out r3
-D008  # dly 8
-028C  # add ab, ram, r1, r4
-8411  # jnz tx
-D003  # dly 3
+0292  # add ab, ram, r2, r2
+D005  # dly 5
+06C4  # add zb, shr, r0, r4
+8412  # jnz tx
+D005  # dly 5
 9200  # out r1
 D00E  # dly 14
 8003  # jmp start
