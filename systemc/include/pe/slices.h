@@ -38,21 +38,35 @@ inline constexpr auto kAllSlices =
     return std::nullopt;
 }
 
-// Parses the value of the `--slices` option, which is decimal and from 1 to kMaxSlices. The error
-// quotes the value, so the user sees what was rejected.
-[[nodiscard]] inline Result<Slices, Error> parse_slice_count(std::string_view text) {
-    const StaticString<kMessageCapacity> context =
-        format_static<kMessageCapacity>("bad --slices value {}", std::string_view{quoted(text)});
+// Returns the text that names a `--slices` value in an error, so the user sees what was rejected.
+[[nodiscard]] inline StaticString<kMessageCapacity> slices_context(std::string_view text) {
+    return format_static<kMessageCapacity>("bad --slices value {}", std::string_view{quoted(text)});
+}
+
+// Parses the value of the `--slices` option as a decimal number, without a range check, so the
+// caller can say which counts it accepts. The error quotes the value.
+[[nodiscard]] inline Result<std::uint64_t, Error> parse_slices_number(std::string_view text) {
     const ParseResult value =
         parse_unsigned(text, Radix::Decimal, std::numeric_limits<std::uint64_t>::max());
     if (!value) {
-        return std::unexpected(value.error().to_error().with_context(std::string_view{context}));
+        return std::unexpected(
+            value.error().to_error().with_context(std::string_view{slices_context(text)}));
     }
-    const std::optional<Slices> slices = slices_from(*value);
+    return *value;
+}
+
+// Parses the value of the `--slices` option for the bare CPU, which is decimal and from 1 to
+// kMaxSlices. The error quotes the value, so the user sees what was rejected.
+[[nodiscard]] inline Result<Slices, Error> parse_slice_count(std::string_view text) {
+    const Result<std::uint64_t, Error> count = parse_slices_number(text);
+    if (!count) {
+        return std::unexpected(count.error());
+    }
+    const std::optional<Slices> slices = slices_from(*count);
     if (!slices) {
         return std::unexpected(
             Error{std::string_view{format_static<kMessageCapacity>("must be 1 to {}", kMaxSlices)}}
-                .with_context(std::string_view{context}));
+                .with_context(std::string_view{slices_context(text)}));
     }
     return *slices;
 }

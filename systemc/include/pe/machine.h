@@ -55,10 +55,21 @@ struct Program {
     }
 };
 
+// Describes one data memory access, as the events of docs/isa.md section 6.1 report it.
+struct Access {
+    // Is true for ST, which writes the word, and false for LD, which reads it.
+    bool write = false;
+    std::uint8_t addr = 0;
+    // Holds the whole 32-bit word: what LD read, or what ST wrote, zero-extended to 32 bits.
+    std::uint32_t value = 0;
+    friend constexpr bool operator==(const Access&, const Access&) = default;
+};
+
 // A trap is reported as a transaction, so the monitor sees it in order with the cycles before it.
 enum class Outcome : std::uint8_t { Ran, Trapped };
 
-// Describes one cycle as seen from outside the model: what the trace prints, or the trap.
+// Describes one cycle as seen from outside the model: what the trace prints, or the trap, and the
+// events of the cycle.
 struct Transaction {
     Outcome outcome = Outcome::Ran;
     // Cycles count from 1. A trap carries the number of the cycle it happened in.
@@ -66,6 +77,11 @@ struct Transaction {
     std::uint8_t pc = 0;
     std::uint8_t pins_out = 0;
     Trap trap{};
+    // Holds the pin value that an OUT drove in MEM during this cycle. A trapping cycle keeps it,
+    // because MEM runs before EX.
+    std::optional<std::uint8_t> out;
+    // Holds the data memory access that EX completed during this cycle.
+    std::optional<Access> access;
 };
 
 // Returns the name the trace prints for an outcome. The switch covers every outcome, so a new one
@@ -125,9 +141,29 @@ struct Exec {
 
 }  // namespace detail
 
-// Models a protocol emulator with `S` slices. It has no SystemC dependency, so the tests can run
-// it at compile time.
-template <Slices S>
+// One data access that EX asks the memory for: a load, or a store of `wdata`. A load ignores
+// `wdata`.
+struct MemRequest {
+    bool write = false;
+    std::uint8_t addr = 0;
+    std::uint32_t wdata = 0;
+};
+
+// The data memory of a machine that has none. Its LD and ST words are illegal, so EX makes no
+// access. A machine with memory names a type with the same members, as CpuPort does.
+struct NoMemory {
+    static constexpr bool kHasMemory = false;
+
+    // Never runs: a machine without memory decodes no LD or ST.
+    [[nodiscard]] static constexpr std::optional<std::uint32_t>
+    access(const MemRequest& /*request*/) {
+        std::unreachable();
+    }
+};
+
+// Models a protocol emulator with `S` slices and data memory `Memory`. It has no SystemC
+// dependency, so the tests can run it at compile time.
+template <Slices S, typename Memory = NoMemory>
 class Machine {
 public:
     // The pipeline starts empty, so the first step fetches address 0.
@@ -162,10 +198,20 @@ public:
     // Returns the trap that halted the machine, or nothing while it still runs, so the caller can
     // report the illegal word.
     [[nodiscard]] constexpr std::optional<Trap> trap() const { return trap_; }
+    // Returns the pin value that the last step drove in MEM, or nothing if no OUT reached MEM.
+    [[nodiscard]] constexpr std::optional<std::uint8_t> last_out() const { return out_; }
+    // Returns the memory access that the last step completed in EX, or nothing if it made none.
+    [[nodiscard]] constexpr std::optional<Access> last_access() const { return access_; }
+    // Returns the data memory, so a test can read its state.
+    [[nodiscard]] constexpr const Memory& memory() const { return memory_; }
+    // Returns the data memory mutably, so the owner of the machine can serve its accesses.
+    [[nodiscard]] constexpr Memory& memory_mut() { return memory_; }
 
     // Runs one clock cycle. Once trapped, every further call returns the same trap, so a caller
     // cannot step past it.
     [[nodiscard]] constexpr Result<void, Trap> step() {
+        out_ = std::nullopt;
+        access_ = std::nullopt;
         if (trap_) {
             return std::unexpected(*trap_);
         }
@@ -180,6 +226,7 @@ public:
         // The MEM stage drives the output pins and passes the register write on to WB.
         if (ex_mem.pin_out) {
             pins_out_ = *ex_mem.pin_out;
+            out_ = ex_mem.pin_out;
         }
         mem_wb_ = ex_mem.wb;
 
@@ -187,8 +234,8 @@ public:
         if (id_ex) {
             Result<detail::Exec, Trap> executed = execute(*id_ex, ex_mem);
             if (!executed) {
-                // A trap is precise: the instruction in MEM still retires, because no later
-                // cycle would run its WB.
+                // A trap is precise: the instruction that was in MEM still retires, because no
+                // later cycle will run its WB.
                 if (mem_wb_) {
                     dp_.write_reg(mem_wb_->reg, mem_wb_->value);
                     mem_wb_.reset();
@@ -204,7 +251,7 @@ public:
             ex_mem_ = exec.pending;
             id_ex_ = std::nullopt;
             if (if_id) {
-                id_ex_ = detail::Decoded{.pc = if_id->pc, .instr = decode(if_id->word)};
+                id_ex_ = detail::Decoded{.pc = if_id->pc, .instr = decode_word(if_id->word)};
             }
             if_id_ = detail::Fetched{.pc = pc_, .word = imem_.at(pc_)};
             pc_ = static_cast<std::uint8_t>((pc_ + 1U) % kImemWords);
@@ -224,8 +271,15 @@ public:
     }
 
 private:
-    // Keeps only the bits a register holds, so IN and LDI cannot write past the word.
+    // Keeps only the bits a register holds, so IN, LDI and the memory accesses cannot write past
+    // the word.
     static constexpr std::uint32_t kMask = Datapath<S>::kMask;
+
+    // Decodes a fetched word. Only a machine with data memory runs LD and ST, so any other machine
+    // leaves them illegal.
+    static constexpr Instr decode_word(std::uint16_t word) {
+        return Memory::kHasMemory ? decode_memory(word) : decode(word);
+    }
 
     // Builds a result that writes `value` to `reg` in WB, so every instruction that writes a
     // register takes the same path.
@@ -295,8 +349,42 @@ private:
         }
         case Kind::Nop:
             return done(detail::Pending{});
+        case Kind::Load:
+            return load(instr);
+        case Kind::Store:
+            return store(instr, ex_mem);
         }
         std::unreachable();
+    }
+
+    // Runs LD. The access may stall EX, and the register changes only when the access completes.
+    // The register takes the low bits of the word at once, so an older write to it that still
+    // waits in MEM is dropped. Otherwise that write would land in WB after this load.
+    constexpr detail::Exec load(const Instr& instr) {
+        const auto addr = static_cast<std::uint8_t>(instr.value);
+        const std::optional<std::uint32_t> loaded =
+            memory_.access(MemRequest{.write = false, .addr = addr, .wdata = 0});
+        if (!loaded) {
+            return stall();
+        }
+        access_ = Access{.write = false, .addr = addr, .value = *loaded};
+        if (mem_wb_ && mem_wb_->reg == instr.reg) {
+            mem_wb_ = std::nullopt;
+        }
+        dp_.write_reg(instr.reg, *loaded & kMask);
+        return done(detail::Pending{});
+    }
+
+    // Runs ST. The stored value is the register as EX reads it, forwarded from MEM. Like LD, the
+    // store may stall EX until memory responds.
+    constexpr detail::Exec store(const Instr& instr, const detail::Pending& ex_mem) {
+        const auto addr = static_cast<std::uint8_t>(instr.value);
+        const std::uint32_t value = operand(instr.reg, ex_mem);
+        if (!memory_.access(MemRequest{.write = true, .addr = addr, .wdata = value})) {
+            return stall();
+        }
+        access_ = Access{.write = true, .addr = addr, .value = value};
+        return done(detail::Pending{});
     }
 
     // Runs an ALU word. Z is set from every result, C only when the operation sets it, and the
@@ -420,6 +508,9 @@ private:
     std::optional<std::uint16_t> delay_left_;
     std::uint64_t cycles_ = 0;
     std::optional<Trap> trap_;
+    std::optional<std::uint8_t> out_;
+    std::optional<Access> access_;
+    [[no_unique_address]] Memory memory_{};
 };
 
 }  // namespace pe

@@ -23,8 +23,18 @@ inline constexpr std::uint16_t kNopWord = 0xE000;
 // Bit 15 of a word selects the class (docs/isa.md section 3).
 enum class WordClass : std::uint8_t { Alu = 0, Control = 1 };
 
-// Bits 14:12 of a control word select the sub-opcode (docs/isa.md section 3.2).
-enum class CtrlOp : std::uint8_t { Jmp = 0, Out = 1, In = 2, Wait = 3, Ldi = 4, Dly = 5, Nop = 6 };
+// Bits 14:12 of a control word select the sub-opcode (docs/isa.md section 3.2). Mem is LD and ST,
+// which only a machine with data memory runs (see decode_memory).
+enum class CtrlOp : std::uint8_t {
+    Jmp = 0,
+    Out = 1,
+    In = 2,
+    Wait = 3,
+    Ldi = 4,
+    Dly = 5,
+    Nop = 6,
+    Mem = 7,
+};
 
 // Bits 14:12 of an ALU word select the function (docs/isa.md section 3.1).
 enum class AluOp : std::uint8_t {
@@ -53,8 +63,9 @@ enum class Cond : std::uint8_t {
 };
 // Holds the pin level that a WAIT waits for (docs/isa.md section 3.2).
 enum class Level : std::uint8_t { Low = 0, High = 1 };
-// Classifies a decoded word. Illegal is the one that traps when it reaches EX.
-enum class Kind : std::uint8_t { Illegal, Alu, Jmp, Out, In, Wait, Ldi, Dly, Nop };
+// Classifies a decoded word. Illegal is the one that traps when it reaches EX. Load and Store are
+// decoded only by decode_memory.
+enum class Kind : std::uint8_t { Illegal, Alu, Jmp, Out, In, Wait, Ldi, Dly, Nop, Load, Store };
 
 // Holds one decoded word. `word` is kept for every kind so that a trap can report it.
 struct Instr {
@@ -66,12 +77,13 @@ struct Instr {
     Cond cond = Cond::Always;
     // Holds the level that a WAIT waits for. Only WAIT words set it.
     Level level = Level::Low;
-    // Holds the register that an ALU word reads as R, or that OUT, IN and LDI use.
+    // Holds the register that an ALU word reads as R, or that OUT, IN, LDI, LD and ST use.
     std::uint8_t reg = 0;
     // Holds the register that an ALU word reads as S. It is also the RAM write address.
     std::uint8_t rb = 0;
     std::uint8_t pin = 0;
-    // Holds the JMP target, the LDI immediate or the DLY count, whichever the kind uses.
+    // Holds the JMP target, the LDI immediate, the DLY count or the LD and ST word address,
+    // whichever the kind uses.
     std::uint16_t value = 0;
 };
 
@@ -99,6 +111,10 @@ inline constexpr BitField kWaitLevel{.shift = 11, .width = 1};
 inline constexpr BitField kWaitPin{.shift = 8, .width = 3};
 inline constexpr BitField kLdiImm{.shift = 0, .width = 8};
 inline constexpr BitField kDlyCount{.shift = 0, .width = 12};
+inline constexpr BitField kMemStore{.shift = 11, .width = 1};
+inline constexpr BitField kMemReg{.shift = 8, .width = 3};
+inline constexpr BitField kMemZero{.shift = 7, .width = 1};
+inline constexpr BitField kMemAddr{.shift = 0, .width = 7};
 
 // Returns the bits of `word` that `field` covers, shifted down to bit 0.
 constexpr unsigned extract(std::uint16_t word, BitField field) {
@@ -140,7 +156,7 @@ constexpr Instr decode_alu(std::uint16_t word) {
 constexpr Instr decode_ctrl(std::uint16_t word) {
     Instr instr;
     instr.word = word;
-    const std::optional<CtrlOp> op = enum_at(extract(word, kCtrlOp), CtrlOp::Nop);
+    const std::optional<CtrlOp> op = enum_at(extract(word, kCtrlOp), CtrlOp::Mem);
     if (!op) {
         return instr;
     }
@@ -181,17 +197,49 @@ constexpr Instr decode_ctrl(std::uint16_t word) {
     case CtrlOp::Nop:
         instr.kind = Kind::Nop;
         return instr;
+    case CtrlOp::Mem:
+        // Only decode_memory reads LD and ST, so a machine without memory keeps the word illegal.
+        return instr;
     }
     std::unreachable();
+}
+
+// Decodes a load or store, which sub-opcode 7 of a control word holds. Bit 7 must be zero.
+constexpr Instr decode_mem(std::uint16_t word) {
+    Instr instr;
+    instr.word = word;
+    if (0 != extract(word, kMemZero)) {
+        return instr;
+    }
+    instr.kind = 0 != extract(word, kMemStore) ? Kind::Store : Kind::Load;
+    instr.reg = static_cast<std::uint8_t>(extract(word, kMemReg));
+    instr.value = static_cast<std::uint16_t>(extract(word, kMemAddr));
+    return instr;
 }
 
 }  // namespace detail
 
 // Decodes one word. Unused bits are ignored. A word that is not a defined instruction
-// decodes to `Kind::Illegal`, and the machine traps when it reaches EX.
+// decodes to `Kind::Illegal`, and the machine traps when it reaches EX. Sub-opcode 7 is illegal
+// here, because a machine without data memory cannot run LD or ST.
 constexpr Instr decode(std::uint16_t word) {
     const auto word_class = static_cast<WordClass>(detail::extract(word, detail::kClass));
     return WordClass::Alu == word_class ? detail::decode_alu(word) : detail::decode_ctrl(word);
+}
+
+// Returns whether `word` is a load or a store, which sub-opcode 7 holds. Such a word is illegal to
+// a machine without data memory.
+constexpr bool is_memory_word(std::uint16_t word) {
+    const auto word_class = static_cast<WordClass>(detail::extract(word, detail::kClass));
+    return WordClass::Control == word_class &&
+           static_cast<unsigned>(std::to_underlying(CtrlOp::Mem)) ==
+               detail::extract(word, detail::kCtrlOp);
+}
+
+// Decodes one word for a machine with data memory. It is `decode`, except that sub-opcode 7 is LD
+// or ST, as docs/isa.md section 3.3 defines them.
+constexpr Instr decode_memory(std::uint16_t word) {
+    return is_memory_word(word) ? detail::decode_mem(word) : decode(word);
 }
 
 }  // namespace pe

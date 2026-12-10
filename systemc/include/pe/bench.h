@@ -16,6 +16,7 @@
 #include <sysc/kernel/sc_simcontext.h>
 #include <sysc/kernel/sc_time.h>
 
+#include "brick.h"
 #include "datapath.h"
 #include "emulator.h"
 #include "env.h"
@@ -27,9 +28,24 @@ namespace pe {
 // it, and the scenario tests collect from it.
 using Sink = std::function<void(const Transaction&)>;
 
-// The slice count is known only at run time, so the variant holds one emulator type per width.
-using AnyEmulator = std::variant<Emulator<Slices::One>, Emulator<Slices::Two>,
-                                 Emulator<Slices::Three>, Emulator<Slices::Four>>;
+// Holds the emulator of a bare CPU with `S` slices.
+template <Slices S>
+using CpuEmulator = Emulator<Machine<S>>;
+
+// Holds the emulator of one brick.
+using BrickEmulator = Emulator<Brick>;
+
+// The slice count is known only at run time, so the variant holds one emulator type per width, and
+// one for the brick.
+using AnyEmulator =
+    std::variant<CpuEmulator<Slices::One>, CpuEmulator<Slices::Two>, CpuEmulator<Slices::Three>,
+                 CpuEmulator<Slices::Four>, CpuEmulator<Slices::Eight>, BrickEmulator>;
+
+// Names the brick as the model a run uses, where a bare CPU is named by its slice count.
+struct BrickUnit {};
+
+// Names the model that a run uses: a bare CPU with its slice count, or one brick.
+using Unit = std::variant<Slices, BrickUnit>;
 
 // Any period gives the same trace, because the trace counts cycles and not time.
 inline constexpr double kPeriodPs = 10000.0;
@@ -38,18 +54,23 @@ inline constexpr double kHalfPeriodPs = kPeriodPs / 2.0;
 // emulator failing.
 inline constexpr int kTraceDepth = 16;
 
-// Builds the emulator for `slices`. sc_module is neither copyable nor movable, so the chosen
+// Builds the emulator for `unit`. sc_module is neither copyable nor movable, so the chosen
 // alternative is built in place, and the prvalue return is elided into the caller's storage.
-inline AnyEmulator make_emulator(Slices slices, const char* name, const Program& program) {
-    switch (slices) {
+inline AnyEmulator make_emulator(const Unit& unit, const char* name, const Program& program) {
+    if (std::holds_alternative<BrickUnit>(unit)) {
+        return AnyEmulator{std::in_place_type<BrickEmulator>, name, program};
+    }
+    switch (std::get<Slices>(unit)) {
     case Slices::One:
-        return AnyEmulator{std::in_place_type<Emulator<Slices::One>>, name, program};
+        return AnyEmulator{std::in_place_type<CpuEmulator<Slices::One>>, name, program};
     case Slices::Two:
-        return AnyEmulator{std::in_place_type<Emulator<Slices::Two>>, name, program};
+        return AnyEmulator{std::in_place_type<CpuEmulator<Slices::Two>>, name, program};
     case Slices::Three:
-        return AnyEmulator{std::in_place_type<Emulator<Slices::Three>>, name, program};
+        return AnyEmulator{std::in_place_type<CpuEmulator<Slices::Three>>, name, program};
     case Slices::Four:
-        return AnyEmulator{std::in_place_type<Emulator<Slices::Four>>, name, program};
+        return AnyEmulator{std::in_place_type<CpuEmulator<Slices::Four>>, name, program};
+    case Slices::Eight:
+        return AnyEmulator{std::in_place_type<CpuEmulator<Slices::Eight>>, name, program};
     }
     std::unreachable();
 }
@@ -77,12 +98,13 @@ private:
     sc_core::sc_out<std::uint8_t> to_;
 };
 
-// Models one CPU with its clock and pins, and a monitor that passes each transaction to the sink.
+// Models one CPU or one brick with its clock and pins, and a monitor that passes each transaction
+// to the sink.
 class Node : public sc_core::sc_module {
 public:
-    // Binds the CPU's ports to this module's signals here, so the CPU cannot be left unbound.
-    Node(const sc_core::sc_module_name& name, Slices slices, const Program& program, Sink sink)
-        : sc_module(name), cpu_(make_emulator(slices, "cpu", program)), sink_(std::move(sink)) {
+    // Binds the model's ports to this module's signals here, so the model cannot be left unbound.
+    Node(const sc_core::sc_module_name& name, const Unit& unit, const Program& program, Sink sink)
+        : sc_module(name), cpu_(make_emulator(unit, "cpu", program)), sink_(std::move(sink)) {
         std::visit(
             [this](auto& cpu) {
                 cpu.clk()(clk_);

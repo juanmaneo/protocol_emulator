@@ -5,7 +5,7 @@
 // sc_start per process, so every scenario runs in its own process (`make test` does this).
 //
 // Usage: pe_tests --list
-//        pe_tests <examples-dir> <scenario> [slices]
+//        pe_tests <examples-dir> <scenario> [slices|brick]
 
 #include <algorithm>
 #include <array>
@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <utility>
+#include <variant>
 #include <vector>
 
 #include <sysc/communication/sc_clock.h>
@@ -29,6 +30,7 @@
 #include <sysc/kernel/sc_time.h>
 
 #include "bench.h"
+#include "brick.h"
 #include "datapath.h"
 #include "error.h"
 #include "hexfile.h"
@@ -92,26 +94,57 @@ struct Traces {
 
 // Carry and UART loopback hold a byte in one register, so they run at the default width, where
 // a byte fits.
-constexpr auto kDefaultWidth = std::to_array<pe::Slices>({pe::kDefaultSlices});
-// The other scenarios run at every slice count.
-constexpr auto kAllWidths = pe::kAllSlices;
+constexpr auto kDefaultWidth = std::to_array<pe::Unit>({pe::kDefaultSlices});
+// The other scenarios run at every slice count of the bare CPU, and on the brick.
+constexpr auto kAllWidths = std::to_array<pe::Unit>({
+    pe::Slices::One,
+    pe::Slices::Two,
+    pe::Slices::Three,
+    pe::Slices::Four,
+    pe::BrickUnit{},
+});
+// The LD and ST scenarios need data memory, which only the brick has.
+constexpr auto kBrickOnly = std::to_array<pe::Unit>({pe::BrickUnit{}});
 
-// Holds the input that every scenario receives: the examples directory and the slice count it
-// runs at.
+// Holds the input that every scenario receives: the examples directory and the model it runs on.
 struct Context {
     std::string examples;
-    pe::Slices slices = pe::kDefaultSlices;
+    pe::Unit unit = pe::kDefaultSlices;
 };
 
 // A scenario runs one program and reports any mismatch to its Report.
 using ScenarioFn = void (*)(Report&, const Context&);
 
-// Describes one scenario of the suite: its name, its check and the slice counts it runs at.
+// Describes one scenario of the suite: its name, its check and the models it runs on.
 struct Scenario {
     std::string_view name;
     ScenarioFn check;
-    std::span<const pe::Slices> widths;
+    std::span<const pe::Unit> widths;
 };
+
+// Returns the slice count of the CPU that `unit` runs. The brick's CPU has eight slices.
+pe::Slices slices_of(const pe::Unit& unit) {
+    if (std::holds_alternative<pe::BrickUnit>(unit)) {
+        return pe::kBrickSlices;
+    }
+    return std::get<pe::Slices>(unit);
+}
+
+// Returns the word that names `unit` on the command line: its slice count, or brick.
+std::string unit_word(const pe::Unit& unit) {
+    if (std::holds_alternative<pe::BrickUnit>(unit)) {
+        return "brick";
+    }
+    return std::to_string(std::to_underlying(std::get<pe::Slices>(unit)));
+}
+
+// Describes `unit` in a result line: its slice count, or the brick.
+std::string describe_unit(const pe::Unit& unit) {
+    if (std::holds_alternative<pe::BrickUnit>(unit)) {
+        return "brick";
+    }
+    return std::format("slices {}", std::to_underlying(std::get<pe::Slices>(unit)));
+}
 
 // Cycles count from 1 but trace entries from 0, so cycle N is entry N - 1 of the trace.
 bool has_cycle(const Trace& trace, std::uint64_t cycle) {
@@ -192,6 +225,26 @@ std::string join_cycles(const std::vector<std::uint64_t>& cycles) {
     return out;
 }
 
+// Returns the events of a trace in the form `--events` prints them, one line each, so a check
+// compares the whole list as one text.
+std::string events_text(const Trace& trace) {
+    std::string text;
+    for (const pe::Transaction& transaction : trace) {
+        if (transaction.out) {
+            text += std::format("out {:02X}\n", *transaction.out);
+        }
+        if (transaction.access) {
+            const pe::Access& access = *transaction.access;
+            text += std::format("{} {:02X} {:08X}\n", access.write ? "st" : "ld", access.addr,
+                                access.value);
+        }
+        if (pe::Outcome::Trapped == transaction.outcome) {
+            text += std::format("trap {:02X} {:04X}\n", transaction.trap.pc, transaction.trap.word);
+        }
+    }
+    return text;
+}
+
 // Decodes the byte of an 8N1 frame whose start bit begins at `timing.start`, with
 // `timing.period` cycles per bit. The line must be idle before the start bit, every bit must hold
 // for its whole period, the start bit must be 0 and the stop bit 1.
@@ -267,16 +320,16 @@ std::optional<pe::Program> load(Report& report, const Context& ctx, std::string_
     return *program;
 }
 
-// Runs `program` for `cycles` cycles and returns the trace. The clock is built before the node,
-// so the node is destroyed first and never outlives the clock it is bound to.
-Trace simulate(const pe::Program& program, std::uint64_t cycles, pe::Slices slices,
+// Runs `program` for `cycles` cycles on `unit` and returns the trace. The clock is built before the
+// node, so the node is destroyed first and never outlives the clock it is bound to.
+Trace simulate(const pe::Program& program, std::uint64_t cycles, const pe::Unit& unit,
                std::uint8_t pins_in) {
     Trace trace;
     const pe::Sink sink = [&trace](const pe::Transaction& transaction) {
         trace.push_back(transaction);
     };
     const sc_core::sc_clock sys_clock{"clk", sc_core::sc_time{pe::kPeriodPs, sc_core::SC_PS}};
-    pe::Node node{"node", slices, program, sink};
+    pe::Node node{"node", unit, program, sink};
     node.clk()(sys_clock);
     node.pins_in().write(pins_in);
     pe::run_cycles(cycles);
@@ -286,7 +339,7 @@ Trace simulate(const pe::Program& program, std::uint64_t cycles, pe::Slices slic
 // Runs `tx` and `rx` on one serial line, where the output pins of `tx` drive the input pins of
 // `rx`, so each trace shows one side of the exchange.
 Traces simulate_loopback(const pe::Program& tx_program, const pe::Program& rx_program,
-                         std::uint64_t cycles, pe::Slices slices) {
+                         std::uint64_t cycles, const pe::Unit& unit) {
     Traces traces;
     const pe::Sink tx_sink = [&traces](const pe::Transaction& transaction) {
         traces.tx.push_back(transaction);
@@ -295,8 +348,8 @@ Traces simulate_loopback(const pe::Program& tx_program, const pe::Program& rx_pr
         traces.rx.push_back(transaction);
     };
     const sc_core::sc_clock sys_clock{"clk", sc_core::sc_time{pe::kPeriodPs, sc_core::SC_PS}};
-    pe::Node tx{"tx", slices, tx_program, tx_sink};
-    pe::Node rx{"rx", slices, rx_program, rx_sink};
+    pe::Node tx{"tx", unit, tx_program, tx_sink};
+    pe::Node rx{"rx", unit, rx_program, rx_sink};
     pe::Wire wire{"wire"};
     tx.clk()(sys_clock);
     rx.clk()(sys_clock);
@@ -315,7 +368,7 @@ void check_toggle(Report& report, const Context& ctx) {
     if (!program) {
         return;
     }
-    const Trace trace = simulate(*program, kCycles, ctx.slices, 0);
+    const Trace trace = simulate(*program, kCycles, ctx.unit, 0);
     expect_ran(report, trace, kCycles);
     expect_equal(report, trace.size(), std::size_t{kCycles}, "trace length");
     expect_pins_within(report, trace, kSerialMask);
@@ -334,7 +387,7 @@ void check_carry(Report& report, const Context& ctx) {
     if (!program) {
         return;
     }
-    const Trace trace = simulate(*program, kCycles, ctx.slices, 0);
+    const Trace trace = simulate(*program, kCycles, ctx.unit, 0);
     expect_ran(report, trace, kCycles);
     // The low byte 0x00 is driven first, then the high byte 0x02 after the carry.
     expect_pins(report, trace, PinsRun{.first = 1, .last = kLowByteLast, .value = kLowByte});
@@ -352,7 +405,7 @@ void check_pin_branch_high(Report& report, const Context& ctx) {
     if (!program) {
         return;
     }
-    const Trace trace = simulate(*program, kCycles, ctx.slices, kPinOneHigh);
+    const Trace trace = simulate(*program, kCycles, ctx.unit, kPinOneHigh);
     expect_ran(report, trace, kCycles);
     expect_pins(report, trace, PinsRun{.first = 1, .last = kLowLast, .value = 0x00});
     expect_pins(report, trace, PinsRun{.first = kHighFirst, .last = kCycles, .value = 0x01});
@@ -364,7 +417,7 @@ void check_pin_branch_low(Report& report, const Context& ctx) {
     if (!program) {
         return;
     }
-    const Trace trace = simulate(*program, kCycles, ctx.slices, 0x00);
+    const Trace trace = simulate(*program, kCycles, ctx.unit, 0x00);
     expect_ran(report, trace, kCycles);
     expect_pins(report, trace, PinsRun{.first = 1, .last = kCycles, .value = 0x00});
 }
@@ -380,7 +433,7 @@ void check_trap(Report& report, const Context& ctx) {
     if (!program) {
         return;
     }
-    const Trace trace = simulate(*program, kCycles, ctx.slices, 0);
+    const Trace trace = simulate(*program, kCycles, ctx.unit, 0);
     expect_equal(report, trace.size(), kRunning + 1, "trace length");
     if (kRunning + 1 != trace.size()) {
         return;
@@ -404,11 +457,13 @@ void check_wait_echo(Report& report, const Context& ctx) {
     if (!program) {
         return;
     }
-    // The input is masked to the register width, so fewer slices echo fewer bits.
+    // The input is masked to the register width, so fewer slices echo fewer bits. The pins are
+    // eight bits wide, so the brick's 32-bit register echoes all of them.
     constexpr unsigned kPinBits = std::numeric_limits<std::uint8_t>::digits;
-    const unsigned bits = std::min(pe::kSliceBits * std::to_underlying(ctx.slices), kPinBits);
+    const unsigned bits =
+        std::min(pe::kSliceBits * std::to_underlying(slices_of(ctx.unit)), kPinBits);
     const auto width_mask = static_cast<std::uint8_t>((1U << bits) - 1U);
-    const Trace trace = simulate(*program, kCycles, ctx.slices, kPinValue);
+    const Trace trace = simulate(*program, kCycles, ctx.unit, kPinValue);
     expect_ran(report, trace, kCycles);
     expect_pins(report, trace, PinsRun{.first = 1, .last = kFirstEcho - 1, .value = 0x00});
     expect_pins(report, trace,
@@ -427,7 +482,7 @@ void check_nop_program(Report& report, const Context& ctx) {
         report.fail(std::format("an empty program has {} words", program.error().words));
         return;
     }
-    const Trace trace = simulate(*program, kCycles, ctx.slices, 0);
+    const Trace trace = simulate(*program, kCycles, ctx.unit, 0);
     expect_ran(report, trace, kCycles);
     // Every cycle fetches one word, so after cycle c the next fetch is c modulo the memory.
     for (const pe::Transaction& transaction : trace) {
@@ -447,7 +502,7 @@ void check_uart_loopback(Report& report, const Context& ctx) {
     if (!tx_program || !rx_program) {
         return;
     }
-    const Traces traces = simulate_loopback(*tx_program, *rx_program, kUartCycles, ctx.slices);
+    const Traces traces = simulate_loopback(*tx_program, *rx_program, kUartCycles, ctx.unit);
     expect_ran(report, traces.tx, kUartCycles);
     expect_ran(report, traces.rx, kUartCycles);
     expect_pins_within(report, traces.tx, kSerialMask);
@@ -459,6 +514,25 @@ void check_uart_loopback(Report& report, const Context& ctx) {
                  "echo of 'H'");
 }
 
+// Runs examples/mem_rw.asm on the brick. Two stores reach two bridges, and the loads read them back
+// and drive them out. The events are the ones the Rust model prints with `--brick --events`.
+void check_mem_rw(Report& report, const Context& ctx) {
+    constexpr std::uint64_t kCycles = 100;
+    constexpr std::string_view kEvents = "st 03 0000005A\n"
+                                         "st 45 000000C3\n"
+                                         "ld 03 0000005A\n"
+                                         "out 5A\n"
+                                         "ld 45 000000C3\n"
+                                         "out C3\n";
+    const std::optional<pe::Program> program = load(report, ctx, "mem_rw.hex");
+    if (!program) {
+        return;
+    }
+    const Trace trace = simulate(*program, kCycles, ctx.unit, 0);
+    expect_ran(report, trace, kCycles);
+    expect_equal(report, events_text(trace), std::string{kEvents}, "events of mem_rw");
+}
+
 constexpr std::array kScenarios = std::to_array<Scenario>({
     {.name = "toggle", .check = check_toggle, .widths = kAllWidths},
     {.name = "carry", .check = check_carry, .widths = kDefaultWidth},
@@ -468,6 +542,7 @@ constexpr std::array kScenarios = std::to_array<Scenario>({
     {.name = "wait_echo_a5", .check = check_wait_echo, .widths = kAllWidths},
     {.name = "nop_program", .check = check_nop_program, .widths = kAllWidths},
     {.name = "uart_loopback", .check = check_uart_loopback, .widths = kDefaultWidth},
+    {.name = "mem_rw", .check = check_mem_rw, .widths = kBrickOnly},
 });
 
 const Scenario* find_scenario(std::string_view name) {
@@ -475,20 +550,32 @@ const Scenario* find_scenario(std::string_view name) {
     return found == kScenarios.end() ? nullptr : &*found;
 }
 
-// Prints one line per scenario, with the widths it runs at, so the Makefile can loop over them.
+// Prints one line per scenario, with the models it runs on, so the Makefile can loop over them.
 int list_scenarios() {
     for (const Scenario& scenario : kScenarios) {
         std::string line{scenario.name};
-        for (const pe::Slices slices : scenario.widths) {
-            line += std::format(" {}", std::to_underlying(slices));
+        for (const pe::Unit& unit : scenario.widths) {
+            line += std::format(" {}", unit_word(unit));
         }
         std::println("{}", line);
     }
     return EXIT_SUCCESS;
 }
 
+// Parses the model argument: `brick`, or a bare slice count from 1 to 4.
+pe::Result<pe::Unit, pe::Error> parse_unit(std::string_view text) {
+    if ("brick" == text) {
+        return pe::Unit{pe::BrickUnit{}};
+    }
+    const pe::Result<pe::Slices, pe::Error> slices = pe::parse_slice_count(text);
+    if (!slices) {
+        return std::unexpected(slices.error());
+    }
+    return pe::Unit{*slices};
+}
+
 constexpr std::string_view kUsage =
-    "usage: pe_tests --list | pe_tests <examples-dir> <scenario> [slices]";
+    "usage: pe_tests --list | pe_tests <examples-dir> <scenario> [slices|brick]";
 
 int run_scenarios(std::span<const std::string_view> args) {
     if (1 == args.size() && "--list" == args.front()) {
@@ -498,14 +585,14 @@ int run_scenarios(std::span<const std::string_view> args) {
         std::println(stderr, "{}", kUsage);
         return EXIT_FAILURE;
     }
-    pe::Slices slices = pe::kDefaultSlices;
+    pe::Unit unit = pe::kDefaultSlices;
     if (3 == args.size()) {
-        const pe::Result<pe::Slices, pe::Error> parsed = pe::parse_slice_count(args.back());
+        const pe::Result<pe::Unit, pe::Error> parsed = parse_unit(args.back());
         if (!parsed) {
             std::println(stderr, "pe_tests: {}", parsed.error().message());
             return EXIT_FAILURE;
         }
-        slices = *parsed;
+        unit = *parsed;
     }
     const std::string_view scenario_name = args.subspan(1).front();
     const Scenario* scenario = find_scenario(scenario_name);
@@ -515,9 +602,8 @@ int run_scenarios(std::span<const std::string_view> args) {
     }
 
     Report report;
-    scenario->check(report, Context{.examples = std::string{args.front()}, .slices = slices});
-    const std::string label =
-        std::format("{} (slices {})", scenario->name, std::to_underlying(slices));
+    scenario->check(report, Context{.examples = std::string{args.front()}, .unit = unit});
+    const std::string label = std::format("{} ({})", scenario->name, describe_unit(unit));
     const pe::Result<void, std::string> result = report.result();
     if (result) {
         std::println("PASS {}", label);

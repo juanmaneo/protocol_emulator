@@ -16,8 +16,8 @@ namespace pe {
 inline constexpr unsigned kSliceBits = 4;
 
 // The values are the slice counts, so a count chosen at run time converts to the template argument
-// without a table.
-enum class Slices : std::uint8_t { One = 1, Two = 2, Three = 3, Four = 4 };
+// without a table. Eight is the 32-bit CPU of the brick. The bare CPU option stops at kMaxSlices.
+enum class Slices : std::uint8_t { One = 1, Two = 2, Three = 3, Four = 4, Eight = 8 };
 
 inline constexpr unsigned kMaxSlices = std::to_underlying(Slices::Four);
 inline constexpr std::uint32_t kNibbleMask = 0xFU;
@@ -80,7 +80,8 @@ class Datapath {
 public:
     static constexpr unsigned kSlices = std::to_underlying(S);
     static constexpr std::uint32_t kWidth = kSliceBits * kSlices;
-    static constexpr std::uint32_t kMask = (1U << kWidth) - 1U;
+    static constexpr std::uint32_t kMask =
+        static_cast<std::uint32_t>((std::uint64_t{1} << kWidth) - 1U);
 
     // Returns register `index` as one word. The slices hold the nibbles, so no slice has the whole
     // value.
