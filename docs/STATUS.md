@@ -69,8 +69,14 @@ Labels used below:
   calculations are not predictions; details are in [architecture.md](architecture.md#area) and
   [verification.md](verification.md#fabric-with-the-sram-macro).
 - **USB.** Stops at the USB 1.1 low-speed ACK waveform, with logic levels only. See [protocols.md](protocols.md#usb-11-low-speed-ack).
-- **Alternate RTL.** The Veryl and Spade translations cover only the ALU slice. The OCaml transpiler
-  lowers a small subset; see [verification.md](verification.md#ocaml-systemverilog-transpiler).
+- **Alternate RTL.** Generated Veryl covers the full brick. Its compile and lint gate
+  (`scripts/hdl_check.sh`) was not run in this checkout, and compiling or linting does not establish
+  functional equivalence to the SystemVerilog brick. Spade covers only the ALU slice, the SRAM and
+  the instruction memory bank, not the full core or brick. The verification write-up reports an
+  exhaustive 4,096-input Spade-ALU comparison with SystemVerilog and directed and randomized memory
+  simulations with known controls and addresses; neither was re-run here. The OCaml transpiler lowers
+  a bounded subset; see [verification.md](verification.md#ocaml-systemverilog-transpiler) for checks
+  and limits.
 - **Open design work.** The Matriochki join between bricks is not designed. Remaining integration
   work includes the brick-level eFPGA pin/bus mapping, closing place and route of the full brick (see
   Summary), and the physical floorplan requirement above.
