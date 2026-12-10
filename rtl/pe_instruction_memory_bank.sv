@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 module pe_instruction_memory_bank #(
-    parameter int WORDS
+    parameter int WORDS = 8
 ) (
     input  logic                     clk,
     input  logic                     write_enable,

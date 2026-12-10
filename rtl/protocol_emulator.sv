@@ -194,7 +194,7 @@ module protocol_emulator #(
   end
 
   // The IN and LDI value, zero-extended, and the load data, both split across the nibbles.
-  assign imm_w     = W'(sub == pe_pkg::CTL_IN ? pins_in : ldi_imm);
+  assign imm_w     = (sub == pe_pkg::CTL_IN) ? W'(pins_in) : W'(ldi_imm);
   assign mem_rsp_w = mem_rsp_data[W-1:0];
   if (W < 32) begin : g_rsp_unused
     wire _unused = &{1'b0, mem_rsp_data[31:W]};
