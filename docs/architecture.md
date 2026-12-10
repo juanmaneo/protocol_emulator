@@ -59,8 +59,9 @@ The pieces:
 
 - **32-bit CPU.** Four 8-bit datapath lanes (eight 4-bit slices) run in lock-step from one program
   counter and one shared instruction memory/decoder in `rtl/pe_cpu32.sv`, which wraps
-  `protocol_emulator` with `SLICES = 8`. This is the implemented functional RTL. The U-shaped physical
-  placement of four tiny CPU lanes is a floorplanning proposal, not a separate four-core RTL grid.
+  `protocol_emulator` with `SLICES = 8`. This is the implemented functional RTL, with shared control. It is
+  one core, not a four-core RTL grid. The U-shaped physical placement is a requirement that is not built
+  yet ([Physical floorplan requirement](#physical-floorplan-requirement)).
 - **Bridges.** Each bridge is an eFPGA with a 64 × 16 SRAM, an arbiter and a small cache on the
   CPU's SRAM client. See [Bridge block](#bridge-block).
 - **eTPUs.** Four small tensor units for inference, one per corner. See [eTPU](#etpu).
@@ -75,6 +76,57 @@ The pieces:
 
 The bridges are internal. The Tiny Tapeout template fixes the pin map, so they cannot have pins
 of their own.
+
+## Physical floorplan requirement
+
+This section states the physical layout one brick must meet. It keeps three things apart: the
+**requirement**, the **current RTL** and the **physical implementation**. The requirement is not met.
+No physical implementation in this repository meets it, and nothing here says that the source
+conforms physically.
+
+**Requirement** (the user's floorplan rule, stated as the target):
+
+1. One reusable bridge rectangle, hardened once as a macro and placed four times by rotation: W is
+   the base orientation, N is rotated 90 degrees, E is rotated 180 degrees and S is rotated 270 degrees.
+2. One reusable `etpu_dual` corner macro, hardened once and placed at the four corners with rotations.
+3. A centred U-shaped CPU, built as a hierarchy: a nibble is a 4-bit CPU, a tiny CPU is two nibbles,
+   and the 32-bit CPU is a U of four tiny CPUs. The whole CPU is centred in the brick.
+4. Top-level routing is flat.
+
+| Element | Current RTL | Physical implementation |
+| --- | --- | --- |
+| Bridge (requirement 1) | `br_bridge` is instantiated four times as plain instances in `br_etpu_grid` (`rtl/br_etpu_grid.sv:82-146`). There is no macro and no rotation. | None. The bridge figures in [Area](#area) come from a block run, not from a rotated macro in the brick. |
+| eTPU (requirement 2) | `etpu_dual` is instantiated four times as plain instances in `br_etpu_grid` (`rtl/br_etpu_grid.sv:70-146`). There is no macro and no rotation. | None. |
+| Nibble, tiny CPU, U (requirement 3) | One shared-control core: eight 4-bit datapath slices (`rtl/pe_nibble.sv`) grouped as four tiny CPUs (`rtl/pe_cpu32.sv:85-86`). Control is shared, so a nibble is not a standalone 4-bit CPU. | None. The U is not built. `tiny_tapeout/src/pdn_regions.tcl` defines one centred rectangle for the CPU, not a U. |
+| Centred CPU (requirement 3) | `tiny_tapeout/src/pdn_regions.tcl:70-83` centres the CPU region on the core. | One rectangle. The full-brick runs in [Evidence and limits](#evidence-and-limits) do not reach a routed result. |
+| Flat top-level routing (requirement 4) | Not stated in the RTL. The flow keeps the synthesis hierarchy (`SYNTH_HIERARCHY_MODE: keep`, `tiny_tapeout/src/config.json:38`). That is a synthesis setting, not a routing result. | Not defined and not checked. |
+
+The bridge and eTPU shapes that satisfy requirements 1 and 2 are not fixed yet. The
+[Floorplan check](#floorplan-check) tests one layout, and the physical check has found one bridge
+outline that rules out some corner slots.
+
+### Evidence and limits
+
+The physical runs are in `target/librelane/runs/`, which `scripts/librelane/runs` links to. That
+folder is gitignored.
+
+- Six full-brick runs at 10.4 ns on the 1724.16 × 710.64 µm die: `TT_FLAT_5`, `TT_FLAT_6`,
+  `TT_FLAT_7`, `TT_FLAT_8`, `TT_FLAT_9` and `TT_FLAT_AREA1`. Placement density is 85% in all of them
+  except `TT_FLAT_9`, which is 78%. Each run reports DPL-0033 (detailed placement checks) in its
+  `flow.log` and `error.log`.
+- RSZ-0062 (setup violations left after post-CTS repair) is in the `flow.log` of `TT_FLAT_5`,
+  `TT_FLAT_7` and `TT_FLAT_AREA1`, and not in `TT_FLAT_6`, `TT_FLAT_8` or `TT_FLAT_9`.
+- In `TT_FLAT_5` the order is: PDN-0233 in the power-grid steps 21 and 22, and the flow continues; RSZ-0062
+  in step 39 (post-CTS resizer, `flow.log` line 216); DPL-0033 after it (`flow.log` line 220).
+- The last steps reached are CTS (`TT_FLAT_6`, step 35) or post-CTS repair (steps 37 and 39). No run
+  reached a DRC, LVS or streamout step, and none ran routing. This checkout has no DRC or LVS result
+  for the full brick.
+- Model checks that exist: the simulation benches in `tb/`, and the exhaustive comparison of the Spade
+  and SystemVerilog ALU over 4,096 inputs in `spade/test/tb_alu.sv`. This revision did not run them.
+  The simulation figures in this document come from earlier runs.
+- Limits: the bridge and eTPU are not hardened as rotated macros, so no flow checks the rotations. The
+  clock and density are configured but not validated by a passing run. Hit rates and timing at 96 MHz
+  are not measured. No area or timing figure in this document is a signoff number.
 
 ## Matriochki
 
@@ -108,8 +160,7 @@ Two constraints apply now:
 - Current component estimates are below the 85%-density area budget, but they mix synthesis estimates,
   a measured bridge block and SRAM macro area. They do not establish that the integrated brick fits;
   that requires a matched place-and-route run. The submitted Tiny Tapeout design wraps the full brick
-  (`br_brick`), not the core alone. A matched place-and-route run of the full brick did not pass in a
-  local run ([Area](#area)).
+  (`br_brick`), not the core alone. The full-brick place-and-route runs listed in [Area](#area) did not pass.
 
 ## Bridge block
 
@@ -213,8 +264,8 @@ holding that word invalidates it on that edge, and uses `snoop_client` to ignore
 
 The cache on client 0 changes two rules for that client:
 
-- `req_ready[0]` is the cache's: high whenever the cache is idle, whether or not the arbiter would
-  grant slot 0. The cache requests slot 0 itself on a miss or a write, the cycle after accepting.
+- `req_ready[0]` is the cache's: high whenever the cache is idle and not yielding (`cpu_yield`),
+  whether or not the arbiter would grant slot 0. The cache requests slot 0 itself on a miss or a write, the cycle after accepting.
 - `rsp_data` is one bus. A read hit responds two cycles after acceptance without using the SRAM,
   so it would collide with a response for another client granted in the acceptance cycle. The bridge
   does not know whether a read hits, so clients 1 to 3 are masked from the arbiter whenever client 0
@@ -271,7 +322,7 @@ layout is in the header of `rtl/br_efpga.sv`.
 ## eTPU
 
 An eTPU is a small tensor unit for inference. It is a matrix multiplier with a sequencer around
-it. The first version is small enough to fit next to a bridge. Its area and timing come from the
+it. The first version is meant to fit a brick corner; the [Floorplan check](#floorplan-check) tests the synthesised size against one corner layout. Its area and timing come from the
 an older standalone run of one eTPU; its timing and area predate the current input-register and
 configurable-accumulator RTL. See [Area](#area) for the basis of the available area figures.
 
@@ -364,7 +415,7 @@ Yosys estimates by the method in [Area](#area), in µm², macro excluded:
 
 ## Grid routing
 
-The four tiny CPUs sit in a U. CPU 0 holds bits 7:0, CPU 1 bits 15:8, CPU 2 bits 23:16 and
+The four tiny CPUs are to sit in a U (the requirement in [Physical floorplan requirement](#physical-floorplan-requirement); not built). CPU 0 holds bits 7:0, CPU 1 bits 15:8, CPU 2 bits 23:16 and
 CPU 3 bits 31:24. The open side of the U faces the W bridge, and the top, right and bottom
 sides face the N, E and S bridges. The space between the CPUs is free for bridge wiring.
 
@@ -425,8 +476,8 @@ been placed and routed, so timing at the 96 MHz target is unverified.
 ## Tiny CPU as two 4-bit CPUs
 
 A tiny CPU is two 4-bit CPUs side by side. The low nibble holds bits 3:0 and the high nibble holds
-bits 7:4. They are joined by one nibble link at the bit 3/4 boundary, the same kind of link as L1 to
-L3 but inside one tiny CPU. The 32-bit CPU is eight 4-bit CPUs, in four pairs.
+bits 7:4. They are joined by the nibble link at the bit 3/4 boundary. It has six nets, listed below. The
+tiny-CPU links (L1 to L3) carry eight signals and are a different link. The 32-bit CPU is eight 4-bit CPUs, in four pairs.
 
 In `rtl/protocol_emulator.sv`, the split exists in the datapath while control is shared. With
 `SLICES = 2`, there are two `pe_alu_slice` instances and an 8-bit datapath; with `SLICES = 8`,
@@ -460,7 +511,8 @@ Each nibble holds its own part of the datapath, so none of it crosses the link:
 The ALU slice is checked exhaustively: `spade/test/tb_alu.sv` compares the Spade and SystemVerilog
 versions over all 4096 input combinations.
 
-The nibble link has 8 wires, the same count as an L1 to L3 link:
+The nibble link has six nets. It does not carry the flag return; the eight-signal tiny-CPU link does
+(see [Grid routing](#grid-routing)):
 
 | Wires | Direction | What crosses |
 | --- | --- | --- |
@@ -468,11 +520,11 @@ The nibble link has 8 wires, the same count as an L1 to L3 link:
 | 2 | low to high | bit 3 of the low nibble's `alu_f` and `q`, shifted into bit 0 of the high nibble (`<< 1`) |
 | 2 | high to low | bit 0 of the high nibble's `alu_f` and `q`, shifted into bit 3 of the low nibble (`>> 1`) |
 | 1 | low to high | zero so far: the low nibble's `alu_f == 0`, ANDed with the high nibble |
-| 2 | high to low | C (carry out of the high nibble) and Z (zero over the whole result) |
 
 The low nibble's carry-in comes from control (`cy[0]`, set in `rtl/protocol_emulator.sv`), not from
-the link. The high nibble's carry-out is the C flag, and the flags return to the low nibble so every
-nibble takes the same branch.
+the link. In a brick with no brick above it, the high nibble's carry-out, `cy[SLICES]`, is the C flag. The
+flags are global control signals (`rtl/protocol_emulator.sv:230-234`), so every nibble takes the same
+branch. They do not cross the nibble link.
 
 Two timing points follow from the code. The carry, the zero chain and the downward shift bits are all
 in the same EX cycle. The downward shift bits come from the high nibble's `alu_f`, which depends on the
@@ -487,7 +539,9 @@ Two details fall outside the nibble picture:
   second option: the high nibble's `op_c` output goes straight to the EX/MEM register that feeds
   `pins_out` (`exmem_out` in `rtl/protocol_emulator.sv`). The choice is still open
   ([STATUS](STATUS.md#decisions-to-be-made)).
-- Control is shared, so a 4-bit CPU here is a datapath, not a CPU that runs a program alone. To use
+- Control is shared, so in the current RTL a nibble is a datapath slice, not a CPU that runs a program
+  alone. The requirement that a nibble is a 4-bit CPU is in
+  [Physical floorplan requirement](#physical-floorplan-requirement); the RTL does not meet it. To use
   the 4-bit CPU as a self-contained cascadable block, each nibble would need its own decoder, program
   counter and instruction memory: eight independent program memories instead of the one shared memory in `pe_cpu32`. This is not the
 defined design: all slices use the same PC and instruction stream, with shared control.
@@ -713,8 +767,9 @@ on measured, estimated or sourced numbers. "Assumed" means a guess to be replace
 Yosys estimates come from `synth -flatten`, then `dfflibmap` and `abc` with that liberty, then
 `stat -liberty`. They are cell area before placement: no buffering, clock tree, fill or routing.
 The macro is read as a blackbox from the lint stub `scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv`,
-so it is excluded. The raw reports are in the untracked scratch directories `target/tmp/cache_area/`
+so it is excluded. The raw reports were written to the untracked scratch directories `target/tmp/cache_area/`
 (`br_cache`) and `target/tmp/doc_area/` (`br_bridge`, `etpu_dual`, `br_etpu_grid` and the grid hierarchy).
+Both are empty in this checkout, so these figures cannot be rechecked from the raw reports.
 
 | Item | Estimate | Basis |
 | --- | ---: | --- |
@@ -765,10 +820,12 @@ implemented CPU or predict brick fit. A component estimate for the current desig
 
 This estimate uses mixed methods and omits physical integration effects, including routing and
 placement/timing repair. It suggests the current blocks may fit the area budget, but does not prove
-that the brick fits. Only a matched place-and-route run can establish that. In a local run, a
-place-and-route run of the full brick at 10.4 ns and 85% density did not pass: the flow failed at its
-detailed placement checks (DPL-0033), after post-CTS timing repair left setup violations (RSZ-0062).
-The run is `scripts/librelane/runs/TT_FLAT_5`, which is gitignored. The older replicated-fetch
+that the brick fits. Only a matched place-and-route run can establish that. In the local full-brick runs at 10.4 ns
+(`TT_FLAT_5` to `TT_FLAT_9` and `TT_FLAT_AREA1`; 85% density, except 78% in `TT_FLAT_9`), none passed.
+Each fails the detailed placement check DPL-0033. In `TT_FLAT_5` the post-CTS repair step logs RSZ-0062
+(setup violations it could not repair) before DPL-0033. No run reached DRC or LVS. The evidence and
+limits are in [Physical floorplan requirement](#evidence-and-limits). The runs are in
+`target/librelane/runs/`, which `scripts/librelane/runs` links to, and are gitignored. The older replicated-fetch
 totals below remain as comparison, not as the current design estimate:
 
 | Replicated-fetch scenario | Four CPUs | Four bridge SRAMs | Four bridges | Four eTPUs | Total | Over 85% budget |
@@ -790,15 +847,24 @@ that is the CPU configuration used in the current component estimate.
 
 ### Floorplan check
 
-The [Target](#target) layout puts the West and East bridges beside the 32-bit CPU as tall rectangles,
-with an eTPU in each corner. With the die height H (710.64 µm), a corner of width c and height r leaves
+This check tests one layout, the one in [Target](#target): the West and East bridges beside the
+32-bit CPU as tall rectangles, with an eTPU in each corner. With the die height H (710.64 µm), a corner of width c and height r leaves
 a W/E bridge of height H − 2r. Tall means H − 2r > c, so c·r < H²/8, about 63,000 µm². That is the most
 area a corner can have at 100 % utilisation. The synthesised eTPU is about 79,000 µm² (46,860 for the
-matrix unit and 15,908 for each of two `etpu_port`s, from the Yosys report of the last flat run). It
+matrix unit and 15,908 for each of two `etpu_port`s, from a Yosys report whose files are not in this
+checkout). It
 does not fit a tall corner at any utilisation. A Yosys mapping of the same RTL gives about 17 % less
 with `ACC_W = 16`, which is still above the bound. The layout is therefore open. Either the W/E
 bridges are wide, which the same arithmetic allows, or the eTPU is cut to about 54,000 µm² of cells at
 85 % density. That cut is a design change, not a flow setting.
+
+The check is arithmetic on one layout. It does not prove that every layout is impossible. The old
+bridge outline of 290 × 401.4 µm (die area of run `br_bridge_B7`, 290000 × 401400 DBU at 1000 DBU per
+µm, `target/librelane/runs/br_bridge_B7/26-odb-customioplacement/odb-customioplacement.log`) makes
+landscape corner slots incompatible with an eTPU rotated by 90 or 270 degrees, per the physical check.
+That rules out that combination with that outline only. An alternative bridge shape is under
+investigation, and its fit is not established. The requirement is in
+[Physical floorplan requirement](#physical-floorplan-requirement).
 
 ## Placement rules
 

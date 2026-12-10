@@ -22,24 +22,33 @@ Labels used below:
 - The submitted Tiny Tapeout design wraps the full brick (`br_brick`, in
   `tiny_tapeout/src/tt_um_protocol_emulator.sv`). A mixed-method, pre-placement estimate for the brick
   is below the 85%-density budget, but fit is not established until an integrated place-and-route
-  run. In a local run, a place-and-route run of the full brick at 10.4 ns and 85% density did not
-  pass: the flow failed at its detailed placement checks (DPL-0033), after post-CTS timing repair
-  left setup violations (RSZ-0062). The run is `scripts/librelane/runs/TT_FLAT_5`, which is
-  gitignored. See [architecture.md](architecture.md#area).
+  run. Six full-brick runs at 10.4 ns (`TT_FLAT_5` to `TT_FLAT_9` and `TT_FLAT_AREA1`; 85% density,
+  except 78% in `TT_FLAT_9`) did not pass: each fails the detailed-placement check DPL-0033. In
+  `TT_FLAT_5` the post-CTS repair logs RSZ-0062 (setup violations it could not repair) before
+  DPL-0033. No run reached DRC or LVS. The runs are in `target/librelane/runs/`, which
+  `scripts/librelane/runs` links to, and are gitignored. See [architecture.md](architecture.md#area).
 - Only the bridge (`br_bridge_A7`) and the CPU and eTPU runs have place-and-route figures; see
   [architecture.md](architecture.md#area).
 
 ### Hardware not built
 
 - **32-bit CPU.** `rtl/pe_cpu32.sv` implements and simulates the eight-slice functional CPU with
-  one shared PC, decoder and instruction memory. The proposed U-shaped physical layout and its
-  timing have not been built or measured. The 96 MHz figure is a working target, not a verified
+  one shared PC, decoder and instruction memory. The U-shaped physical layout required in
+  [Physical floorplan requirement](architecture.md#physical-floorplan-requirement) has not been built
+  or measured. The 96 MHz figure is a working target, not a verified
   operating frequency.
 - **Bridge/eTPU grid.** `etpu_dual` has no committed hardening record; a local run (S_etpu_dual_1,
   gitignored) reports 90,756 µm² stdcell and -1.01 ns slow-corner setup WNS. `br_etpu_grid` has none.
   Both are in the Tiny Tapeout design through `br_brick`. The grid wires four bridges and
   four eTPUs; the brick adds the 32-bit CPU and the L1/L2/L3 caches. `pe_cache_hier` is checked in
   simulation against four real bridges. See [architecture.md](architecture.md#etpu).
+- **Physical floorplan requirement.** Not implemented. The requirement is one reusable bridge macro
+  placed four times by rotation (W, N, E, S), one reusable `etpu_dual` corner macro with rotations, a
+  centred U-shaped CPU built from nibbles and tiny CPUs, and flat top-level routing. `br_etpu_grid`
+  uses plain instances, and the flow defines one centred CPU rectangle only. The old bridge outline
+  (290 × 401.4 µm, run `br_bridge_B7`) makes landscape corner slots incompatible with an eTPU rotated
+  90 or 270 degrees, per the physical check. It does not rule out all layouts. See
+  [architecture.md](architecture.md#physical-floorplan-requirement).
 - **Hardened eTPU.** The standalone `etpu` hardening result predates the current input-register and
   configurable-accumulator RTL. See [verification.md](verification.md#etpu-hardening).
 - **Separate 4-bit CPU module.** There is none in RTL. The split exists only in the datapath of
@@ -64,7 +73,7 @@ Labels used below:
   lowers a small subset; see [verification.md](verification.md#ocaml-systemverilog-transpiler).
 - **Open design work.** The Matriochki join between bricks is not designed. Remaining integration
   work includes the brick-level eFPGA pin/bus mapping, closing place and route of the full brick (see
-  Summary), and centring the design so related macros cluster in place and route.
+  Summary), and the physical floorplan requirement above.
 
 ### Claims not re-verified here
 
@@ -73,7 +82,8 @@ Labels used below:
 - **Local CMOS5L build and precheck.** Reported by the author for the 8 x 4 IHP target. No log is in
   this checkout. See [verification.md](verification.md#tiny-tapeout).
 - **Local `pdn_regions.tcl` hardening.** Reported zero DRC, LVS, antenna, slew, fanout and cap
-  violations, and a passing local precheck. It has not run on CI.
+  violations, and a passing local precheck. It has not run on CI. No full-brick run in
+  `target/librelane/runs/` reached DRC or LVS, so this claim cannot be checked against this checkout.
 - **Bridge `br_bridge_A7`.** Reported as clean on DRC, LVS, antenna, slew, fanout and cap, with
   setup +5.93 ns and hold +0.116 ns, and one `RSZ-0065` advisory. The run record is not in this
   checkout. See [verification.md](verification.md#fabric-with-the-sram-macro).
@@ -117,6 +127,9 @@ The items below are open choices; fixed constraints are noted where relevant. Th
   contention. Whether that is enough or the port needs further pipelining remains open.
 - **Bridge count and density.** The current target is 85% placement density; whether to reduce
   `N_LUT` or the number of bridges is open.
+- **Bridge and corner shape.** The bridge outline and rotations that let an eTPU fit each corner. The
+  old 290 × 401.4 µm outline makes landscape corners incompatible with an eTPU rotated 90 or 270
+  degrees. An alternative shape is under investigation.
 - **Tile budget.** How much of the competition's 8 x 4 tile the grid uses.
 - **Area question.** Whether the area trade-off in [architecture.md](architecture.md#area) is acceptable.
 - **I3C.** Whether SDR traffic uses push-pull drive after the header; the example keeps open-drain.
@@ -127,8 +140,9 @@ The items below are open choices; fixed constraints are noted where relevant. Th
   generated blackbox files mixed with RTL copied from an older build. A newer local lint log is clean;
   `scripts/sv_check.sh` also passes with warnings treated as errors. The Wokwi flow was not rerun in
   this pass, and no PDK model or warning suppression was changed.
-- **Area reports.** The raw reports are in untracked `target/tmp/` scratch directories, so the
-  repository does not hold them. Commit them, or drop the pointer in [architecture.md](architecture.md#area).
+- **Area reports.** The raw Yosys reports named in [architecture.md](architecture.md#area) were written
+  to untracked `target/tmp/` scratch directories. Both are empty in this checkout. Restore them, or
+  drop the pointer.
 - **Doc structure.** Current pins are listed only in [development.md](development.md#current-pins).
   Per-run provenance pins stay with their run's data, which is historical for the CPU and eTPU.
 - **Symlink.** `docs/info.md` is a symlink to `tiny_tapeout/docs/info.md`, on purpose.
