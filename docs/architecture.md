@@ -89,7 +89,10 @@ eTPU capacity, because every brick brings its own:
 
 The figures are derived from the brick: four eTPUs, and four bridges with a 64 × 16 SRAM each.
 
-The join between two bricks is not designed. What it must carry follows from the grid links:
+The join is at the brick edge. One ASIC is one brick, and a PCB can carry several bricks to scale.
+On a technology that can join bricks on silicon instead, the same edge join would make a many-core
+array in which each core is a brick, and such an array could serve as an inference GPU. The edge
+signals are not designed yet. What a join must carry follows from the grid links:
 
 - The carry, shift, zero and flag wires of a link (8 wires, see [Grid routing](#grid-routing))
   cross the brick edge, so the carry chain runs through all bricks in one EX cycle. That extends
@@ -104,8 +107,9 @@ Two constraints apply now:
   (program load, `pins_in`, `pins_out`, pc and trap). A join cannot go on that pin map.
 - Current component estimates are below the 85%-density area budget, but they mix synthesis estimates,
   a measured bridge block and SRAM macro area. They do not establish that the integrated brick fits;
-  that requires a matched place-and-route run. The submitted Tiny Tapeout design remains the core
-  and wrapper only.
+  that requires a matched place-and-route run. The submitted Tiny Tapeout design wraps the full brick
+  (`br_brick`), not the core alone. A matched place-and-route run of the full brick did not pass in a
+  local run ([Area](#area)).
 
 ## Bridge block
 
@@ -176,7 +180,9 @@ is 2; see [Bridge cache](#bridge-cache) for the choice. It must be 0 or a power 
 64. With 0 there is no cache, and client 0 connects to the arbiter directly.
 
 The bridge has no pins of its own, so its `ext_in` and `ext_out` connect to one of the buses along
-the U ([Grid routing](#grid-routing)). Which bus each bridge uses is undecided
+the U ([Grid routing](#grid-routing)). No such bus is in the RTL yet: `br_etpu_grid` gives each
+bridge its own `ext_in` and `ext_out`, and the Tiny Tapeout wrapper drives all four `ext_in` from the
+same input pins (`ui_in`). Which bus each bridge uses is still open
 ([STATUS](STATUS.md#decisions-to-be-made)).
 
 ### Local SRAM arbitration
@@ -220,7 +226,8 @@ client 0 reads can take every other SRAM cycle when the other clients are busy. 
 request may be delayed up to three cycles before grant, then responds two cycles after grant
 (derived: up to five cycles from request assertion to response). Gating only on hits would avoid the
 cache's acceptance-cycle bubble, but needs a hit signal from `br_cache`, adding a combinational path
-from the tag compare to the arbiter. Which policy to build is undecided
+from the tag compare to the arbiter. The RTL gates on every client 0 read, hit or miss
+(`rtl/br_bridge.sv`), so hit-only gating is not built. Whether to build it is still open
 ([STATUS](STATUS.md#decisions-to-be-made)).
 
 ### eFPGA on client 3
@@ -352,7 +359,7 @@ Yosys estimates by the method in [Area](#area), in µm², macro excluded:
 
 | Block | Area (µm²) | Flops |
 | --- | ---: | ---: |
-| `etpu_dual` | 56,722.113000 | 415 |
+| `etpu_dual` | 56,722.113000 (historical) | 415 |
 | `br_etpu_grid`, flattened | 541,840.546800 | 5,056 |
 
 ## Grid routing
@@ -387,12 +394,12 @@ The links:
 
 Each link has these wires:
 
-| Wires | Direction | Source in `rtl/protocol_emulator.sv` |
+| Wires | Direction | Source in RTL |
 | --- | --- | --- |
-| 1 carry | towards CPU 3 | `carry[k]` |
+| 1 carry | towards CPU 3 | `cy[k]` in `rtl/protocol_emulator.sv` |
 | 4 shift | both ways (ALU and Q, left and right) | `alu_f << 1`, `alu_f >> 1`, `q << 1`, `q >> 1` |
-| 1 zero, reduced | towards CPU 3 | `zf_n = (alu_f == '0)`, ANDed along the chain |
-| 2 flag return | towards CPU 0 | global C (`alu_cout`) and global Z, sent back to every cell |
+| 1 zero, reduced | towards CPU 3 | `zc[k]`, ANDed along the chain: each nibble's `zero_out` is `zero_in && (alu_f == '0)` (`rtl/pe_nibble.sv`) |
+| 2 flag return | towards CPU 0 | global C (`cy[SLICES]`) and global Z (`zc[SLICES]`), sent back to every cell |
 
 That is 8 wires per link, 24 for the whole U. The carry runs once from CPU 0 to CPU 3, and the
 carry-out of CPU 3 is the C flag. Every cell needs the same C and Z, because every cell has to
@@ -441,14 +448,14 @@ and set of pipeline latches. The register file and Q are `W = 4 * SLICES` bits w
 
 Each nibble holds its own part of the datapath, so none of it crosses the link:
 
-| Part | Per nibble | Source in `rtl/protocol_emulator.sv` |
+| Part | Per nibble | Source in `rtl/pe_nibble.sv` |
 | --- | --- | --- |
 | Register file | 8 × 4 bits | `regs`, `rf_wb` |
 | Q | 4 bits | `q` |
 | Operand muxes and forwarding | 4 bits | `alu_r`, `alu_s`, `op_a`, `op_b`, `op_c` |
-| ALU | `pe_alu_slice` | `g_slice` |
+| ALU | `pe_alu_slice` | `u_alu` |
 | Write-back | 4 bits | `wb_val`, `memwb_val` |
-| `IN` and `LDI` data | 4 bits of `pins_in` or `ldi_imm` | `wb_val = W'(pins_in)`, `W'(ldi_imm)` |
+| `IN` and `LDI` data | 4 bits of `pins_in` or `ldi_imm` | `imm_w` in `rtl/protocol_emulator.sv`, then `wb_val` on `WB_IMM` |
 
 The ALU slice is checked exhaustively: `spade/test/tb_alu.sv` compares the Spade and SystemVerilog
 versions over all 4096 input combinations.
@@ -457,14 +464,15 @@ The nibble link has 8 wires, the same count as an L1 to L3 link:
 
 | Wires | Direction | What crosses |
 | --- | --- | --- |
-| 1 | low to high | carry: `carry[k+1]` from the low nibble into `cin` of the high nibble |
+| 1 | low to high | carry: `cy[k+1]` from the low nibble into `carry_in` of the high nibble |
 | 2 | low to high | bit 3 of the low nibble's `alu_f` and `q`, shifted into bit 0 of the high nibble (`<< 1`) |
 | 2 | high to low | bit 0 of the high nibble's `alu_f` and `q`, shifted into bit 3 of the low nibble (`>> 1`) |
 | 1 | low to high | zero so far: the low nibble's `alu_f == 0`, ANDed with the high nibble |
 | 2 | high to low | C (carry out of the high nibble) and Z (zero over the whole result) |
 
-The low nibble's carry-in comes from control (`alu_cin`), not from the link. The high nibble's carry-out
-is the C flag, and the flags return to the low nibble so every nibble takes the same branch.
+The low nibble's carry-in comes from control (`cy[0]`, set in `rtl/protocol_emulator.sv`), not from
+the link. The high nibble's carry-out is the C flag, and the flags return to the low nibble so every
+nibble takes the same branch.
 
 Two timing points follow from the code. The carry, the zero chain and the downward shift bits are all
 in the same EX cycle. The downward shift bits come from the high nibble's `alu_f`, which depends on the
@@ -475,8 +483,10 @@ Two details fall outside the nibble picture:
 
 - `OUT` drives the 8 bits of `pins_out`, and the placement rule puts those pins on tiny CPU 0. The high
   nibble's bits 7:4 therefore need 4 more wires to the pin driver, which the link table does not list.
-  Either the link carries them, or the high nibble drives `pins_out[7:4]` directly. Which of the two to
-  build is undecided ([STATUS](STATUS.md#decisions-to-be-made)).
+  Either the link carries them, or the high nibble drives `pins_out[7:4]` directly. The RTL takes the
+  second option: the high nibble's `op_c` output goes straight to the EX/MEM register that feeds
+  `pins_out` (`exmem_out` in `rtl/protocol_emulator.sv`). The choice is still open
+  ([STATUS](STATUS.md#decisions-to-be-made)).
 - Control is shared, so a 4-bit CPU here is a datapath, not a CPU that runs a program alone. To use
   the 4-bit CPU as a self-contained cascadable block, each nibble would need its own decoder, program
   counter and instruction memory: eight independent program memories instead of the one shared memory in `pe_cpu32`. This is not the
@@ -490,8 +500,9 @@ it is not part of the L1/L2/L3 data-cache hierarchy.
 
 Two parts are in RTL. The bridge cache, one `br_cache` per bridge on arbiter client 0 inside
 `br_bridge`. The grid hierarchy, `rtl/pe_cache_hier.sv`, puts three more levels between the 32-bit
-CPU and client 0 of the four bridges. It is simulated against four real bridges. The caches are not
-connected to the CPU core ([STATUS](STATUS.md#hardware-not-built)).
+CPU and client 0 of the four bridges. It is simulated against four real bridges. In
+`rtl/br_brick.sv` the caches are wired to the CPU: its memory port goes through `pe_cache_hier`, and
+LD and ST reach the bridge SRAMs through it ([isa.md](isa.md#33-memory-words-sub-opcode-7)).
 
 | Level | Module | Instances | Line | Default lines | Bits per line | Line bits in total |
 | --- | --- | ---: | --- | ---: | ---: | ---: |
@@ -512,8 +523,9 @@ CPU (32 bits) --> 8 x L1 (4 bits) --> 4 x L2 (8 bits) --> L3 (32 bits) --> pe_ca
 
 A line is 23 bits: 16 data, a 6-bit tag and a valid bit. The cache also holds 44 bits of fixed
 state in the RTL: the control state, pending address and write data, poison and hit-wait flags, and
-the registered hit response. The Flops column in the area table below is Yosys's count. It includes
-flops that synthesis adds (for example, FSM recoding), so it is 2 to 8 above the line bits plus 44.
+the registered hit response. The Flops column in the area table below is Yosys's count. It equals the
+line bits plus those 44 bits, plus log2(`LINES`) more flops, which is 0 to 6 across the table. That
+extra equals the number of index bits in every row. The source of those flops has not been identified.
 
 `rtl/br_cache.sv` sits between one client and its arbiter slot, with the same request and response
 handshake on both sides:
@@ -573,10 +585,11 @@ The bridge uses 2 lines:
   lines hold one even and one odd word, at 2,348 µm² more per bridge than one line.
 - In `br_bridge_A7` (measured), the 2-line cache takes about 11,088 µm², or about 44,352 µm² for
   four bridges. Every extra line adds to the totals in [Area](#area).
-- There are no hit-rate measurements from programs, since no program reads a bridge SRAM (see
-  [Limitations](#limitations-of-the-hierarchy)). The only hit counts are the grid hierarchy's random
-  test (below), which uses a synthetic address mix. The cache size is undecided
-  ([STATUS](STATUS.md#decisions-to-be-made)); it depends on hit rates under real load.
+- There are no hit-rate measurements from programs. LD and ST now reach the bridge SRAM through the
+  caches (see [Limitations](#limitations-of-the-hierarchy)), but no program's hit rate has been
+  measured. The hit counts are the grid hierarchy's random test (below), which uses a synthetic
+  address mix, and the brick bench's single L3 read hit, which is a functional check. The cache size
+  is undecided ([STATUS](STATUS.md#decisions-to-be-made)); it depends on hit rates under real load.
 - A cache built from a second macro would add a registered macro read to each hit, removing the
   SRAM-free cache hit advantage.
 
@@ -628,10 +641,11 @@ are routed from the bridges to the CPUs in the grid is undecided
 ([STATUS](STATUS.md#decisions-to-be-made)).
 
 The line counts double per level (1, 2, 4). All levels index with the same low address bits, so
-with equal line counts (for example 2/2/2) L2 and L3 hold exactly what L1 holds and almost never
-hit. Doubling gives each outer level lines the inner one does not have. In the random mixed-traffic
-test at 1/2/4, 3,151 reads hit 234 times in L1, 170 times in L2 and 103 times in L3 (measured in
-simulation); this synthetic address mix is not a program hit-rate measurement.
+with equal line counts (for example 2/2/2, which `pe_cache_hier` rejects) L2 and L3 hold exactly
+what L1 holds and almost never hit. Doubling gives each outer level lines the inner one does not
+have. Over the whole bench run at 1/2/4 lines (4,150 operations, 4,000 of them random), 3,151 reads
+hit 234 times in L1, 170 times in L2 and 103 times in L3 (measured in simulation); this synthetic
+address mix is not a program hit-rate measurement.
 
 Latency, in cycles after the CPU request is accepted (measured in simulation by the directed tests
 in `tb/tb_pe_cache_hier.sv`):
@@ -651,12 +665,15 @@ Area, in µm², Yosys estimates (method in [Area](#area)):
 
 | `pe_cache_hier` L1/L2/L3 lines | Area |
 | --- | ---: |
-| 1/1/1 | 42,493 |
+| 1/1/1 (not allowed) | 42,493 |
 | 1/2/4 (default) | 58,868 (603 flops) |
-| 2/2/2 | 61,241 |
-| 2/2/4 | 67,555 |
+| 2/2/2 (not allowed) | 61,241 |
+| 2/2/4 (not allowed) | 67,555 |
 | 2/4/8 | 90,148 |
 | 4/8/16 | 146,122 |
+
+`pe_cache_hier` rejects the rows marked not allowed: its elaboration check requires
+`L1_LINES < L2_LINES < L3_LINES`. Those rows are kept as recorded.
 
 | Block alone | Area |
 | --- | ---: |
@@ -681,8 +698,10 @@ The bridge caches are not included.
 - Invalidation is conservative: a foreign write to either 16-bit half invalidates the whole 32-bit
   word at every level, including the L1s and L2s whose share of the word did not change.
 - There is no write buffer. Every write waits for both 16-bit SRAM writes (10 cycles in simulation).
-- Only the testbench drives the CPU port, because the ISA has no load or store
-  ([isa.md](isa.md)).
+- Outside the brick, `tb/tb_pe_cache_hier.sv` drives the hierarchy's CPU port directly, and
+  `tb/tb_pe_mem.sv` and `tb/tb_pe_mem_run.sv` drive it from the 32-bit CPU (`pe_cpu32`). Inside the
+  brick, LD and ST drive it from the CPU ([isa.md](isa.md#33-memory-words-sub-opcode-7)), and
+  `tb/tb_br_brick.sv` runs one such program. No hit rate has been measured from real programs.
 
 ## Area
 
@@ -711,10 +730,10 @@ so it is excluded. The raw reports are in the untracked scratch directories `tar
 | One bridge, standard cells (fabric, eFPGA client, arbiter, 2-line cache, SRAM glue) | 120,649 | measured: run `br_bridge_A7`, LibreLane 3.1.0.dev8, PDK `e73adb40`, real SDC, excludes fill and the macro ([verification.md](verification.md#fabric-with-the-sram-macro)) |
 | Four bridges, standard cells | 482,596 | derived: 4 × 120,649 |
 | One eTPU | 54,013 | historical measured area for standalone `etpu`, without `etpu_port`; not representative of current RTL ([verification.md](verification.md#etpu-hardening)) |
-| Four eTPUs | 216,052 | derived: 4 × 54,013 |
+| Four eTPUs | 216,052 | historical; derived: 4 × 54,013 |
 | One bridge cache, `br_cache` with 2 lines | 8,509 | Yosys estimate, not post-route. See [Bridge cache](#bridge-cache) |
 | One bridge cache, placed in `br_bridge_A7` | about 11,088 | measured, attributed per block by `scripts/librelane/br_bridge_block_map.py`; already inside the 120,649 above |
-| One `etpu_dual` (one `etpu`, two `etpu_port`s) | 56,722.113000 (415 flops) | Yosys estimate, macro excluded, not in the totals. See [eTPU](#etpu) |
+| One `etpu_dual` (one `etpu`, two `etpu_port`s) | 56,722.113000 (415 flops) | historical; Yosys estimate, macro excluded, not in the totals. See [eTPU](#etpu) |
 | `br_etpu_grid` (four bridges and four `etpu_dual`s) | 541,840.546800 (5,056 flops) | Yosys estimate, macro excluded, not in the totals. See [eTPU](#etpu) |
 | Grid cache hierarchy, `pe_cache_hier` at 1/2/4 lines | 58,868 | Yosys estimate, not in the totals. See [Grid hierarchy](#grid-hierarchy-l1-l2-l3) |
 
@@ -746,13 +765,16 @@ implemented CPU or predict brick fit. A component estimate for the current desig
 
 This estimate uses mixed methods and omits physical integration effects, including routing and
 placement/timing repair. It suggests the current blocks may fit the area budget, but does not prove
-that the brick fits. Only a matched place-and-route run can establish that. The older replicated-fetch
+that the brick fits. Only a matched place-and-route run can establish that. In a local run, a
+place-and-route run of the full brick at 10.4 ns and 85% density did not pass: the flow failed at its
+detailed placement checks (DPL-0033), after post-CTS timing repair left setup violations (RSZ-0062).
+The run is `scripts/librelane/runs/TT_FLAT_5`, which is gitignored. The older replicated-fetch
 totals below remain as comparison, not as the current design estimate:
 
 | Replicated-fetch scenario | Four CPUs | Four bridge SRAMs | Four bridges | Four eTPUs | Total | Over 85% budget |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Flop instruction memories | 589,868 | 60,960 | 482,596 | 216,052 | 1,349,476 | 322,532 |
-| SRAM instruction memories | 450,124 | 60,960 | 482,596 | 216,052 | 1,209,732 | 182,788 |
+| Flop instruction memories | 589,868 | 60,960 | 482,596 | 216,052 (historical) | 1,349,476 | 322,532 |
+| SRAM instruction memories | 450,124 | 60,960 | 482,596 | 216,052 (historical) | 1,209,732 | 182,788 |
 
 Those totals multiply older per-CPU area by four and use a historical standalone eTPU area that
 excludes `etpu_port`; they also omit the grid cache hierarchy and operand ports. They are not a
@@ -765,6 +787,18 @@ and the tile area allocated to the brick remain design choices.
 
 The implemented `pe_cpu32` shares its PC, decoder and instruction memory across the eight slices;
 that is the CPU configuration used in the current component estimate.
+
+### Floorplan check
+
+The [Target](#target) layout puts the West and East bridges beside the 32-bit CPU as tall rectangles,
+with an eTPU in each corner. With the die height H (710.64 µm), a corner of width c and height r leaves
+a W/E bridge of height H − 2r. Tall means H − 2r > c, so c·r < H²/8, about 63,000 µm². That is the most
+area a corner can have at 100 % utilisation. The synthesised eTPU is about 79,000 µm² (46,860 for the
+matrix unit and 15,908 for each of two `etpu_port`s, from the Yosys report of the last flat run). It
+does not fit a tall corner at any utilisation. A Yosys mapping of the same RTL gives about 17 % less
+with `ACC_W = 16`, which is still above the bound. The layout is therefore open. Either the W/E
+bridges are wide, which the same arithmetic allows, or the eTPU is cut to about 54,000 µm² of cells at
+85 % density. That cut is a design change, not a flow setting.
 
 ## Placement rules
 

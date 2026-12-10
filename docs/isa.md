@@ -11,7 +11,7 @@ The datapath is inspired by the AMD Am2901 bit-slice ALU: 4-bit slices, R/S oper
 | Item | Size | Notes |
 | --- | --- | --- |
 | R0..R7 | W bits each | General registers. The B port is also the RAM write address. |
-| Q | W bits | Shift and multiplier helper register. |
+| Q | W bits | Shift and multiplier helper register. Reset to 0; the examples rely on it. |
 | Z, C | 1 bit each | Z: result is zero. C: carry (set by arithmetic only). |
 | PC | 6 bits | Fetch address. Reset to 0. |
 | IMEM | 64 x 16 bits | The reference models start with every word NOP (`0xE000`). A hardware implementation must load all 64 words before it runs. |
@@ -144,7 +144,7 @@ Most instructions take one cycle. The exceptions are:
 
 - WAIT: the instruction stays in EX and IF/ID hold. The condition is tested each cycle. When it holds, WAIT completes and the next instruction enters EX in the following cycle. A WAIT that holds at once takes one cycle, and each stalled cycle adds one.
 - DLY n: the instruction stays in EX for `n + 1` cycles.
-- LD and ST: the instruction stays in EX until memory responds. IF and ID hold, and MEM receives a bubble, as for WAIT. The reference models respond in the EX cycle, so each takes one cycle. The latency of real memory is not specified (section 8).
+- LD and ST: the instruction stays in EX until memory responds. IF and ID hold, and MEM receives a bubble, as for WAIT. The Rust CPU model (`IdealMemory` in `crates/protocol_emulator/src/cpu.rs`) responds in the EX cycle, so each takes one cycle. The brick model holds EX for 5 clocks, and the RTL's time depends on the caches (see [brick_model.md](brick_model.md), sections 7 and 9). The latency of real memory is not specified (section 8).
 - Taken JMP (resolved in EX): the word in ID and the word in IF are squashed, and fetch restarts at `addr`. The jump takes three cycles in total: itself and the two squashed slots. A not-taken jump takes one.
 
 ## 5. Traps
@@ -188,7 +188,7 @@ Within a cycle, an `out` from MEM comes before the `ld`, `st` or `trap` from EX.
 - No interrupts, no subroutine call.
 - Pin direction and open-drain behaviour are not modelled. The physical pin mapping is outside this specification.
 - Timing is counted in cycles of this specification. Physical timing is outside it.
-- Memory latency. The cycle count of LD and ST depends on the memory system, which this specification does not define. Programs with LD or ST are compared by events (section 6.1), not cycles. Programs without them must give byte-identical cycle traces. The cache is not wired to the CPU (see [STATUS.md](STATUS.md#hardware-not-built)).
+- Memory latency. The cycle count of LD and ST depends on the memory system, which this specification does not define. Programs with LD or ST are compared by events (section 6.1), not cycles. Programs without them must give byte-identical cycle traces. In `rtl/br_brick.sv` the cache hierarchy sits between the CPU and the bridge SRAMs, so it is part of the memory system that sets this latency.
 
 ## 9. Assembly syntax
 

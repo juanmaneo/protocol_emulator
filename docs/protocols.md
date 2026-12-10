@@ -20,6 +20,8 @@ numbering. Bits that a program does not use stay 0 on the output.
 | Camera Link base serializer | `camera_link.asm` | bits 0..3 X0..X3, bit 4 CLK | none |
 | Wait and echo (test pattern) | `wait_echo.asm` | copies `pins_in` | `pins_in` |
 | USB 1.1 low-speed ACK | `usb_ls.asm` | bit 0 D+, bit 1 D− | none |
+| USB 1.1 full-speed OUT token | `usb_fs_token.asm` | bit 0 D+, bit 1 D− | none |
+| USB 1.1 full-speed ACK | `usb_fs_ack.asm` | bit 0 D+, bit 1 D− | none |
 
 Each protocol is checked cycle by cycle in `crates/protocol_emulator/tests/proto_*.rs` (see
 [verification.md](verification.md#rust-model)). Test names say what is checked, for example
@@ -123,22 +125,26 @@ example addresses the target directly.
 This is the first USB increment, not general USB support. The USB 2.0 specification sets a
 12.000 Mb/s full-speed transmit rate (±0.25% for full-speed-only functions) and limits source
 jitter to ±2 ns between consecutive differential transitions and ±1 ns for paired transitions
-(sections 7.1.11 and 7.1.13.1.1). No test checks these specification figures or the low-speed
-±1.5% tolerance. The specification is available from the
+(sections 7.1.11 and 7.1.13.1.1). No test checks the jitter limits or the ±0.25% and ±1.5% rate tolerances. The specification is available from the
 [USB-IF USB 2.0 document archive](https://www.usb.org/sites/default/files/usb_20_20250603.zip).
 
-Full-speed is not implemented or physically verified. In the cycle-level model, an 8-cycle bit at
-nominal 96 MHz is 83.3 ns (derived), and the ISA can schedule ideal bit boundaries on clock edges.
-This establishes timing resolution only; it does not establish that the configured clock, CPU or
-pins meet USB timing requirements. One cycle is about 10.4 ns, greater than the ±2 ns source-jitter
-limit. The ±0.25% full-speed rate tolerance corresponds to 95.76–96.24 MHz (derived), but meeting
-that range, the jitter limit, and pad transition/skew requirements has not been demonstrated. The
-64-word IMEM could hold a handshake (the ACK would be 38 words), but not much longer packets.
-Full-speed J is `01` (D+ high), and the board must provide the D+ pull-up and electrical protection.
-It is deferred until the design is finished.
+## USB 1.1 full-speed
 
-High-speed USB, SuperSpeed, and USB4 still require PHY/SerDes hardware that this bit-banging core
-does not provide.
+`usb_fs_token.asm` sends an OUT token to address 7, endpoint 0, and `usb_fs_ack.asm` sends an ACK handshake. Both drive D+ on `pins_out` bit 0 and D− on bit 1, with full-speed levels: J is `01` (D+ high), K is `10` and SE0 is `00`. A bit is 8 cycles: 83.3 ns at the nominal 96 MHz clock, exactly one 12 Mb/s bit time. The line is NRZI-encoded, and the token is bit-stuffed. The token program is 54 words and the ACK is 32 words, both within the 64-word memory.
+
+`proto_usb_fs.rs` checks the pin waveform of each example cycle by cycle against an encoder in the test. The encoder's PIDs, CRC5 and bit order are as recalled from USB 2.0 chapter 8 and have not been checked against the specification text.
+
+The tests do not check USB timing compliance; the cycle-level model shows the bit grid only. One cycle is about 10.4 ns, greater than the ±2 ns source-jitter limit, and the ±0.25% full-speed rate tolerance corresponds to 95.76–96.24 MHz (derived). The configured clock has not been physically verified, and the board must provide the D+ pull-up and electrical protection.
+
+## Higher USB speeds
+
+USB 2.0 High Speed (480 Mb/s), USB 3.x (SuperSpeed) and USB4 are not implemented, and there are no examples for them. They cannot run at line rate on this chip: High Speed would need 0.2 clocks per bit at 96 MHz, and SuperSpeed and USB4 need SerDes hardware that this bit-banging core does not provide. Protocol-level demonstrators for them are still to be decided, and this document does not claim support for any of them.
+
+## Full brick
+
+The ten protocol examples in the summary (all except `wait_echo`) run on the Rust model of the full brick, in `crates/protocol_emulator/tests/brick_examples.rs`. Each run uses the stimulus of that example's `proto_*.rs` test, and the test compares pc and pins_out with the 8-bit CPU cycle by cycle. All ten match for those stimuli. The test does not run the RTL (`rtl/br_brick.sv`).
+
+Four examples needed width fixes for the 32-bit CPU: `i2c_write` and `i3c_write` (a borrow from 0x7F, not a carry), and `spi_master` and `rs232_echo` (masked lanes).
 
 ## Wait and echo
 

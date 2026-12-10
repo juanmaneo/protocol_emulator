@@ -5,13 +5,13 @@ container (see [development.md](development.md)), in the order a change should p
 
 | Check | Command | Covers | Gate |
 | --- | --- | --- | --- |
-| Rust tests | `cargo test` | ISA, pipeline, CLI, examples, protocol models | all pass |
+| Rust tests | `cargo test` | ISA, pipeline, CLI, examples, protocol models, brick model | all pass |
 | Workspace Rust tests | `cargo test --locked --workspace --exclude hw_marlin` | all non-hardware Rust crates | all pass |
 | Rust coverage | `cargo xtask coverage` | `crates/protocol_emulator/src/` | 100% lines, regions and functions |
 | Partitioner tests | `cargo test -p partitioner` | placement, cost and search on the grid in [architecture.md](architecture.md) | all pass, clippy clean |
 | OCaml tests | `cd ocaml && dune test --force` | ISA, slices, pipeline, CLI | all pass |
 | OCaml coverage | `scripts/coverage_ocaml.sh` | `src/`, `bin/`, `hardcaml/src/` and `hardcaml/bin/`, except `hardcaml/src/ports.ml` | 100% of every file and the project, no zero-count point |
-| Cross-model traces | `scripts/diff_traces.sh` | Rust, OCaml, Hardcaml and SystemC | stdout, stderr and exit status identical to Rust |
+| Cross-model traces | `scripts/diff_traces.sh` | Rust, OCaml, Hardcaml and SystemC, for programs without LD or ST | stdout, stderr and exit status identical to Rust |
 | SystemC format | `make -C systemc format-check` | `systemc/` C++, not `third_party/` | clang-format reports no change |
 | SystemC headers | `make -C systemc header-guards` | project headers | `#pragma once` in every header, no `#ifndef` guards |
 | SystemC lint | `make -C systemc lint` | `systemc/` C++, not `third_party/` | clang-tidy, every warning is an error |
@@ -41,6 +41,10 @@ tasks, and `cargo xtask examples` regenerates the `.hex` listings from the `.asm
 - `crates/protocol_emulator/tests/cli.rs`: the command line, the trace format, comments and
   prefixes, input pins, and the error messages and exit status.
 - `crates/protocol_emulator/tests/examples.rs`: every `examples/*.hex` must equal the assembly of its `.asm`.
+- `crates/protocol_emulator/tests/brick.rs`: the brick model (`src/brick.rs`): the CPU's data memory in
+  bridge SRAM, eTPU jobs, and the eFPGA with its serial client.
+- `crates/protocol_emulator/tests/brick_cli.rs`: the `--brick` path against `--slices 8`. A program
+  without LD or ST gives the same trace; one with them gives the same events in the same order.
 - `crates/protocol_emulator/tests/proto_*.rs`: one file per protocol, checked cycle by cycle
   (see [protocols.md](protocols.md)).
 
@@ -117,10 +121,10 @@ veryl build
 ## Cross-model traces
 
 `scripts/diff_traces.sh` runs the Rust, OCaml, Hardcaml and SystemC CLIs on every
-`examples/*.hex` for 200 cycles with the input pins 00, 02, A5 and FF. Rust is the reference.
-The traps in `trap.hex` are included, so the trap message and status are compared too.
+`examples/*.hex` without LD or ST for 200 cycles with the input pins 00, 02, A5 and FF. Rust is
+the reference. The traps in `trap.hex` are included, so the trap message and status are compared too.
 
-Programs with LD or ST (`mem_rw.hex`) are compared by events, not cycles ([isa.md section 6.1](isa.md#61-events)), and the rule is in [section 8](isa.md#8-not-modelled). The OCaml, Hardcaml and SystemC models do not model memory. They refuse any load or store word with exit status 1, and the message names the word. `scripts/diff_traces.sh` and `scripts/sv_check.sh` still loop over every example and compare cycle traces, so they report a mismatch on `mem_rw.hex` until they skip memory programs.
+Programs with LD or ST (`mem_rw.hex`) are compared by events, not cycles ([isa.md section 6.1](isa.md#61-events)), and the rule is in [section 8](isa.md#8-not-modelled). The OCaml, Hardcaml and SystemC models do not model memory. They refuse any load or store word with exit status 1, and the message names the word. `scripts/diff_traces.sh` skips them. `scripts/sv_check.sh` compares the events that `tb/tb_pe_mem_run.sv` prints on the 32-bit CPU memory port with `protocol_emulator --slices 8 --events`, and runs the Tiny Tapeout top on them, which must write nothing to stderr.
 
 ## SystemVerilog
 
@@ -148,18 +152,20 @@ The checks that `sv_check.sh` runs:
 2. Verilator lint with `-Wall`, for the core, wrapper and `pe_cpu32` (the core at eight slices),
    `br_efpga`, `br_sram`, `br_sram_arbiter`, `br_efpga_client`, `br_sram_macro` and `br_bridge`
    (bridge/macro modules against the macro lint stub), `br_cache`, `etpu` at accumulator widths
-   32, 8 and 24, `etpu_port`, `etpu_dual`, `br_etpu_grid`, `pe_cache`, `pe_cache_bridge` and
-   `pe_cache_hier`.
+   32, 8 and 24, `etpu_port`, `etpu_dual`, `br_etpu_grid`, `pe_cache`, `pe_cache_bridge`,
+   `pe_cache_hier` and `br_brick`.
 3. Yosys `synth` followed by `check -assert`, which fails on structural problems such as
    multiple drivers or combinational loops. It runs on the linted RTL modules except `br_sram`,
    `br_sram_macro`, and the extra eTPU parameter configurations: those are linted only (`br_sram`
    is synthesized inside `br_efpga`); `etpu` is synthesized at its default `ACC_W = 32`.
 4. Icarus Verilog simulation of the core testbench (`tb/tb_protocol_emulator.sv`) and the
-   wrapper testbench, on the same programs and pin patterns as the cross-model traces. The
-   core's stdout and stderr must match the Rust CLI byte for byte. The exit status is inferred
-   from stderr, because `vvp` always exits 0. The wrapper loads the program through its byte
-   loader, and its stdout must match too. The eight-slice `pe_cpu32` testbench must print `PASS`,
-   and traces for every example and pin pattern must match `protocol_emulator --slices 8`. Without
+   wrapper testbench, on every example without LD or ST and the same pin patterns as the
+   cross-model traces. The core's stdout and stderr must match the Rust CLI byte for byte. The
+   exit status is inferred from stderr, because `vvp` always exits 0. The wrapper, which wraps the
+   full brick, loads the program through its byte loader, and its stdout must match
+   `protocol_emulator --slices 8`. A program with LD or ST is only run, and must write nothing to
+   stderr. The eight-slice `pe_cpu32` testbench must print `PASS`, and traces for every example
+   without LD or ST and every pin pattern must match `protocol_emulator --slices 8`. Without
    `+HEX`, its directed checks exercise cross-byte carry/borrow and shifts, full-width zero flags,
    Q, branches, `IN`/`LDI` extension and low-byte `OUT`; trace comparisons check visible outputs,
    not internal state.
@@ -227,7 +233,8 @@ The checks that `sv_check.sh` runs:
     checked against a reference model that allows a read to land before or after a concurrent
     foreign write, and a torn 32-bit read, but never stale data. A 400,000-cycle watchdog bounds
     the run, and the bench prints the hit count of each level. It must print `PASS`. The bench
-    also passes at 1/1/1, 2/2/2, 2/4/8, 4/8/16 and 1/2/32 lines; the script runs the default.
+    was run at the default 1/2/4 lines; other sizes were only synthesized (`pe_cache_hier` rejects
+    1/1/1 and 2/2/2); the script runs the default.
 12. Icarus simulation of the four-bridge, four-eTPU grid (`tb/tb_br_etpu_grid.sv`), with
     `-DFUNCTIONAL` and the PDK's macro models, after lint and synthesis of `etpu_dual` and
     `br_etpu_grid` (the latter against the macro lint stub). It checks solo jobs for each eTPU and
@@ -238,6 +245,12 @@ The checks that `sv_check.sh` runs:
     running concurrently, and random CPU traffic on all four bridges. Cache coherence checks cover
     eTPU result writes, including a refill racing a write. It also runs 16 random rounds. It must
     print `PASS`.
+13. Icarus simulation of the brick testbench (`tb/tb_br_brick.sv`), with `-DFUNCTIONAL` and the
+    PDK's macro models, after lint and synthesis of `br_brick` (against the macro lint stub). The
+    bench runs one stand-alone brick: a program that stores, loads and outputs through the cache
+    hierarchy, with the pin sequence, the request windows on the cache's client-0 ports and one L3
+    read hit checked. It also configures bridge 0's eFPGA while the CPU runs, and starts one eTPU job
+    from the fabric whose result the CPU reads back. It must print `PASS`.
 
 The RTL instruction memory has no reset, so the testbench writes all 64 words during reset,
 as a hardware loader must (see [isa.md](isa.md), section 1). The one known difference between

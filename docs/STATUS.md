@@ -13,37 +13,44 @@ Labels used below:
 
 - Built and simulated: the SystemVerilog core and wrapper, the Rust, OCaml, Hardcaml and SystemC
   models, the bridge with its SRAM arbiter and client-0 cache, the eFPGA client, `etpu_dual`, the
-  four-bridge/four-eTPU grid (`br_etpu_grid`), and the L1/L2/L3 cache hierarchy (`pe_cache_hier`).
-- Not connected: the caches are not connected to the CPU core, and the ISA has no load or store.
-- Not in the submitted Tiny Tapeout design: the full brick's bridges, eTPUs, caches and 32-bit
-  CPU. `tiny_tapeout/src/` contains the 8-bit core and wrapper. A mixed-method, pre-placement
-  estimate for the brick is below the 85%-density budget, but fit is not established until an
-  integrated place-and-route run. See [architecture.md](architecture.md#area).
+  four-bridge/four-eTPU grid (`br_etpu_grid`), the L1/L2/L3 cache hierarchy (`pe_cache_hier`), and
+  the Matriochki brick (`br_brick`: 32-bit CPU, caches, four bridges and four eTPUs). The Rust brick
+  model (`crates/protocol_emulator/src/brick.rs`) has no cache model.
+- Wired: in the brick, the caches sit between the CPU and the bridge SRAMs (`rtl/br_brick.sv`), and
+  the ISA has load and store ([isa.md](isa.md#33-memory-words-sub-opcode-7)). No hit rate has been
+  measured from a real program. See [architecture.md](architecture.md#cache-hierarchy).
+- The submitted Tiny Tapeout design wraps the full brick (`br_brick`, in
+  `tiny_tapeout/src/tt_um_protocol_emulator.sv`). A mixed-method, pre-placement estimate for the brick
+  is below the 85%-density budget, but fit is not established until an integrated place-and-route
+  run. In a local run, a place-and-route run of the full brick at 10.4 ns and 85% density did not
+  pass: the flow failed at its detailed placement checks (DPL-0033), after post-CTS timing repair
+  left setup violations (RSZ-0062). The run is `scripts/librelane/runs/TT_FLAT_5`, which is
+  gitignored. See [architecture.md](architecture.md#area).
 - Only the bridge (`br_bridge_A7`) and the CPU and eTPU runs have place-and-route figures; see
   [architecture.md](architecture.md#area).
 
 ### Hardware not built
 
-- **Cache-to-CPU wiring.** The caches are not connected to the CPU core. The ISA has no load or
-  store, so no program can read a bridge SRAM. See [architecture.md](architecture.md#cache-hierarchy).
 - **32-bit CPU.** `rtl/pe_cpu32.sv` implements and simulates the eight-slice functional CPU with
   one shared PC, decoder and instruction memory. The proposed U-shaped physical layout and its
   timing have not been built or measured. The 96 MHz figure is a working target, not a verified
   operating frequency.
-- **Bridge/eTPU grid.** `etpu_dual` and `br_etpu_grid` are simulation-only: not hardened and not in
-  the Tiny Tapeout design, whose `src/` contains only the core and wrapper. The grid wires four
-  bridges and four eTPUs, but not the 32-bit CPU or the L1/L2/L3 caches. `pe_cache_hier` is
-  simulation-only and checked against four real bridges. See
-  [architecture.md](architecture.md#etpu).
+- **Bridge/eTPU grid.** `etpu_dual` has no committed hardening record; a local run (S_etpu_dual_1,
+  gitignored) reports 90,756 µm² stdcell and -1.01 ns slow-corner setup WNS. `br_etpu_grid` has none.
+  Both are in the Tiny Tapeout design through `br_brick`. The grid wires four bridges and
+  four eTPUs; the brick adds the 32-bit CPU and the L1/L2/L3 caches. `pe_cache_hier` is checked in
+  simulation against four real bridges. See [architecture.md](architecture.md#etpu).
 - **Hardened eTPU.** The standalone `etpu` hardening result predates the current input-register and
   configurable-accumulator RTL. See [verification.md](verification.md#etpu-hardening).
 - **Separate 4-bit CPU module.** There is none in RTL. The split exists only in the datapath of
   `rtl/protocol_emulator.sv`. See [architecture.md](architecture.md#tiny-cpu-as-two-4-bit-cpus).
 - **Carry, zero and flag path.** Its timing in the combined EX cycle is not measured.
-- **Hit rates.** Not measured, because no program reads a bridge SRAM yet.
+- **Hit rates.** Not measured from real programs. The brick bench runs one LD/ST program and checks
+  one L3 read hit, which is a functional check, not a rate.
 - **eFPGA use at brick level.** Each `br_bridge` includes an eFPGA and serial SRAM client, and
   `br_etpu_grid` exposes per-bridge fabric I/O and configuration signals. No real fabric program has
-  run through that client, and the brick-level pin/bus mapping is not defined.
+  run through that client. The bus each bridge uses is not decided. The Tiny Tapeout wrapper feeds
+  all four bridges' `ext_in` from the same input pins.
 - **Partitioner.** It places programs and buffers, but it is not tied to the RTL. Its cost figures are estimates.
 - **Clock and density.** The configured target is 96 MHz (10.4 ns) at 85% density; neither has
   been validated by a fresh hardening run. Existing reports use a 20 ns period. The CPU's reported
@@ -56,8 +63,8 @@ Labels used below:
 - **Alternate RTL.** The Veryl and Spade translations cover only the ALU slice. The OCaml transpiler
   lowers a small subset; see [verification.md](verification.md#ocaml-systemverilog-transpiler).
 - **Open design work.** The Matriochki join between bricks is not designed. Remaining integration
-  work includes the brick-level eFPGA pin/bus mapping, cache-to-CPU access (blocked on an ISA
-  load/store decision), and centring the design so related macros cluster in place and route.
+  work includes the brick-level eFPGA pin/bus mapping, closing place and route of the full brick (see
+  Summary), and centring the design so related macros cluster in place and route.
 
 ### Claims not re-verified here
 
@@ -88,8 +95,9 @@ Labels used below:
 
 The items below are open choices; fixed constraints are noted where relevant. The design in [architecture.md](architecture.md) is the currently defined proposal.
 
-- **Cache-to-CPU wiring.** Approve an ISA change that adds load and store. Without it, the cache
-  hit rates cannot be measured.
+- **Cache-to-CPU wiring.** The ISA change and the wiring are in place: load and store are in
+  [isa.md](isa.md#33-memory-words-sub-opcode-7), and the cache is wired in `rtl/br_brick.sv`. Still
+  open: no hit rate has been measured from a program with load and store.
 
 - **Instruction fetch.** One PC, decoder and instruction memory shared across the eight slices is
   implemented in `pe_cpu32`. Physical placement of the shared fetch logic is not yet defined.

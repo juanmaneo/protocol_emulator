@@ -85,16 +85,17 @@ trap views with `+SELFTEST`.
 The programs are in `examples/`. Each `<name>.asm` is the source and `<name>.hex` is the listing
 to load. `pins_in` bit n is `ui[n]`, and `pins_out` bit n is `uo[n]` (with `out_sel` = 0).
 
-The CPU is 32 bits wide. Programs that rely on an 8-bit carry or wrap (`carry`, `i2c_write`,
-`i3c_write`, `rs232_echo`) give a different trace than on the 8-bit CPU; their 32-bit traces are
-those of `protocol_emulator --slices 8`.
+The CPU is 32 bits wide. `i2c_write`, `i3c_write`, `spi_master` and `rs232_echo` needed width fixes
+for it, and the ten protocol examples in `crates/protocol_emulator/tests/brick_examples.rs` match the
+8-bit CPU cycle by cycle on the Rust brick model. `carry` relies on an 8-bit carry and gives a
+different trace; its 32-bit trace is that of `protocol_emulator --slices 8`.
 
 | Example | What it does |
 | --- | --- |
 | `toggle` | Square wave on pin 0 with a 15-cycle period. |
 | `wait_echo` | Waits for pin 0 to go high, then copies `pins_in` to `pins_out`. A test pattern. |
 | `pin_branch` | Mirrors pin 1 onto pin 0 with a branch on the input. |
-| `carry` | 16-bit add written for the 8-bit CPU. At 32 bits there is no carry out of the low byte, so it outputs 00 then 01, and repeats. |
+| `carry` | 16-bit add written for the 8-bit CPU. At 32 bits the carry out of the low byte goes into bit 8 of R1, not into C, so the ADC adds no carry and it outputs 00 then 01, and repeats. |
 | `mem_rw` | Stores 5A and C3 to bridges 0 and 2, loads them back through the cache and outputs them. |
 | `trap` | Outputs 5, then reaches an illegal word. `uio[1]` goes high and the CPU stops. |
 | `uart_tx` | 8N1 UART transmitter that repeats "Hi" on pin 0. |
@@ -105,6 +106,8 @@ those of `protocol_emulator --slices 8`.
 | `gpib_talker` | IEEE-488 talker. Sends a 7-bit counter, 0x00 to 0x7F, with the source handshake. |
 | `camera_link` | Camera Link base configuration serializer. One 28-bit word per pixel clock. |
 | `usb_ls` | USB 1.1 low-speed ACK handshake on pins 0 (D+) and 1 (D−), then the bus is left idle. |
+| `usb_fs_token` | USB 1.1 full-speed OUT token to address 7, endpoint 0, on pins 0 (D+) and 1 (D−), then the bus is left idle. |
+| `usb_fs_ack` | USB 1.1 full-speed ACK handshake on pins 0 (D+) and 1 (D−), then the bus is left idle. |
 
 `carry_64` and `shift_64` are for two bricks linked as one 64-bit CPU; on this single brick they
 run with the link inputs tied off. The protocol examples work at logic levels. Their pin maps and
