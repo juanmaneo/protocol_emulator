@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "pdk": "ihp-sg13cmos5l",
+  "std_cell_library": "sg13cmos5l_stdcell",
+  "die": [0, 0, 1724.16, 710.64],
+  "clock_period_ns": 10.4,
+  "max_region_utilization": 0.85,
+  "status": "Interim standard-cell FENCE regions, NOT hardened CPU/eTPU macros. The central CPU U-shaped requirement is NOT completed by these rectangular regions. Full-stage packing is provisional and deliberately differs from incremental W placement; it is not the final compass layout. No standard-cell region has an orientation. Only real SRAM macros are fixed, without rotation. Full run 20261210T204440.274197Z-d13a9870dc failed placement and PDN. Targeted helper-membership and PDN replays pass, but a complete full-stage rerun remains UNVALIDATED; this is not a full-layout fit claim.",
+  "full_validation": {
+    "run": "20261210T204440.274197Z-d13a9870dc",
+    "status": "targeted_fixes_only_complete_full_flow_unvalidated",
+    "first_dpl_failure": "cpu.u_core.u_imem.g_bank[3].storage._734__6522",
+    "first_failed_master": "sg13cmos5l_tiehi",
+    "first_failed_group": null,
+    "first_failed_bbox_um": [716.213, 250.843, 718.133, 254.623],
+    "dpl_failure_count": 1543,
+    "reported_failures_checked": 1000,
+    "reported_failures_ungrouped": 1000,
+    "root_cause": "Resizer tie clones and inserted buffers lose physical group membership and cannot legalize from inside exclusive fences. All 1000 printed failures are ungrouped, not oversized regional logic.",
+    "post_repair_ungrouped_cells": 10942,
+    "post_repair_ungrouped_area_um2": 79510.637,
+    "reassigned_helpers": 10715,
+    "remaining_ungrouped_helpers": 227,
+    "cpu_regrouped_area_um2": 247266.432,
+    "cpu_actual_cut_row_area_um2": 356689.267,
+    "targeted_membership_replay": "Equivalent helper-only reassignment on the captured post-repair DB passed strict diamond detailed placement/check_placement in 16.07 seconds; no logic, SRAM, or geometry changes. Production Tcl is additionally covered by tiny real OpenROAD bridge/full-fence placement regressions, not a complete full-stage replay.",
+    "pdn_failure": "Upper-row bridge 0 and 3 SRAM VDDARRAY! and 32 Metal4 shapes were disconnected at horizontal pitch 50 um.",
+    "targeted_pdn_replay": "Only PDN_HPITCH=20 um changed; saved pre-PDN state passed the power-grid checker with zero violations. Incremental-stage PDN settings are unchanged."
+  },
+  "area_evidence": {
+    "source": "target/librelane/runs/TT_FLAT_8/13-openroad-floorplan/tt_um_protocol_emulator.odb",
+    "cpu_plus_cache_budget_um2": 265000,
+    "dual_etpu_measured_um2": 79082.4384,
+    "site_um": [0.48, 3.78],
+    "bridge_lef": "target/librelane/macros/br_bridge/br_bridge.lef",
+    "bridge_lef_size_um": [290, 401.4],
+    "bridge_lib": "target/librelane/macros/br_bridge/br_bridge__nom_typ_1p20V_25C.lib",
+    "bridge_lib_area_um2": 97945.266,
+    "note": "Archived values are sizing evidence only. The hook measures the CURRENT synthesized leaf-master areas and usable row sites, subtracts SRAM-obstructed sites, and fails above the utilization limit. Existing hardened br_bridge is inventoried but is NOT instantiated or used as a bound on standard cells."
+  },
+  "stages": {
+    "cpu": {"bridge_mask": 0, "etpu_mask": 0},
+    "bridge": {"bridge_mask": 4, "etpu_mask": 0},
+    "etpu": {"bridge_mask": 4, "etpu_mask": 2},
+    "full": {"bridge_mask": 15, "etpu_mask": 15}
+  },
+  "regions": {
+    "cpu": {"kind": "cpu", "rect": [462.08, 130.32, 1262.08, 580.32], "prefixes": ["cpu", "cache"]},
+    "bridge_w": {"kind": "bridge", "bit": 2, "rect": [50, 154, 340, 555.4], "full_rect": [8.64, 144, 451.2, 351.54], "prefixes": ["fabric/g_bridge[2].g_present.bridge"]},
+    "bridge_n": {"kind": "bridge", "bit": 0, "rect": [8.64, 362.88, 451.2, 570.42], "prefixes": ["fabric/g_bridge[0].g_present.bridge"]},
+    "bridge_e": {"kind": "bridge", "bit": 1, "rect": [1272.96, 144, 1715.52, 351.54], "prefixes": ["fabric/g_bridge[1].g_present.bridge"]},
+    "bridge_s": {"kind": "bridge", "bit": 3, "rect": [1272.96, 362.88, 1715.52, 570.42], "prefixes": ["fabric/g_bridge[3].g_present.bridge"]},
+    "etpu_nw": {"kind": "etpu", "bit": 1, "rect": [12, 584, 852, 702], "prefixes": ["fabric/g_etpu[1].g_present.tpu"]},
+    "etpu_ne": {"kind": "etpu", "bit": 0, "rect": [872, 584, 1712, 702], "prefixes": ["fabric/g_etpu[0].g_present.tpu"]},
+    "etpu_se": {"kind": "etpu", "bit": 2, "rect": [872, 8, 1712, 126], "prefixes": ["fabric/g_etpu[2].g_present.tpu"]},
+    "etpu_sw": {"kind": "etpu", "bit": 3, "rect": [12, 8, 852, 126], "prefixes": ["fabric/g_etpu[3].g_present.tpu"]}
+  }
+}

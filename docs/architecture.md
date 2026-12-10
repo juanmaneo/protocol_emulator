@@ -105,6 +105,25 @@ The bridge and eTPU shapes that satisfy requirements 1 and 2 are not fixed yet. 
 [Floorplan check](#floorplan-check) tests one layout, and the physical check has found one bridge
 outline that rules out some corner slots.
 
+### CPU-first placement experiment
+
+The incremental diagnostic flow in [`scripts/librelane/staged/`](../scripts/librelane/staged/README.md)
+starts with the real 32-bit CPU and cache hierarchy in a central region, then adds West bridge,
+then the adjacent NW `etpu_dual`, then enables all four bridges and four eTPUs. On 2026-12-10,
+all four builds passed detailed-placement checks and reported zero power-grid violations.
+The all-block build measured 769,612 µm² of instances, including four unchanged 64×16 SRAM macros.
+
+This is separate diagnostic RTL, not a new submission top. The first three stages keep the same
+CPU and West regions; the all-block capacity test repacks the bridges into provisional side
+regions. Its CPU region is rectangular, not U-shaped, and its standard-cell regions are not
+rotated hardened macros. These results do not establish the required compass layout, timing,
+routed fit, DRC, or LVS. See [the run evidence and limits](../scripts/librelane/staged/RESULTS.md).
+No general impossibility or SRAM-reduction requirement follows from the earlier corner rectangles.
+
+Keep 256 bridge SRAM words per brick while improving block shape, pin access, placement and routing.
+The installed PDK's smallest shipped SRAM footprint is the existing `RM_IHPSG13_1P_64x16_c2`;
+restricting its logical address range would not shrink that physical macro.
+
 ### Evidence and limits
 
 The physical runs are in `target/librelane/runs/`, which `scripts/librelane/runs` links to. That

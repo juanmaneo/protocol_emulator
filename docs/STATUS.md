@@ -27,6 +27,13 @@ Labels used below:
   `TT_FLAT_5` the post-CTS repair logs RSZ-0062 (setup violations it could not repair) before
   DPL-0033. No run reached DRC or LVS. The runs are in `target/librelane/runs/`, which
   `scripts/librelane/runs` links to, and are gitignored. See [architecture.md](architecture.md#area).
+- **CPU-first placement diagnostics (2026-12-10):** the separate `br_stage` builds pass strict
+  detailed placement in sequence: centred 32-bit CPU/cache; plus West bridge; plus NW eTPU;
+  then all four bridges and four eTPUs. The all-block diagnostic reports 769,612 µm² instance
+  area and zero placement/power-grid violations, with unchanged 64×16 SRAMs. It uses provisional
+  non-compass standard-cell fences, not rotated reusable macros, and has not run CTS/routing or
+  signoff. It does not replace the submission or prove the required U-shaped/rotated floorplan.
+  See [staged results](../scripts/librelane/staged/RESULTS.md).
 - Only the bridge (`br_bridge_A7`) and the CPU and eTPU runs have place-and-route figures; see
   [architecture.md](architecture.md#area).
 
