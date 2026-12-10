@@ -6,6 +6,10 @@
 //! `if_id` is decoded in ID, `id_ex` executes in EX, `ex_mem` is driven in MEM and
 //! `mem_wb` is written back in WB. Stages read their input latch and write the
 //! output latch, so all stages see the state from the start of the cycle.
+//!
+//! Data memory is behind the `DataMemory` trait. `Cpu<SLICES>` uses `IdealMemory`, where every
+//! access completes in its EX cycle. The brick (`crate::brick`) serves accesses from bridge SRAM,
+//! which can stall EX for several cycles.
 
 use crate::isa::{
     AluOp, Cond, Dst, IMEM_WORDS, IllegalWord, Instr, MEM_WORDS, NOP_WORD, Src, decode,
@@ -93,9 +97,49 @@ impl Shift {
     }
 }
 
+/// Serves the data memory accesses of the CPU. An access that is still pending returns `None`,
+/// which stalls EX, and the instruction is retried in the next cycle.
+pub trait DataMemory {
+    /// Performs one access to word `addr`, writing `wdata` if `write` is set. Returns the word that
+    /// the access completes with, or `None` while it is pending.
+    fn access(&mut self, write: bool, addr: u8, wdata: u32) -> Option<u32>;
+}
+
+/// Holds the data memory of the single CPU, in which every access completes in its EX cycle.
+#[derive(Clone, Debug)]
+pub struct IdealMemory {
+    words: [u32; MEM_WORDS],
+}
+
+impl IdealMemory {
+    /// Returns a memory with every word zero.
+    pub const fn new() -> Self {
+        Self {
+            words: [0; MEM_WORDS],
+        }
+    }
+}
+
+impl Default for IdealMemory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl DataMemory for IdealMemory {
+    fn access(&mut self, write: bool, addr: u8, wdata: u32) -> Option<u32> {
+        let word = &mut self.words[addr as usize];
+        if write {
+            *word = wdata;
+        }
+        Some(*word)
+    }
+}
+
 /// Models the five-stage pipeline over `SLICES` bit slices. Each stage register holds what the
-/// next stage needs, so one `step` moves every instruction forward together.
-pub struct Cpu<const SLICES: usize> {
+/// next stage needs, so one `step` moves every instruction forward together. `M` serves the data
+/// memory.
+pub struct Cpu<const SLICES: usize, M: DataMemory = IdealMemory> {
     imem: [u16; IMEM_WORDS],
     pc: u8,
     dp: Datapath<SLICES>,
@@ -110,8 +154,8 @@ pub struct Cpu<const SLICES: usize> {
     delay_left: Option<u16>,
     cycles: u64,
     trap: Option<Trap>,
-    /// Holds the data memory, which is ideal: every access completes in its EX cycle.
-    mem: [u32; MEM_WORDS],
+    /// Holds the data memory. An access that is pending stalls EX until it completes.
+    memory: M,
     /// Holds the pin value that the last cycle drove in MEM, if any.
     out_written: Option<u8>,
     /// Holds the memory access that the last cycle made in EX, if any.
@@ -126,9 +170,16 @@ impl<const SLICES: usize> Default for Cpu<SLICES> {
 }
 
 impl<const SLICES: usize> Cpu<SLICES> {
-    /// Returns a CPU at reset. Instruction memory holds NOPs and the pipeline is empty, so the
-    /// first step fetches address 0.
+    /// Returns a CPU at reset with ideal data memory. Instruction memory holds NOPs and the
+    /// pipeline is empty, so the first step fetches address 0.
     pub const fn new() -> Self {
+        Self::with_memory(IdealMemory::new())
+    }
+}
+
+impl<const SLICES: usize, M: DataMemory> Cpu<SLICES, M> {
+    /// Returns a CPU at reset that serves its data memory through `memory`.
+    pub const fn with_memory(memory: M) -> Self {
         Self {
             imem: [NOP_WORD; IMEM_WORDS],
             pc: 0,
@@ -144,10 +195,20 @@ impl<const SLICES: usize> Cpu<SLICES> {
             delay_left: None,
             cycles: 0,
             trap: None,
-            mem: [0; MEM_WORDS],
+            memory,
             out_written: None,
             access: None,
         }
+    }
+
+    /// Returns the data memory.
+    pub const fn memory(&self) -> &M {
+        &self.memory
+    }
+
+    /// Returns the data memory mutably, so the owner of the CPU can serve its accesses.
+    pub const fn memory_mut(&mut self) -> &mut M {
+        &mut self.memory
     }
 
     /// Loads `words` at address 0. The rest of instruction memory is NOP.
@@ -215,12 +276,10 @@ impl<const SLICES: usize> Cpu<SLICES> {
     }
 
     /// Runs `cycles` steps, stopping early at the first trap.
-    pub const fn run(&mut self, cycles: u64) -> Result<(), Trap> {
+    pub fn run(&mut self, cycles: u64) -> Result<(), Trap> {
         let mut done = 0;
         while done < cycles {
-            if let Err(trap) = self.step() {
-                return Err(trap);
-            }
+            self.step()?;
             done += 1;
         }
         Ok(())
@@ -228,7 +287,7 @@ impl<const SLICES: usize> Cpu<SLICES> {
 
     /// Runs one clock cycle. Once a trap has halted the machine, every further call returns that
     /// trap.
-    pub const fn step(&mut self) -> Result<(), Trap> {
+    pub fn step(&mut self) -> Result<(), Trap> {
         self.out_written = None;
         self.access = None;
         if let Some(trap) = self.trap {
@@ -266,13 +325,10 @@ impl<const SLICES: usize> Cpu<SLICES> {
         let (next_ex_mem, next_id_ex, next_if_id, next_pc) = match exec {
             Exec::Done(pending) => (
                 pending,
-                match if_id {
-                    Some(f) => Some(Decoded {
-                        pc: f.pc,
-                        instr: decode(f.word),
-                    }),
-                    None => None,
-                },
+                if_id.map(|f| Decoded {
+                    pc: f.pc,
+                    instr: decode(f.word),
+                }),
                 Some(Fetched {
                     pc: self.pc,
                     word: self.imem[self.pc as usize],
@@ -292,7 +348,7 @@ impl<const SLICES: usize> Cpu<SLICES> {
 
     /// Runs the instruction in EX against the current state. The instruction in MEM is passed in
     /// so that operands can be forwarded from it.
-    const fn execute(&mut self, decoded: Decoded, ex_mem: Pending) -> Result<Exec, Trap> {
+    fn execute(&mut self, decoded: Decoded, ex_mem: Pending) -> Result<Exec, Trap> {
         let instr = match decoded.instr {
             Ok(instr) => instr,
             Err(IllegalWord(word)) => {
@@ -360,22 +416,28 @@ impl<const SLICES: usize> Cpu<SLICES> {
                 wb: Some((reg, (imm as u32) & self.dp.mask())),
                 pin_out: None,
             }),
+            // Written with `map_or` so that `IdealMemory`, which never stalls, leaves no branch
+            // that is never taken.
             Instr::Load { reg, addr } => {
-                let value = self.mem[addr as usize];
-                self.access = Some(Access::Load { addr, value });
-                // The register is written now, so an older write to it still waiting in MEM is
-                // dropped. Otherwise that write would land in WB after this load.
-                if matches!(self.mem_wb, Some((older, _)) if older == reg) {
-                    self.mem_wb = None;
-                }
-                self.dp.write_reg(reg, value & self.dp.mask());
-                Exec::Done(Pending::IDLE)
+                let loaded = self.memory.access(false, addr, 0);
+                loaded.map_or(Exec::Stall, |value| {
+                    self.access = Some(Access::Load { addr, value });
+                    // The register is written now, so an older write to it still waiting in MEM
+                    // is dropped. Otherwise that write would land in WB after this load.
+                    if matches!(self.mem_wb, Some((older, _)) if older == reg) {
+                        self.mem_wb = None;
+                    }
+                    self.dp.write_reg(reg, value & self.dp.mask());
+                    Exec::Done(Pending::IDLE)
+                })
             }
             Instr::Store { reg, addr } => {
                 let value = self.operand(reg, ex_mem);
-                self.mem[addr as usize] = value;
-                self.access = Some(Access::Store { addr, value });
-                Exec::Done(Pending::IDLE)
+                let stored = self.memory.access(true, addr, value);
+                stored.map_or(Exec::Stall, |_| {
+                    self.access = Some(Access::Store { addr, value });
+                    Exec::Done(Pending::IDLE)
+                })
             }
             Instr::Dly { cycles } => {
                 let left = match self.delay_left {

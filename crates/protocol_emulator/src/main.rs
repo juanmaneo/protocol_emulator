@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Runs a program and prints one trace line per cycle: `cycle pc pins_out`.
 //!
-//! Usage: `protocol_emulator [--slices N] [--events] <program.hex> <cycles> [pins-in hex]`
+//! Usage: `protocol_emulator [--slices N] [--events] [--brick] <program.hex> <cycles>
+//! [pins-in hex]`
 //!
 //! `--slices N` sets the datapath to N 4-bit slices, 1 to 8. The default is 2, the 8-bit tiny CPU.
 //! `--slices 8` is the 32-bit CPU. The trace format does not depend on the width: the pins
@@ -10,6 +11,10 @@
 //!
 //! `--events` prints the events instead of the cycle trace: `out`, `ld`, `st` and `trap` lines,
 //! as docs/isa.md section 6 describes. Use it for programs that access data memory.
+//!
+//! `--brick` runs the program on one whole brick instead of a bare CPU: the 32-bit CPU with its
+//! bridge SRAM, eTPUs and eFPGAs, as `rtl/br_brick.sv` wires them. The brick's CPU is 32 bits wide,
+//! so `--slices` must be 8 or omitted. The output format is the same.
 
 use std::env;
 use std::fs;
@@ -17,19 +22,23 @@ use std::io::{self, BufWriter, Write};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
-use protocol_emulator::cpu::{Access, Cpu, Trap};
+use protocol_emulator::brick::Brick;
+use protocol_emulator::cpu::{Access, Cpu, DataMemory, Trap};
 use protocol_emulator::slice::MAX_SLICES;
 
 /// Sets the default slice count to two, which makes 8-bit registers, the width the other models
 /// use.
 const DEFAULT_SLICES: usize = 2;
-const USAGE: &str =
-    "usage: protocol_emulator [--slices N] [--events] <program.hex> <cycles> [pins-in hex]";
+/// Sets the slice count of the brick's CPU, which is the 32-bit CPU.
+const BRICK_SLICES: usize = 8;
+const USAGE: &str = "usage: protocol_emulator [--slices N] [--events] [--brick] \
+    <program.hex> <cycles> [pins-in hex]";
 
 /// Holds the command line after option parsing.
 struct Args {
     slices: usize,
     events: bool,
+    brick: bool,
     program: String,
     cycles: String,
     pins: Option<String>,
@@ -51,6 +60,7 @@ fn main() -> ExitCode {
 fn parse_args(args: &[String]) -> Result<Args> {
     let mut slices_text: Option<&str> = None;
     let mut events = false;
+    let mut brick = false;
     let mut positional: Vec<&String> = Vec::new();
     let mut rest = args.iter().skip(1);
     while let Some(arg) = rest.next() {
@@ -63,6 +73,8 @@ fn parse_args(args: &[String]) -> Result<Args> {
             slices_text = Some(value);
         } else if arg == "--events" {
             events = true;
+        } else if arg == "--brick" {
+            brick = true;
         } else {
             positional.push(arg);
         }
@@ -75,10 +87,16 @@ fn parse_args(args: &[String]) -> Result<Args> {
             .with_context(|| format!("bad slice count {text:?}, expected 1 to {MAX_SLICES}"))?,
         None => DEFAULT_SLICES,
     };
+    if brick && slices_text.is_some() && slices != BRICK_SLICES {
+        bail!(
+            "--brick is the 32-bit brick, so --slices must be {BRICK_SLICES} or omitted\n{USAGE}"
+        );
+    }
     match positional.as_slice() {
         [program, cycles] => Ok(Args {
             slices,
             events,
+            brick,
             program: (*program).clone(),
             cycles: (*cycles).clone(),
             pins: None,
@@ -86,6 +104,7 @@ fn parse_args(args: &[String]) -> Result<Args> {
         [program, cycles, pins] => Ok(Args {
             slices,
             events,
+            brick,
             program: (*program).clone(),
             cycles: (*cycles).clone(),
             pins: Some((*pins).clone()),
@@ -100,6 +119,9 @@ fn run() -> Result<()> {
     let args: Vec<String> = env::args().collect();
     let args = parse_args(&args)?;
     let words = load_hex(&args.program)?;
+    if args.brick {
+        return trace_brick(&args, &words);
+    }
     // The slice count is a const generic of the model, so each supported width gets its own
     // instance of the run. `parse_args` has limited the count to 1..=MAX_SLICES, which is 8.
     match args.slices {
@@ -120,15 +142,7 @@ fn run() -> Result<()> {
 fn trace<const SLICES: usize>(args: &Args, words: &[u16]) -> Result<()> {
     let mut cpu = Cpu::<SLICES>::new();
     cpu.load(words).with_context(|| args.program.clone())?;
-
-    let cycles: u64 = args
-        .cycles
-        .parse()
-        .with_context(|| format!("bad cycle count {:?}", args.cycles))?;
-    let pins_in = match &args.pins {
-        Some(text) => parse_byte(text)?,
-        None => 0,
-    };
+    let (cycles, pins_in) = parse_run(args)?;
     cpu.set_pins_in(pins_in);
 
     // The trace is buffered, so the benchmark measures the model and not one write per cycle.
@@ -153,11 +167,54 @@ fn trace<const SLICES: usize>(args: &Args, words: &[u16]) -> Result<()> {
     Ok(())
 }
 
+/// Reads the cycle count and the pins-in value, which `trace` and `trace_brick` both need.
+fn parse_run(args: &Args) -> Result<(u64, u8)> {
+    let cycles: u64 = args
+        .cycles
+        .parse()
+        .with_context(|| format!("bad cycle count {:?}", args.cycles))?;
+    let pins_in = match &args.pins {
+        Some(text) => parse_byte(text)?,
+        None => 0,
+    };
+    Ok((cycles, pins_in))
+}
+
+/// Runs `words` on one brick and prints its trace, or its events when `--events` is set. The brick
+/// runs the 32-bit CPU, so a program without LD or ST prints the same trace as `--slices 8`.
+fn trace_brick(args: &Args, words: &[u16]) -> Result<()> {
+    let mut brick = Brick::new();
+    brick.load(words).with_context(|| args.program.clone())?;
+    let (cycles, pins_in) = parse_run(args)?;
+    brick.set_pins_in(pins_in);
+
+    // The trace is buffered, as in `trace`. On a trap, dropping `out` flushes it before `main`
+    // prints the diagnostic on stderr.
+    let mut out = BufWriter::new(io::stdout().lock());
+    for _ in 0..cycles {
+        let stepped = brick.step();
+        if args.events {
+            write_events(&mut out, brick.cpu(), stepped.err())?;
+        } else if stepped.is_ok() {
+            writeln!(
+                out,
+                "{} {:02X} {:02X}",
+                brick.cycles(),
+                brick.pc(),
+                brick.pins_out()
+            )?;
+        }
+        stepped?;
+    }
+    out.flush()?;
+    Ok(())
+}
+
 /// Prints the events of the cycle that just ran, in the order the cycle performs them: the pin
 /// write, the memory access, then the trap that halted the machine, if any.
-fn write_events<const SLICES: usize>(
+fn write_events<const SLICES: usize, M: DataMemory>(
     out: &mut impl Write,
-    cpu: &Cpu<SLICES>,
+    cpu: &Cpu<SLICES, M>,
     trap: Option<Trap>,
 ) -> io::Result<()> {
     let pin = cpu.last_out().map(|pins| format!("out {pins:02X}"));

@@ -11,4 +11,5 @@ workspace = true
 
 [dependencies]
 anyhow = "1.0.105"
+etpu = { path = "../etpu" }
 thiserror = "2.0.21"

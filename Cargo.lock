@@ -195,6 +195,7 @@ name = "protocol_emulator"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "etpu",
  "thiserror",
 ]
 

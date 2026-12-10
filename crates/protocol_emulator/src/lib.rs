@@ -4,6 +4,7 @@
 //! five-stage pipeline. Its behaviour is specified in `docs/isa.md`.
 
 pub mod asm;
+pub mod brick;
 pub mod cpu;
 pub mod isa;
 pub mod slice;
