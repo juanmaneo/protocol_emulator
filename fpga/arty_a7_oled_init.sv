@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-// Sends the board-specific SSD1331 power-up sequence before the protocol-emulator firmware takes
-// ownership of the OLED pins. Keeping this outside the 64-word instruction memory leaves the core
-// program free to demonstrate the actual pixel stream.
+// Sends the board-specific SSD1331 power-up sequence. The OLED pins belong to this sequencer until
+// arty_a7_oled_spi_demo starts, and the brick's program never drives them. The sequence is not in
+// the 64-word instruction memory, so the program's words are free for its own work.
 module arty_a7_oled_init #(
     parameter int unsigned POWER_WAIT_CYCLES = 2_000_000,
     parameter int unsigned RESET_CYCLES = 300,

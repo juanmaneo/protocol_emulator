@@ -1,0 +1,37 @@
+# Assembled from fpga/spi_master_brick.asm by protocol_emulator::asm::assemble. Do not edit.
+C802  # ldi r4, 2
+CC80  # ldi r6, 128
+C601  # ldi r3, 1
+2818  # sub za, q, r3, r0
+CE04  # ldi r7, 4
+9E00  # out r7
+D007  # dly 7
+C608  # ldi r3, 8
+CE00  # ldi r7, 0
+9E00  # out r7
+D003  # dly 3
+0289  # add ab, ram, r1, r1
+1887  # adc za, ram, r0, r7
+9E00  # out r7
+D003  # dly 3
+62A7  # xor ab, ram, r4, r7
+9E00  # out r7
+D001  # dly 1
+AA00  # in r5
+226E  # sub ab, nop, r5, r6
+1292  # adc ab, ram, r2, r2
+D002  # dly 2
+62A7  # xor ab, ram, r4, r7
+9E00  # out r7
+009B  # add aq, ram, r3, r3
+840B  # jnz bit
+CE04  # ldi r7, 4
+9E00  # out r7
+0891  # add za, ram, r2, r1
+C400  # ldi r2, 0
+C618  # ldi r3, 24
+0289  # add ab, ram, r1, r1
+009B  # add aq, ram, r3, r3
+841F  # jnz align
+D00B  # dly 11
+8007  # jmp frame

@@ -1,7 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 // Renders a stable snapshot of the latest JC SPI frame on the SSD1331. The OLED is driven
-// independently of the protocol core so the core can exercise a separate SPI bus at the same time.
+// independently of the brick, so the brick's program can run its SPI bus at the same time.
 module arty_a7_oled_spi_demo #(
     parameter int unsigned HALF_PERIOD_CYCLES = 8,
     parameter int unsigned REFRESH_WAIT_CYCLES = 8_000_000

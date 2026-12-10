@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-// Checks the SSD1331 init framing, SPI-master exchange on JC and the complete captured waveform
-// image streamed over the independent OLED SPI interface.
+// Self-checking test of the Arty A7 top, one Matriochki brick. SW3 holds the brick in reset while
+// the bench streams commands over the USB-UART, one bit per 16 clocks, so every byte goes through
+// arty_a7_uart_rx and arty_a7_brick_loader. The bench loads the eFPGA configuration of bridge 2 and
+// the program named by +IMEM=<file> (one hex word per line, no comments), then drops SW3. The OLED
+// and SPI monitors check the SSD1331 init, two complete waveform images and the first two Mode-0
+// SPI frames on JC. Last, the bench loads a program that traps and checks the trap outputs.
 module tb_arty_a7_top;
   localparam int POWER_WAIT_CYCLES = 1000;
   localparam int RESET_CYCLES = 320;
@@ -9,20 +13,32 @@ module tb_arty_a7_top;
   localparam int CLEAR_WAIT_CYCLES = 100;
   localparam int VCC_WAIT_CYCLES = 1000;
   localparam int DISPLAY_WAIT_CYCLES = 1000;
+  localparam int UART_CLKS_PER_BIT = 16;
   localparam int SETUP_BYTES = 51;
   localparam int PIXEL_BYTES = 96 * 64 * 2;
   localparam int REFRESH_WAIT_CYCLES = 100;
   localparam int TOTAL_BYTES = SETUP_BYTES + 2 * PIXEL_BYTES;
+  localparam int IMEM_WORDS = 64;
+  localparam int CFG_BYTES = 22;
+  localparam int CFG_BITS = 176;
+  localparam int TRAP_PC = 2;
+  localparam logic [15:0] NOP_WORD = 16'hE000;
+  localparam logic [15:0] ILLEGAL_WORD = 16'hF080;
 
   logic       clk100 = 1'b0;
-  logic       btn0 = 1'b0;
-  logic [3:0] sw = '0;
+  logic [3:0] btn = '0;
+  logic [3:0] sw = '0;  // SW3, the load switch, starts down
+  logic       uart_txd_in = 1'b1;
+  wire        uart_rxd_out;
   wire  [3:0] led;
+  wire  [7:0] ja;
+  wire  [7:0] jb;
   wire  [7:0] jd;
   wire  [3:0] jc;
   wire  [2:0] led0, led1, led2, led3;
 
   arty_a7_top #(
+      .UART_CLKS_PER_BIT(UART_CLKS_PER_BIT),
       .POWER_WAIT_CYCLES(POWER_WAIT_CYCLES),
       .RESET_CYCLES(RESET_CYCLES),
       .RESET_RECOVERY_CYCLES(RESET_RECOVERY_CYCLES),
@@ -31,19 +47,27 @@ module tb_arty_a7_top;
       .DISPLAY_WAIT_CYCLES(DISPLAY_WAIT_CYCLES),
       .DEMO_REFRESH_WAIT_CYCLES(REFRESH_WAIT_CYCLES)
   ) dut (
-      .clk100(clk100),
-      .btn0  (btn0),
-      .sw    (sw),
-      .led   (led),
-      .jd    (jd),
-      .jc    (jc),
-      .led0  (led0),
-      .led1  (led1),
-      .led2  (led2),
-      .led3  (led3)
+      .clk100      (clk100),
+      .btn         (btn),
+      .sw          (sw),
+      .uart_txd_in (uart_txd_in),
+      .uart_rxd_out(uart_rxd_out),
+      .led         (led),
+      .ja          (ja),
+      .jb          (jb),
+      .jd          (jd),
+      .jc          (jc),
+      .led0        (led0),
+      .led1        (led1),
+      .led2        (led2),
+      .led3        (led3)
   );
 
   always #5 clk100 = ~clk100;
+
+  string imem_file;
+  logic [15:0] program_words[IMEM_WORDS];
+  logic [15:0] trap_words[IMEM_WORDS];
 
   int cycle_count = 0;
   int reset_release_startup_cycle = -1;
@@ -79,19 +103,170 @@ module tb_arty_a7_top;
   always @(posedge jd[5]) reset_release_cycle = cycle_count;
   always @(posedge jd[6]) vcc_on_cycle = cycle_count;
 
-  initial begin
-    if ({led0, led1, led2, led3} !== 12'b0) begin
-      $fatal(1, "RGB outputs must stay low to keep the board LEDs off");
+  // JA is the fetch PC with the trap flag. JB is pins_out while out_sel is 0 (checked in the trap
+  // phase too, through the view selected there).
+  always @(posedge clk100) begin
+    #1;
+    if (ja !== {1'b0, dut.trap, dut.pc}) $fatal(1, "JA must show trap and pc, got %b", ja);
+    if (dut.out_sel == 4'd0 && jb !== dut.pins_out) begin
+      $fatal(1, "JB must show pins_out while out_sel is 0, got %h", jb);
     end
-    // Match JTAG configuration: BTN0 is never pressed.
-    @(negedge clk100);
-    if (dut.reset !== 1'b1) $fatal(1, "cold boot did not assert internal reset");
   end
 
   initial begin
     #100_000_000;
     $fatal(1, "timeout: received %0d of %0d OLED bytes and %0d SPI frames", oled_bytes,
            TOTAL_BYTES, spi_frames);
+  end
+
+  // The UART bit, byte and command helpers. They change the input right after a rising edge.
+  task automatic wait_clocks(input int count);
+    repeat (count) @(posedge clk100);
+    #1;
+  endtask
+
+  task automatic uart_bit(input logic level);
+    uart_txd_in = level;
+    wait_clocks(UART_CLKS_PER_BIT);
+  endtask
+
+  // One 8N1 byte, least significant bit first.
+  task automatic send_byte(input logic [7:0] value);
+    uart_bit(1'b0);
+    for (int i = 0; i < 8; i++) uart_bit(value[i]);
+    uart_bit(1'b1);
+  endtask
+
+  task automatic send_imem(input bit trap_image);
+    logic [15:0] word;
+    send_byte(8'h00);
+    for (int i = 0; i < IMEM_WORDS; i++) begin
+      word = trap_image ? trap_words[i] : program_words[i];
+      send_byte(word[15:8]);
+      send_byte(word[7:0]);
+    end
+  endtask
+
+  // The eFPGA test pattern: byte i is 0x5A + 17 * i, so every byte differs.
+  function automatic logic [7:0] cfg_byte(input int index);
+    cfg_byte = 8'h5A + 8'(index) * 8'h11;
+  endfunction
+
+  // Byte 0 ends at the top of the chain, as the chain shifts the first bit to bit CFG_BITS-1.
+  function automatic logic [CFG_BITS-1:0] expected_chain();
+    expected_chain = '0;
+    for (int i = 0; i < CFG_BYTES; i++) begin
+      expected_chain = {expected_chain[CFG_BITS-9:0], cfg_byte(i)};
+    end
+  endfunction
+
+  task automatic send_config(input logic [1:0] bridge);
+    send_byte({4'h1, 2'b00, bridge});
+    for (int i = 0; i < CFG_BYTES; i++) send_byte(cfg_byte(i));
+  endtask
+
+  task automatic check_efpga_configs(input logic [CFG_BITS-1:0] expected);
+    if (dut.brick.fabric.g_bridge[2].bridge.fabric.cfg !== expected) begin
+      $fatal(1, "bridge 2 eFPGA configuration is %h, expected %h",
+             dut.brick.fabric.g_bridge[2].bridge.fabric.cfg, expected);
+    end
+    if (dut.brick.fabric.g_bridge[0].bridge.fabric.cfg !== '0
+        || dut.brick.fabric.g_bridge[1].bridge.fabric.cfg !== '0
+        || dut.brick.fabric.g_bridge[3].bridge.fabric.cfg !== '0) begin
+      $fatal(1, "bridges 0, 1 and 3 have no configuration and must stay clear");
+    end
+  endtask
+
+  initial begin
+    if (!$value$plusargs("IMEM=%s", imem_file)) $fatal(1, "run with +IMEM=<file of hex words>");
+    for (int i = 0; i < IMEM_WORDS; i++) begin
+      program_words[i] = NOP_WORD;
+      trap_words[i] = NOP_WORD;
+    end
+    trap_words[TRAP_PC] = ILLEGAL_WORD;
+    $readmemh(imem_file, program_words);
+
+    // SW3 starts down with no program loaded, so the brick must stay in reset.
+    wait_clocks(1);
+    if (dut.reset !== 1'b1) $fatal(1, "cold boot did not assert internal reset");
+    if ({led0, led1, led2, led3} !== 12'b0) begin
+      $fatal(1, "RGB outputs must stay low to keep the board LEDs off");
+    end
+    wait_clocks(8);
+    if (dut.brick_rst_n !== 1'b0 || dut.program_loaded !== 1'b0 || led[2] !== 1'b0) begin
+      $fatal(1, "the brick must stay in reset until a program is loaded");
+    end
+
+    // SW3 up holds the brick in reset while the loader takes the stream.
+    sw[3] = 1'b1;
+    wait_clocks(8);
+    if (dut.brick_rst_n !== 1'b0) $fatal(1, "SW3 up must hold the brick in reset");
+    check_efpga_configs('0);
+
+    // The eFPGA chain of bridge 2 is shifted now but applied only when SW3 drops.
+    send_config(2'd2);
+    wait_clocks(40);
+    if (dut.brick.fabric.g_bridge[2].bridge.fabric.cfg_chain !== expected_chain()) begin
+      $fatal(1, "bridge 2 configuration chain is %h, expected %h",
+             dut.brick.fabric.g_bridge[2].bridge.fabric.cfg_chain, expected_chain());
+    end
+    check_efpga_configs('0);
+
+    send_imem(1'b0);
+    wait_clocks(20);
+    if (dut.program_loaded !== 1'b1) $fatal(1, "the last IMEM byte did not set program_loaded");
+    if (dut.pc !== 6'd0 || dut.trap !== 1'b0) $fatal(1, "brick must not run while SW3 is up");
+
+    // SW3 down releases the brick and applies the configuration to bridge 2.
+    sw[3] = 1'b0;
+    wait_clocks(4);
+    if (dut.brick_rst_n !== 1'b1) $fatal(1, "brick must leave reset when SW3 drops");
+    check_efpga_configs(expected_chain());
+    if (led[2] !== 1'b1 || led[3] !== 1'b0) $fatal(1, "LEDs must show a loaded program, got %b", led);
+
+    wait (two_images_done);
+
+    // SW3 up again: the trap view on JB (out_sel 6), then the trapping program, then SW3 down.
+    sw[3] = 1'b1;
+    wait_clocks(4);
+    send_byte({4'h2, 4'd6});
+    send_imem(1'b1);
+    wait_clocks(20);
+    sw[3] = 1'b0;
+    for (int n = 0; n < 1000 && !dut.trap; n++) wait_clocks(1);
+    if (!dut.trap) $fatal(1, "brick did not trap on the illegal word");
+    if (dut.trap_pc !== 6'(TRAP_PC) || dut.trap_word !== ILLEGAL_WORD) begin
+      $fatal(1, "trap recorded pc %0d word %h, expected pc %0d word %h", dut.trap_pc,
+             dut.trap_word, TRAP_PC, ILLEGAL_WORD);
+    end
+    if (led[3] !== 1'b1) $fatal(1, "LD7 must light on a trap, got %b", led);
+    if (jb !== 8'(TRAP_PC)) $fatal(1, "JB must show trap_pc %0d with out_sel 6, got %h", TRAP_PC, jb);
+    begin
+      logic [5:0] trapped_pc;
+      trapped_pc = dut.pc;
+      wait_clocks(20);
+      if (dut.pc !== trapped_pc || dut.trap !== 1'b1) $fatal(1, "a trapped brick must stop");
+    end
+
+    // BTN0 resets the brick: the trap clears, and IMEM and program_loaded are kept, so the brick traps
+    // again at the same word. The eFPGA configurations and out_sel are cleared.
+    btn[0] = 1'b1;
+    wait_clocks(8);
+    if (dut.trap !== 1'b0 || led[3] !== 1'b0) $fatal(1, "BTN0 must clear the trap");
+    btn[0] = 1'b0;
+    wait_clocks(8);
+    if (dut.program_loaded !== 1'b1) $fatal(1, "BTN0 must keep the program loaded");
+    if (dut.out_sel !== 4'd0) $fatal(1, "BTN0 must clear out_sel, got %0d", dut.out_sel);
+    check_efpga_configs('0);
+    for (int n = 0; n < 1000 && !dut.trap; n++) wait_clocks(1);
+    if (dut.trap_pc !== 6'(TRAP_PC) || dut.trap_word !== ILLEGAL_WORD) begin
+      $fatal(1, "after BTN0 the kept IMEM must trap at pc %0d again, got pc %0d word %h", TRAP_PC,
+             dut.trap_pc, dut.trap_word);
+    end
+
+    $display("PASS: brick loaded over UART and run: %0d SPI frames, two OLED images, trap at pc %0d",
+             spi_frames, dut.trap_pc);
+    $finish;
   end
 
   // Both initialization and the pixel stream use the production 160 ns SPI period.
@@ -172,8 +347,6 @@ module tb_arty_a7_top;
             || rendered_sck_high_pixels == 0 || rendered_sck_low_pixels == 0) begin
           $fatal(1, "rendered CS#/SCK traces are missing high or low waveform levels");
         end
-        $display("PASS: OLED init, %0d SPI frames, %0d CS# edges, %0d SCK edges and two live %0d-byte images",
-                 spi_frames, trace_cs_transitions, trace_sck_transitions, PIXEL_BYTES);
         two_images_done = 1'b1;
       end
     end else if (jd[0] === 1'b0) begin
@@ -186,12 +359,6 @@ module tb_arty_a7_top;
         oled_bits = 0;
       end
     end
-  end
-
-  initial begin
-    wait (two_images_done);
-    $display("PASS: OLED refreshes rolling SPI waveforms with changing data");
-    $finish;
   end
 
   // JC pin order: CS#, MOSI, SCK and the monitor's modeled MISO response.
@@ -285,8 +452,6 @@ module tb_arty_a7_top;
 
   task automatic check_oled_byte(input int index, input logic [7:0] value, input logic dc);
     int pixel_byte;
-    int cs_edge_x;
-    int cs_edge_byte;
     begin
       if (index < SETUP_BYTES) begin
         if (value !== expected_setup_byte(index) || dc !== 1'b0) begin
@@ -326,7 +491,7 @@ module tb_arty_a7_top;
         end
       end
       if (jd[7] !== 1'b1) $fatal(1, "PMODEN must remain enabled");
-      if (jd[2] !== dut.pc[0]) $fatal(1, "JD pin 3 must expose pc[0] before a trap");
+      if (jd[2] !== 1'b0) $fatal(1, "JD pin 3 is unused and must stay low");
       if (index == 0) begin
         if (reset_release_startup_cycle < 0
             || reset_assert_cycle - reset_release_startup_cycle < POWER_WAIT_CYCLES) begin
@@ -359,7 +524,8 @@ module tb_arty_a7_top;
       if (index >= SETUP_BYTES && (jd[5] !== 1'b1 || jd[6] !== 1'b1)) begin
         $fatal(1, "OLED reset and VCC must remain enabled during the waveform stream");
       end
-      if (led[3:1] !== {2'b00, (index >= SETUP_BYTES)}) begin
+      // LD5 lights once the OLED stream belongs to the SPI demo, not to the power-up sequence.
+      if (led[1] !== (index >= SETUP_BYTES)) begin
         $fatal(1, "LD5 must indicate OLED renderer ownership, got LEDs %b", led);
       end
       if ({led0, led1, led2, led3} !== 12'b0) begin

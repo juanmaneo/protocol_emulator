@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-// A deterministic SPI slave and free-running rolling capture for the FPGA demo. The core drives
+// A deterministic SPI slave and free-running rolling capture for the FPGA demo. The brick drives
 // CS#, MOSI and SCK; an LFSR changes the MISO reply on each frame so the echoed MOSI data varies.
 module arty_a7_spi_monitor (
     input  logic        clk,
