@@ -2,9 +2,9 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
 
 (* Elaboration of one parsed module into Ir. Constants are folded, every width is checked, each
-   continuous assignment becomes one let, and the lets are put in dependency order. Only the
-   combinational subset that the ALU slice uses is accepted. Any other construct is an error that
-   names it, so no Spade is written for a module that the elaborator does not understand. *)
+   continuous assignment becomes one let, and the lets are put in dependency order. Clocked
+   nonblocking assignments build next-state muxes over old-state register roots. Unsupported
+   constructs fail explicitly; this path is separate from the Veryl AST emitter. *)
 
 open Ast
 
@@ -86,6 +86,48 @@ let check_plain (dtype : data_type) : unit =
   | Named name -> fail "the type %s is not supported yet" name
   | Enum _ -> fail "enum types are not supported yet"
 
+(* The shared constant evaluator deliberately has a smaller subset. Keep the additional
+   elaboration-time operations here so the Veryl path is unchanged. *)
+let rec eval_constant lookup (e : expr) : Const_eval.value =
+  let eval = eval_constant lookup in
+  match e with
+  | Call ("$clog2", [ operand ]) ->
+      let n = (eval operand).Const_eval.number in
+      if n < 0 then fail "$clog2 of a negative value is not supported";
+      let rec bits n = if n <= 0 then 0 else 1 + bits (n lsr 1) in
+      { Const_eval.number = bits (n - 1); width = None }
+  | Cast (Cast_size size, operand) ->
+      let width = (eval size).Const_eval.number in
+      if width < 1 || width > 60 then fail "constant cast width must be in 1 to 60";
+      { Const_eval.number = (eval operand).Const_eval.number land ((1 lsl width) - 1);
+        width = Some width }
+  | Binary (operator, left, right) ->
+      let a = eval left and b = eval right in
+      let overflow () = fail "constant arithmetic overflow in %s" operator in
+      let x = a.Const_eval.number and y = b.Const_eval.number in
+      (match operator with
+      | "+" -> if (y > 0 && x > max_int - y) || (y < 0 && x < min_int - y) then overflow ()
+      | "-" -> if (y < 0 && x > max_int + y) || (y > 0 && x < min_int + y) then overflow ()
+      | "*" ->
+          if (x > 0 && ((y > 0 && x > max_int / y) || (y < 0 && y < min_int / x)))
+             || (x < 0 && ((y > 0 && x < min_int / y) || (y < 0 && x < max_int / y)))
+          then overflow ()
+      | _ -> ());
+      let value =
+        Const_eval.eval
+          (function "left" -> a | "right" -> b | name -> lookup name)
+          (Binary (operator, Name "left", Name "right"))
+      in
+      (* A sized result that does not fit its width would wrap in SystemVerilog. *)
+      (match value.Const_eval.width with
+      | Some width when value.Const_eval.number < 0 || value.Const_eval.number >= 1 lsl width ->
+          overflow ()
+      | Some _ | None -> ());
+      value
+  | Number _ | Name _ | String_lit _ | Index _ | Part _ | Indexed _ | Unary _
+  | Conditional _ | Concat _ | Replicate _ | Call _
+  | Cast ((Cast_signed | Cast_unsigned), _) -> Const_eval.eval lookup e
+
 let rec constant_table (ctx : context) (decls : decl list) : table =
   let table = Hashtbl.create 16 in
   List.iter
@@ -101,7 +143,7 @@ and constant_value (ctx : context) (table : table) (decl : decl) : Const_eval.va
     | Some init -> init
     | None -> fail "constant %s has no value" decl.name
   in
-  let raw = Const_eval.eval (lookup_constant ctx table) init in
+  let raw = eval_constant (lookup_constant ctx table) init in
   let number = raw.Const_eval.number in
   let fitted width =
     if number < 0 || number >= 1 lsl width then
@@ -128,7 +170,7 @@ and packed_width (ctx : context) (table : table) (dtype : data_type option) : in
       | _ :: _ :: _ -> fail "multi-dimensional packed types are not supported yet")
 
 and range_width (ctx : context) (table : table) (msb : expr) (lsb : expr) : int =
-  let bound e = (Const_eval.eval (lookup_constant ctx table) e).Const_eval.number in
+  let bound e = (eval_constant (lookup_constant ctx table) e).Const_eval.number in
   let high = bound msb in
   let low = bound lsb in
   if low <> 0 then fail "packed ranges must end at bit 0, but this one ends at bit %d" low;
@@ -171,6 +213,9 @@ type signal = {
   sig_rtl : string;
   sig_spade : string;
   sig_width : int;
+  sig_length : int option;  (** An internal word array, not a flattened vector. *)
+  sig_variable : bool;
+
   sig_role : role;
   sig_comments : string list;
 }
@@ -183,6 +228,7 @@ type scope = {
   sc_spade_names : (string, unit) Hashtbl.t;
   sc_elements : (string, bool array) Hashtbl.t;  (** Vectors driven bit by bit, and the bits driven. *)
   sc_whole : (string, unit) Hashtbl.t;  (** Signals driven as a whole. *)
+  sc_clocks : string list;
 }
 
 (* One let or one instance, with the Spade names it defines and the names it reads. *)
@@ -206,12 +252,17 @@ let find_signal (scope : scope) (name : string) : signal =
   | Some signal -> signal
   | None -> fail "%s is not declared" name
 
-let declare (scope : scope) ~(rtl : string) ~(width : int) ~(role : role) ~(comments : string list) : unit =
+let declare (scope : scope) ?(length = None) ?(variable = true) ?(two_state = false)
+    ~(rtl : string) ~(width : int) ~(role : role) ~(comments : string list) () : unit =
+  if two_state && scope.sc_clocks <> [] then
+    fail "bit signal %s in a sequential module requires unsupported two-state coercion and zero initialisation" rtl;
   if Hashtbl.mem scope.sc_signals rtl then fail "%s is declared twice" rtl;
   let spade = spade_name rtl in
   if Hashtbl.mem scope.sc_spade_names spade then fail "%s is already a name in the Spade output" spade;
   let signal =
-    { sig_rtl = rtl; sig_spade = spade; sig_width = width; sig_role = role; sig_comments = source_comments comments }
+    { sig_rtl = rtl; sig_spade = spade; sig_width = width; sig_length = length;
+      sig_variable = variable;
+      sig_role = role; sig_comments = source_comments comments }
   in
   Hashtbl.replace scope.sc_signals rtl signal;
   Hashtbl.replace scope.sc_spade_names spade ();
@@ -225,16 +276,43 @@ let declare_port (scope : scope) (port : port) : unit =
     | Inout -> fail "inout port %s is not supported yet" port.pname
   in
   let width = packed_width scope.sc_ctx scope.sc_constants (Some port.ptype) in
-  declare scope ~rtl:port.pname ~width ~role ~comments:port.port_comments
+  declare scope ~two_state:(port.ptype.base = Bit) ~rtl:port.pname ~width ~role
+    ~comments:port.port_comments ()
+
+let array_length scope dimension =
+  let integer e = (eval_constant (lookup_constant scope.sc_ctx scope.sc_constants) e).Const_eval.number in
+  let length =
+    match dimension with
+    | Count n -> integer n
+    | Range (high, low) ->
+        if integer low <> 0 then fail "array ranges must end at index 0";
+        integer high + 1
+  in
+  if length < 1 || length > 1024 then fail "array length must be in 1 to 1024";
+  length
 
 let declare_decl (scope : scope) (decl : decl) : unit =
   match decl.kind with
   | Wire | Var ->
-      if decl.unpacked <> [] then fail "%s is an unpacked array, which is not supported yet" decl.name;
       if decl.kind = Var && decl.init <> None then
         fail "%s is initialised in its declaration; use a continuous assign instead" decl.name;
-      let width = packed_width scope.sc_ctx scope.sc_constants decl.dtype in
-      declare scope ~rtl:decl.name ~width ~role:Net_signal ~comments:decl.comments
+      let dtype, length =
+        match (decl.dtype, decl.unpacked) with
+        | Some dtype, [] -> (
+            match dtype.packed with
+            | [ outer; inner ] ->
+                (Some { dtype with packed = [ inner ] }, Some (array_length scope outer))
+            | _ -> (decl.dtype, None))
+        | _, [ dimension ] -> (decl.dtype, Some (array_length scope dimension))
+        | _, [] -> (decl.dtype, None)
+        | _ -> fail "%s has more than one unpacked dimension" decl.name
+      in
+      if length <> None && (decl.kind <> Var || decl.init <> None) then
+        fail "array %s must be an uninitialised variable" decl.name;
+      let width = packed_width scope.sc_ctx scope.sc_constants dtype in
+      let two_state = match dtype with Some dtype -> dtype.base = Bit | None -> false in
+      declare scope ~length ~variable:(decl.kind = Var) ~two_state ~rtl:decl.name ~width ~role:Net_signal
+        ~comments:decl.comments ()
   | Param -> fail "parameter %s in a module body is not supported yet" decl.name
   | Local_param -> ()
   | Genvar -> fail "genvar %s is not supported yet" decl.name
@@ -278,6 +356,7 @@ let mark_elements (scope : scope) (items : item list) : unit =
           | None -> ()
           | Some name ->
               let signal = find_signal scope name in
+              if signal.sig_length <> None then fail "continuous array writes are not supported";
               if signal.sig_width > 1 && not (Hashtbl.mem scope.sc_elements name) then begin
                 for bit = 0 to signal.sig_width - 1 do
                   let element = element_name signal bit in
@@ -296,6 +375,8 @@ let rec references (e : Ir.expr) : string list =
   match e with
   | Ir.Lit _ -> []
   | Ir.Ref name -> [ name ]
+  | Ir.Index (name, index) -> name :: references index
+  | Ir.Array values -> List.concat_map references values
   | Ir.Unop (_, operand) -> references operand
   | Ir.Binop (_, left, right) | Ir.Concat (left, right) -> references left @ references right
   | Ir.Mux (condition, when_true, when_false) ->
@@ -330,7 +411,23 @@ let concatenate (items : (Ir.expr * Ir.ty) list) : Ir.expr * Ir.ty =
       (nest bits, Ir.Uint total)
 
 let constant_index (scope : scope) (e : expr) : int =
-  (Const_eval.eval (lookup_constant scope.sc_ctx scope.sc_constants) e).Const_eval.number
+  (eval_constant (lookup_constant scope.sc_ctx scope.sc_constants) e).Const_eval.number
+
+let rec is_constant scope = function
+  | Name name -> not (Hashtbl.mem scope.sc_signals name)
+  | Number _ -> true
+  | Unary (_, e) | Cast (_, e) -> is_constant scope e
+  | Binary (_, a, b) -> is_constant scope a && is_constant scope b
+  | Call (_, args) -> List.for_all (is_constant scope) args
+  | String_lit _ | Index _ | Part _ | Indexed _ | Conditional _ | Concat _ | Replicate _ -> false
+
+let index_width length =
+  let rec bits n = if n <= 0 then 0 else 1 + bits (n lsr 1) in
+  bits (length - 1)
+
+let data_signal scope name =
+  if List.mem name scope.sc_clocks then fail "clock %s cannot be used as data" name;
+  find_signal scope name
 
 let rec lower (scope : scope) (e : expr) : Ir.expr * Ir.ty =
   match e with
@@ -352,12 +449,18 @@ let rec lower (scope : scope) (e : expr) : Ir.expr * Ir.ty =
   | Conditional (condition, when_true, when_false) -> conditional scope condition when_true when_false
   | Concat items -> concatenate (List.map (lower scope) items)
   | Replicate (count, items) -> replicate scope count items
-  | Cast _ -> fail "size and sign casts are not supported yet"
+  | Cast (Cast_size _, _) when is_constant scope e ->
+      let value = eval_constant (lookup_constant scope.sc_ctx scope.sc_constants) e in
+      literal (Option.get value.Const_eval.width) value.Const_eval.number
+  | Cast ((Cast_size _ | Cast_signed | Cast_unsigned), _) -> fail "only constant size casts are supported"
   | Call (name, _) -> fail "%s is not supported yet" name
 
 and reference (scope : scope) (name : string) : Ir.expr * Ir.ty =
   match Hashtbl.find_opt scope.sc_signals name with
-  | Some signal -> (Ir.Ref signal.sig_spade, ty_of_width signal.sig_width)
+  | Some _ ->
+      let signal = data_signal scope name in
+      if signal.sig_length <> None then fail "whole-array values are not supported: %s" name;
+      (Ir.Ref signal.sig_spade, ty_of_width signal.sig_width)
   | None -> (
       match constant_in scope.sc_ctx scope.sc_constants name with
       | None -> fail "%s is not declared" name
@@ -369,17 +472,41 @@ and reference (scope : scope) (name : string) : Ir.expr * Ir.ty =
 (* A bit of a vector is a shift and a mask, since Spade does not index a uint. A bit of an
    element-driven vector is that bit's own let. *)
 and bit_select (scope : scope) (name : string) (index : expr) : Ir.expr * Ir.ty =
-  let signal = find_signal scope name in
-  let bit = constant_index scope index in
-  if bit < 0 || bit >= signal.sig_width then
-    fail "bit %d is outside %s, which is %d bits wide" bit name signal.sig_width;
-  let width = signal.sig_width in
-  if Hashtbl.mem scope.sc_elements name then (Ir.Ref (element_name signal bit), Ir.Bool)
-  else if width = 1 then (Ir.Ref signal.sig_spade, Ir.Bool)
-  else
-    let shifted = Ir.Binop (Ir.Shift_right, Ir.Ref signal.sig_spade, Ir.Lit (Ir.Uint width, bit)) in
-    let masked = Ir.Binop (Ir.Bit_and, shifted, Ir.Lit (Ir.Uint width, 1)) in
-    (Ir.Binop (Ir.Not_equal, masked, Ir.Lit (Ir.Uint width, 0)), Ir.Bool)
+  let signal = data_signal scope name in
+  match signal.sig_length with
+  | Some length ->
+      let index, _ = array_index scope name length index in
+      (Ir.Index (signal.sig_spade, index), ty_of_width signal.sig_width)
+  | None ->
+      let bit = constant_index scope index in
+      if bit < 0 || bit >= signal.sig_width then
+        fail "bit %d is outside %s, which is %d bits wide" bit name signal.sig_width;
+      let width = signal.sig_width in
+      if Hashtbl.mem scope.sc_elements name then (Ir.Ref (element_name signal bit), Ir.Bool)
+      else if width = 1 then (Ir.Ref signal.sig_spade, Ir.Bool)
+      else
+        let shifted = Ir.Binop (Ir.Shift_right, Ir.Ref signal.sig_spade, Ir.Lit (Ir.Uint width, bit)) in
+        let masked = Ir.Binop (Ir.Bit_and, shifted, Ir.Lit (Ir.Uint width, 1)) in
+        (Ir.Binop (Ir.Not_equal, masked, Ir.Lit (Ir.Uint width, 0)), Ir.Bool)
+
+and array_index scope name length index =
+  let width = index_width length in
+  if is_constant scope index then begin
+    let index = constant_index scope index in
+    if index < 0 || index >= length then fail "index %d is outside array %s" index name;
+    (Ir.Lit (Ir.Uint width, index), Some index)
+  end else begin
+    if length land (length - 1) <> 0 then
+      fail "dynamic indexing of %s requires a power-of-two array length" name;
+    if length = 1 then fail "dynamic indexing of a one-word array is not supported";
+    let value, ty = lower scope index in
+    if width_of_ty ty <> width then
+      fail "index of %s must be %d bits wide" name width;
+    let value =
+      if ty = Ir.Bool then Ir.Mux (value, Ir.Lit (Ir.Uint 1, 1), Ir.Lit (Ir.Uint 1, 0)) else value
+    in
+    (value, None)
+  end
 
 and unary (scope : scope) (operator : string) (operand : expr) : Ir.expr * Ir.ty =
   let value, ty = lower scope operand in
@@ -471,6 +598,7 @@ let claim_whole (scope : scope) (signal : signal) : unit =
 
 let whole_driver (scope : scope) (name : string) (rhs : expr) (comments : string list) : pending =
   let signal = find_signal scope name in
+  if signal.sig_length <> None then fail "continuous array writes are not supported";
   claim_whole scope signal;
   let ty = ty_of_width signal.sig_width in
   let value = checked_value scope name ty rhs in
@@ -527,9 +655,21 @@ let assignment (scope : scope) (lhs : expr) (rhs : expr) (comments : string list
   | Replicate _ | Cast _ | Call _ ->
       fail "only a plain name, or one bit of a plain name, can be assigned"
 
+let rec clock_names items =
+  List.concat_map
+    (function
+      | Always_ff_item { clock; _ } -> [ clock ]
+      | Generate_for_item { body; _ } | Generate_block_item { body; _ } -> clock_names body
+      | Generate_if_item { then_branch; else_branch; _ } ->
+          clock_names then_branch.branch_body
+          @ (match else_branch with None -> [] | Some branch -> clock_names branch.branch_body)
+      | Decl_item _ | Assign_item _ | Always_comb_item _ | Instance_item _ | System_item _ -> [])
+    items
+
 let child_ports (ctx : context) (child : module_def) : child_port list =
-  if child.mparams <> [] then fail "module %s has parameters, which are not supported yet" child.mname;
-  let table = constant_table ctx (local_params child.mitems) in
+  if clock_names child.mitems <> [] then
+    fail "instances of sequential module %s are not supported" child.mname;
+  let table = constant_table ctx (child.mparams @ local_params child.mitems) in
   List.map
     (fun (port : port) ->
       {
@@ -580,6 +720,7 @@ let instance_driver (scope : scope) (comments : string list) (module_name : stri
               | None -> fail "output %s of %s must be connected to a plain net" port.cp_rtl module_name
               | Some net ->
                   let signal = find_signal scope net in
+                  if signal.sig_length <> None then fail "array instance connections are not supported";
                   if signal.sig_width <> port.cp_width then
                     fail "output %s of %s is %d bits wide, but %s is %d bits" port.cp_rtl module_name
                       port.cp_width net signal.sig_width;
@@ -617,12 +758,173 @@ let drive_items (scope : scope) (items : item list) : pending list =
       | Assign_item { comments; lhs; rhs; _ } -> [ assignment scope lhs rhs comments ]
       | Instance_item { comments; module_name; parameters; connections; _ } ->
           [ instance_driver scope comments module_name parameters connections ]
-      | Always_ff_item _ -> fail "always_ff blocks are not supported yet"
+      | Always_ff_item _ | Generate_for_item _ -> []
       | Always_comb_item _ -> fail "always_comb blocks are not supported yet"
-      | Generate_for_item _ | Generate_if_item _ | Generate_block_item _ ->
-          fail "generate blocks are not supported yet"
+      | Generate_if_item _ | Generate_block_item _ ->
+          fail "generate blocks other than clocked for loops are not supported"
       | System_item _ -> fail "system tasks in a module body are not supported yet")
     items
+
+type register = {
+  state_signal : signal;
+  state_clock : string;
+  state_comments : string list;
+  state_next : Ir.expr array;
+  state_owners : int option array;
+}
+
+(* Each RHS and condition is lowered against the unchanged signal scope. Only next-state
+   expressions are updated, in source order: later NBAs win, while every read sees old state.
+   Different processes may own disjoint constant words, never overlapping or dynamic words. *)
+let sequential_drivers scope items =
+  let states = Hashtbl.create 8 in
+  let order = ref [] in
+  let process_id = ref 0 in
+  let state_for signal clock comments =
+    match Hashtbl.find_opt states signal.sig_rtl with
+    | Some state -> state
+    | None ->
+        claim_whole scope signal;
+        let count = Option.value signal.sig_length ~default:1 in
+        let state =
+          { state_signal = signal; state_clock = spade_name clock;
+            state_comments = signal.sig_comments @ source_comments comments;
+            state_next = Array.init count (fun index ->
+                match signal.sig_length with
+                | None -> Ir.Ref signal.sig_spade
+                | Some length ->
+                    Ir.Index (signal.sig_spade, Ir.Lit (Ir.Uint (index_width length), index)));
+            state_owners = Array.make count None }
+        in
+        Hashtbl.add states signal.sig_rtl state;
+        order := state :: !order;
+        state
+  in
+  let conjunction a b =
+    if a = Ir.Lit (Ir.Bool, 1) then b else Ir.Binop (Ir.Logic_and, a, b)
+  in
+  let process local_scope clock comments body =
+    incr process_id;
+    let id = !process_id in
+    let rec notes = function
+      | Comment_stmt comments -> source_comments comments
+      | Block { body; _ } -> List.concat_map notes body
+      | If (_, yes, no) -> List.concat_map notes (yes @ no)
+      | Assign _ | Case _ | For _ | System_stmt _ | Null_stmt -> []
+    in
+    let comments = comments @ List.concat_map notes body in
+    let rec statements guard body = List.iter (statement guard) body
+    and statement guard = function
+      | Assign { nonblocking = false; _ } -> fail "blocking assignments in always_ff are not supported"
+      | Assign { lhs; rhs; nonblocking = true } ->
+          let signal, selection =
+            match lhs with
+            | Name name ->
+                let signal = data_signal local_scope name in
+                if signal.sig_length <> None then fail "whole-array writes are not supported: %s" name;
+                (signal, None)
+            | Index (Name name, index) ->
+                let signal = data_signal local_scope name in
+                (match signal.sig_length with
+                | None -> fail "partial scalar writes in always_ff are not supported: %s" name
+                | Some length -> (signal, Some (array_index local_scope name length index)))
+            | Number _ | String_lit _ | Index _ | Part _ | Indexed _ | Unary _ | Binary _
+            | Conditional _ | Concat _ | Replicate _ | Cast _ | Call _ ->
+                fail "always_ff targets must be whole scalars or whole array words"
+          in
+          if not signal.sig_variable then fail "always_ff cannot drive wire %s" signal.sig_rtl;
+
+          let value = checked_value local_scope signal.sig_rtl (ty_of_width signal.sig_width) rhs in
+          let state = state_for signal clock comments in
+          let update index condition =
+            (match state.state_owners.(index) with
+            | Some owner when owner <> id ->
+                fail "%s has overlapping always_ff drivers" signal.sig_rtl
+            | _ -> state.state_owners.(index) <- Some id);
+            state.state_next.(index) <-
+              (if condition = Ir.Lit (Ir.Bool, 1) then value
+               else Ir.Mux (condition, value, state.state_next.(index)))
+          in
+          (match selection with
+          | None -> update 0 guard
+          | Some (_, Some index) -> update index guard
+          | Some (address, None) ->
+              let width = index_width (Array.length state.state_next) in
+              Array.iteri
+                (fun index _ ->
+                  let selected = Ir.Binop (Ir.Equal, address, Ir.Lit (Ir.Uint width, index)) in
+                  update index (conjunction guard selected))
+                state.state_next)
+      | If (condition, yes, no) ->
+          let condition = checked_value local_scope "always_ff condition" Ir.Bool condition in
+          statements (conjunction guard condition) yes;
+          statements (conjunction guard (Ir.Unop (Ir.Logic_not, condition))) no
+      | Block { decls = []; body; _ } -> statements guard body
+      | Block _ -> fail "local declarations in always_ff are not supported"
+      | Null_stmt | Comment_stmt _ -> ()
+      | Case _ -> fail "case statements in always_ff are not supported"
+      | For _ -> fail "procedural loops in always_ff are not supported"
+      | System_stmt _ -> fail "system tasks in always_ff are not supported"
+    in
+    statements (Ir.Lit (Ir.Bool, 1)) body
+  in
+  List.iter
+    (function
+      | Always_ff_item { clock; comments; body; _ } -> process scope clock comments body
+      | Generate_for_item { genvar; start; condition; step; body; comments; _ } ->
+          if Hashtbl.mem scope.sc_signals genvar || Hashtbl.mem scope.sc_constants genvar then
+            fail "generate variable %s shadows an existing name" genvar;
+          let stop =
+            match condition with
+            | Binary ("<", Name variable, stop)
+              when variable = genvar && step = (Name genvar, Binary ("+", Name genvar, Number "1")) ->
+                constant_index scope stop
+            | Number _ | String_lit _ | Name _ | Index _ | Part _ | Indexed _ | Unary _ | Binary _
+            | Conditional _ | Concat _ | Replicate _ | Cast _ | Call _ ->
+                fail "generate loops require constant bounds, <, and a unit increment"
+          in
+          let start = constant_index scope start in
+          if start < 0 || stop < start || stop - start > 1024 then
+            fail "generate loops require 0 to 1024 ascending iterations";
+          List.iter
+            (function Always_ff_item _ -> ()
+            | Decl_item _ | Assign_item _ | Always_comb_item _ | Instance_item _ | Generate_for_item _
+            | Generate_if_item _ | Generate_block_item _ | System_item _ ->
+                fail "generate loop bodies must contain only always_ff processes")
+            body;
+          for index = start to stop - 1 do
+            let constants = Hashtbl.copy scope.sc_constants in
+            Hashtbl.add constants genvar (lazy { Const_eval.number = index; width = None });
+            let local_scope = { scope with sc_constants = constants } in
+            List.iter
+              (function
+                | Always_ff_item { clock; comments = inner; body; _ } ->
+                    process local_scope clock (if index = start then comments @ inner else []) body
+                | Decl_item _ | Assign_item _ | Always_comb_item _ | Instance_item _ | Generate_for_item _
+                | Generate_if_item _ | Generate_block_item _ | System_item _ -> assert false)
+              body
+          done
+      | Decl_item _ | Assign_item _ | Always_comb_item _ | Instance_item _
+      | Generate_if_item _ | Generate_block_item _ | System_item _ -> ())
+    items;
+  let states = List.rev !order in
+  let drivers =
+    List.map
+      (fun state ->
+        let signal = state.state_signal in
+        let value =
+          match signal.sig_length with
+          | None -> state.state_next.(0)
+          | Some _ -> Ir.Array (Array.to_list state.state_next)
+        in
+        { pending_produces = []; pending_reads = references value;
+          pending_stmt = Ir.Reg
+            { Ir.reg_comments = state.state_comments; reg_name = signal.sig_spade;
+              reg_clock = state.state_clock; reg_ty = ty_of_width signal.sig_width;
+              reg_length = signal.sig_length; reg_value = value } })
+      states
+  in
+  (drivers, List.map (fun state -> state.state_signal.sig_spade) states)
 
 (* A vector driven bit by bit is one concat of its bit lets, after every bit is checked to be
    driven. *)
@@ -733,6 +1035,8 @@ let inline_aliases (outputs : string list) (body : Ir.stmt list) : Ir.stmt list 
     | Ir.Mux (condition, when_true, when_false) ->
         Ir.Mux (substitute condition, substitute when_true, substitute when_false)
     | Ir.Concat (high, low) -> Ir.Concat (substitute high, substitute low)
+    | Ir.Index (name, index) -> Ir.Index (name, substitute index)
+    | Ir.Array values -> Ir.Array (List.map substitute values)
   in
   List.filter_map
     (fun (stmt : Ir.stmt) ->
@@ -744,9 +1048,13 @@ let inline_aliases (outputs : string list) (body : Ir.stmt list) : Ir.stmt list 
               Hashtbl.replace aliases def.Ir.let_name source;
               carried := !carried @ def.Ir.let_comments;
               None
-          | Ir.Lit _ | Ir.Ref _ | Ir.Unop _ | Ir.Binop _ | Ir.Mux _ | Ir.Concat _ ->
+          | Ir.Lit _ | Ir.Ref _ | Ir.Unop _ | Ir.Binop _ | Ir.Mux _ | Ir.Concat _ | Ir.Index _ | Ir.Array _ ->
               Some
                 (Ir.Let { def with Ir.let_comments = keep def.Ir.let_comments; let_value = value }))
+      | Ir.Reg def ->
+          Some
+            (Ir.Reg { def with Ir.reg_comments = keep def.Ir.reg_comments;
+                               reg_value = substitute def.Ir.reg_value })
       | Ir.Let_inst def ->
           Some
             (Ir.Let_inst
@@ -759,26 +1067,38 @@ let inline_aliases (outputs : string list) (body : Ir.stmt list) : Ir.stmt list 
 
 let module_ir (ctx : context) (m : module_def) : Ir.modul =
   located m.mname (fun () ->
-      if m.mparams <> [] then fail "module parameters are not supported yet";
       if List.mem m.mname reserved_words then fail "%s is a Spade keyword and cannot be a module name" m.mname;
+      let clocks = List.sort_uniq String.compare (clock_names m.mitems) in
+      if List.length clocks > 1 then fail "multiple clocks are not supported";
       let scope =
         {
           sc_ctx = ctx;
-          sc_constants = constant_table ctx (local_params m.mitems);
+          sc_constants = constant_table ctx (m.mparams @ local_params m.mitems);
           sc_signals = Hashtbl.create 16;
           sc_order = ref [];
           sc_spade_names = Hashtbl.create 16;
           sc_elements = Hashtbl.create 4;
           sc_whole = Hashtbl.create 16;
+          sc_clocks = clocks;
         }
       in
       List.iter (declare_port scope) m.mports;
       declare_items scope m.mitems;
+      List.iter
+        (fun name ->
+          let signal = find_signal scope name in
+          if signal.sig_role <> Input_signal || signal.sig_width <> 1 || signal.sig_length <> None then
+            fail "clock %s must be a one-bit input port" name)
+        clocks;
       mark_elements scope m.mitems;
       (* The element drivers must be recorded before the vectors they complete are checked. *)
       let drivers = drive_items scope m.mitems in
-      let pendings = drivers @ element_units scope in
-      let is_driven spade = List.exists (fun pending -> List.mem spade pending.pending_produces) pendings in
+      let sequential, registers = sequential_drivers scope m.mitems in
+      let pendings = drivers @ element_units scope @ sequential in
+      let is_driven spade =
+        List.mem spade registers
+        || List.exists (fun pending -> List.mem spade pending.pending_produces) pendings
+      in
       let ports direction = List.filter (fun (port : port) -> port.direction = direction) m.mports in
       let inputs =
         List.map
@@ -803,7 +1123,7 @@ let module_ir (ctx : context) (m : module_def) : Ir.modul =
         (fun (arg : Ir.arg) ->
           if not (is_driven arg.Ir.arg_name) then fail "output %s is never driven" arg.Ir.arg_name)
         outputs;
-      let body = schedule (List.map (fun (arg : Ir.arg) -> arg.Ir.arg_name) inputs) pendings in
+      let body = schedule (registers @ List.map (fun (arg : Ir.arg) -> arg.Ir.arg_name) inputs) pendings in
       let body = inline_aliases (List.map (fun (arg : Ir.arg) -> arg.Ir.arg_name) outputs) body in
       {
         Ir.mod_name = m.mname;

@@ -2,10 +2,11 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
 
 (* One elaborated module: every name is the name the output uses, every expression has a width
-   the elaborator has already checked, and the statements are in dependency order. The emitters
-   print this form and check nothing themselves. *)
+   the elaborator has already checked, and the statements are in dependency order. Register
+   outputs are dependency roots: reads of them always mean the old state, not the next value. *)
 
-(* [Bool] is one bit. [Uint n] is a vector of [n >= 2] bits, so a one-bit value is always [Bool]. *)
+(* Scalar signals use [Bool] for one bit and [Uint n] for wider vectors. Internal literals may
+   also use [Uint 1] for concat/index operands, or [Uint 0] to index a one-word Spade array. *)
 type ty =
   | Bool
   | Uint of int
@@ -31,6 +32,8 @@ type expr =
   | Binop of binop * expr * expr
   | Mux of expr * expr * expr  (** [Mux (condition, when_true, when_false)] *)
   | Concat of expr * expr  (** The first operand holds the high bits. *)
+  | Index of string * expr  (** A word of an internal register array. *)
+  | Array of expr list  (** Register-array next state, in increasing index order. *)
 
 type let_def = {
   let_comments : string list;
@@ -46,9 +49,19 @@ type inst_def = {
   inst_args : (string * expr) list;  (** Named arguments, in the entity's port order. *)
 }
 
+type reg_def = {
+  reg_comments : string list;
+  reg_name : string;
+  reg_clock : string;
+  reg_ty : ty;  (** Scalar type, or the element type when [reg_length] is present. *)
+  reg_length : int option;
+  reg_value : expr;
+}
+
 type stmt =
   | Let of let_def
   | Let_inst of inst_def
+  | Reg of reg_def
 
 type arg = {
   arg_name : string;

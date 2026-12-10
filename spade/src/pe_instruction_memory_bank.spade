@@ -1,0 +1,14 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+entity pe_instruction_memory_bank(
+    clk: clock,
+    write_enable: bool,
+    write_address: uint<3>,
+    write_data: uint<16>,
+    read_address: uint<3>,
+) -> uint<16> {
+    decl words;
+    let read_data: uint<16> = words[read_address];
+    reg(clk) words: [uint<16>; 8] = [(if (write_enable && (write_address == 0u3)) { write_data } else { words[0u3] }), (if (write_enable && (write_address == 1u3)) { write_data } else { words[1u3] }), (if (write_enable && (write_address == 2u3)) { write_data } else { words[2u3] }), (if (write_enable && (write_address == 3u3)) { write_data } else { words[3u3] }), (if (write_enable && (write_address == 4u3)) { write_data } else { words[4u3] }), (if (write_enable && (write_address == 5u3)) { write_data } else { words[5u3] }), (if (write_enable && (write_address == 6u3)) { write_data } else { words[6u3] }), (if (write_enable && (write_address == 7u3)) { write_data } else { words[7u3] })];
+    read_data
+}

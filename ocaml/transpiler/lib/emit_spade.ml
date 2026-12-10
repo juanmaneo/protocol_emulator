@@ -30,6 +30,8 @@ let rec expr_text (e : Ir.expr) : string =
   | Ir.Lit (Ir.Bool, value) -> invalid_arg (Printf.sprintf "a bool literal cannot be %d" value)
   | Ir.Lit (Ir.Uint width, value) -> Printf.sprintf "%du%d" value width
   | Ir.Ref name -> name
+  | Ir.Index (name, index) -> Printf.sprintf "%s[%s]" name (expr_text index)
+  | Ir.Array values -> "[" ^ String.concat ", " (List.map expr_text values) ^ "]"
   | Ir.Unop (Ir.Bit_not, operand) -> Printf.sprintf "(~%s)" (expr_text operand)
   | Ir.Unop (Ir.Logic_not, operand) -> Printf.sprintf "(!%s)" (expr_text operand)
   | Ir.Binop (operator, left, right) ->
@@ -82,6 +84,7 @@ let stmt_comments (stmt : Ir.stmt) : string list =
   match stmt with
   | Ir.Let def -> def.Ir.let_comments
   | Ir.Let_inst def -> def.Ir.inst_comments
+  | Ir.Reg def -> def.Ir.reg_comments
 
 let stmt_lines (stmt : Ir.stmt) : string list =
   let code =
@@ -92,6 +95,14 @@ let stmt_lines (stmt : Ir.stmt) : string list =
     | Ir.Let_inst def ->
         Printf.sprintf "%slet %s = inst %s(%s);" indent (binding_text def.Ir.inst_results)
           def.Ir.inst_entity (arguments_text def.Ir.inst_args)
+    | Ir.Reg def ->
+        let ty =
+          match def.Ir.reg_length with
+          | None -> ty_text def.Ir.reg_ty
+          | Some length -> Printf.sprintf "[%s; %d]" (ty_text def.Ir.reg_ty) length
+        in
+        Printf.sprintf "%sreg(%s) %s: %s = %s;" indent def.Ir.reg_clock def.Ir.reg_name ty
+          (expr_text def.Ir.reg_value)
   in
   comment_block indent (stmt_comments stmt) @ [ code ]
 
@@ -104,9 +115,10 @@ let body_lines (stmts : Ir.stmt list) : string list =
          if index > 0 && stmt_comments stmt <> [] then "" :: lines else lines)
        stmts)
 
-let argument_lines (arg : Ir.arg) : string list =
+let argument_lines clocks (arg : Ir.arg) : string list =
+  let ty = if List.mem arg.Ir.arg_name clocks then "clock" else ty_text arg.Ir.arg_ty in
   comment_block indent arg.Ir.arg_comments
-  @ [ Printf.sprintf "%s%s: %s," indent arg.Ir.arg_name (ty_text arg.Ir.arg_ty) ]
+  @ [ Printf.sprintf "%s%s: %s," indent arg.Ir.arg_name ty ]
 
 let return_text (outputs : Ir.arg list) : string =
   match outputs with
@@ -125,11 +137,19 @@ let result_text (outputs : Ir.arg list) : string =
       "(" ^ String.concat ", " (List.map (fun (output : Ir.arg) -> output.Ir.arg_name) outputs) ^ ")"
 
 let module_text (m : Ir.modul) : string =
+  let registers =
+    List.filter_map (function Ir.Reg def -> Some def | Ir.Let _ | Ir.Let_inst _ -> None) m.Ir.mod_body
+  in
+  let clocks = List.map (fun def -> def.Ir.reg_clock) registers in
+  let declarations =
+    List.map (fun def -> Printf.sprintf "%sdecl %s;" indent def.Ir.reg_name) registers
+  in
   let lines =
     comment_block "" m.Ir.mod_comments
     @ [ Printf.sprintf "entity %s(" m.Ir.mod_name ]
-    @ List.concat_map argument_lines m.Ir.mod_inputs
+    @ List.concat_map (argument_lines clocks) m.Ir.mod_inputs
     @ [ Printf.sprintf ") -> %s {" (return_text m.Ir.mod_outputs) ]
+    @ declarations
     @ body_lines m.Ir.mod_body
     @ [ indent ^ result_text m.Ir.mod_outputs; "}" ]
   in

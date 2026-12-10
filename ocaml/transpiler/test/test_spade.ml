@@ -222,18 +222,7 @@ endmodule
 (* Each error is named by the module it stops, so that the message says where to look. *)
 let error_cases =
   [
-    ( "an always_ff block is an error",
-      {|module n_ff (input logic clk, input logic d, output logic q);
-  always_ff @(posedge clk) q <= d;
-endmodule
-|},
-      "module n_ff: always_ff blocks are not supported yet" );
-    ( "a module parameter is an error",
-      {|module n_param #(parameter int N = 4) (input logic [N-1:0] a, output logic [N-1:0] y);
-  assign y = a;
-endmodule
-|},
-      "module n_param: module parameters are not supported yet" );
+
     ( "a combinational loop is an error",
       {|module n_loop (output logic y);
   assign y = ~y;
@@ -335,7 +324,234 @@ endmodule
       "module n_twice is defined more than once" );
   ]
 
+(* Small executable checks of next-state IR, independent of Spade's text syntax. The external
+   four-state RTL cosimulation also checks uninitialised words and uninitialised output holds. *)
+type value = Bits of int | Words of int array
+
+let bits = function Bits n -> n | Words _ -> failwith "expected a scalar"
+
+let elaborate source =
+  match Transpiler.parse ~file:"memory_test" source with
+  | Error message -> failwith message
+  | Ok units ->
+      let context = Elab.context units in
+      match Transpiler.modules_of units with
+      | [ m ] -> Elab.module_ir context m
+      | [] | _ :: _ :: _ -> failwith "expected one module"
+
+let rec evaluate env = function
+  | Ir.Lit (_, n) -> Bits n
+  | Ir.Ref name -> List.assoc name env
+  | Ir.Index (name, index) -> (
+      match List.assoc name env with
+      | Words words -> Bits words.(bits (evaluate env index))
+      | Bits _ -> failwith "expected an array")
+  | Ir.Array values -> Words (Array.of_list (List.map (fun e -> bits (evaluate env e)) values))
+  | Ir.Mux (c, yes, no) -> evaluate env (if bits (evaluate env c) <> 0 then yes else no)
+  | Ir.Unop (Ir.Logic_not, e) -> Bits (if bits (evaluate env e) = 0 then 1 else 0)
+  | Ir.Binop (op, a, b) ->
+      let a = bits (evaluate env a) and b = bits (evaluate env b) in
+      Bits (match op with
+      | Ir.Equal -> if a = b then 1 else 0
+      | Ir.Not_equal -> if a <> b then 1 else 0
+      | Ir.Logic_and -> if a <> 0 && b <> 0 then 1 else 0
+      | Ir.Logic_or -> if a <> 0 || b <> 0 then 1 else 0
+      | Ir.Bit_and -> a land b
+      | Ir.Bit_or -> a lor b
+      | Ir.Bit_xor -> a lxor b
+      | Ir.Shift_right -> a lsr b)
+  | Ir.Unop (Ir.Bit_not, _) | Ir.Concat _ -> failwith "not used by these simulation fixtures"
+
+let cycle (m : Ir.modul) state inputs =
+  let env = ref (inputs @ state) and next = ref [] in
+  List.iter
+    (function
+      | Ir.Let def -> env := (def.Ir.let_name, evaluate !env def.Ir.let_value) :: !env
+      | Ir.Reg def -> next := (def.Ir.reg_name, evaluate !env def.Ir.reg_value) :: !next
+      | Ir.Let_inst _ -> failwith "not used by these simulation fixtures")
+    m.Ir.mod_body;
+  !next
+
+let memory_source name depth width =
+  Printf.sprintf
+    {|module %s #(parameter int DEPTH = %d, parameter int BITS = %d)
+(input logic tick, input logic enable, input logic write,
+ input logic [$clog2(DEPTH)-1:0] address, input logic [BITS-1:0] data,
+ output logic [BITS-1:0] result);
+  logic [BITS-1:0] storage [DEPTH];
+  always_ff @(posedge tick) begin
+    if (enable) begin
+      if (write) begin
+        storage[address] <= data;
+        result <= data;
+      end else result <= storage[address];
+    end
+  end
+endmodule
+|} name depth width
+
+let sequential_tests () =
+  let ff = "module flip(input logic tick, input logic d, output logic q); always_ff @(posedge tick) q <= d; endmodule" in
+  check_equal "scalar flip-flop: golden text"
+    "entity flip(\n    tick: clock,\n    d: bool,\n) -> bool {\n    decl q;\n    reg(tick) q: bool = d;\n    q\n}\n"
+    (file_text (emit [ ("flip", ff) ]) "flip.spade");
+  let parameter = {|module param #(parameter int N=5) (input logic [N-1:0] a, output logic [N-1:0] y);
+    assign y=a; endmodule|} in
+  check "default parameters determine widths"
+    (contains (file_text (emit [ ("param", parameter) ]) "param.spade") "a: uint<5>");
+  List.iter
+    (fun (depth, width) ->
+      let name = Printf.sprintf "renamed_%d_%d" depth width in
+      let source = memory_source name depth width in
+      let text = file_text (emit [ (name, source) ]) (name ^ ".spade") in
+      let ty = if width = 1 then "bool" else Printf.sprintf "uint<%d>" width in
+      check (name ^ ": parameter-derived array and clock")
+        (contains text (Printf.sprintf "reg(tick) storage: [%s; %d]" ty depth)
+         && contains text "tick: clock");
+      let m = elaborate source in
+      let state = ref [ ("storage", Words (Array.make depth 0)); ("result", Bits 0) ] in
+      let step enable write address data =
+        state := cycle m !state
+          [ ("enable", Bits enable); ("write", Bits write); ("address", Bits address); ("data", Bits data) ]
+      in
+      for address = 0 to depth - 1 do
+        let data = (address + 1) land ((1 lsl width) - 1) in
+        step 1 1 address data;
+        check (name ^ ": write through") (List.assoc "result" !state = Bits data)
+      done;
+      for address = 0 to depth - 1 do
+        let data = (address + 1) land ((1 lsl width) - 1) in
+        step 1 0 address 0;
+        check (name ^ ": registered read") (List.assoc "result" !state = Bits data);
+        let held = !state in
+        step 0 1 address 0;
+        check (name ^ ": disabled write and output hold") (!state = held)
+      done)
+    [ (2, 1); (4, 7); (8, 13); (64, 16) ];
+  List.iter
+    (fun depth ->
+      let source = Printf.sprintf
+        "module static_words(input logic tick, input logic [4:0] data, output logic [4:0] q); logic [4:0] cells [%d]; always_ff @(posedge tick) cells[%d]<=data; assign q=cells[%d]; endmodule"
+        depth (depth - 1) (depth - 1) in
+      let m = elaborate source in
+      let next = cycle m [("cells", Words (Array.make depth 0))] [("data", Bits 17)] in
+      let expected = Array.make depth 0 in
+      expected.(depth - 1) <- 17;
+      check "constant indexing supports singleton and non-power-of-two arrays"
+        (List.assoc "cells" next = Words expected);
+      if depth = 1 then
+        check "Spade singleton arrays require a zero-bit constant index"
+          (contains (Emit_spade.module_text m) "cells[0u0]"))
+    [1; 3];
+  let priority = elaborate {|module priority_memory
+(input logic tick, input logic a, input logic b, input logic choose,
+ input logic [3:0] first_data, input logic [3:0] last_data, output logic [3:0] q);
+ logic [3:0] cells [2];
+ wire [3:0] old_word = cells[a];
+ always_ff @(posedge tick) begin
+   cells[a] <= first_data;
+   q <= old_word;
+   if (choose) cells[b] <= last_data;
+   else cells[b] <= cells[a];
+ end
+endmodule|} in
+  List.iter (fun a -> List.iter (fun b -> List.iter (fun choose ->
+    let before = [| 3; 6 |] in
+    let expected = Array.copy before in
+    expected.(a) <- 9;
+    expected.(b) <- if choose = 1 then 12 else before.(a);
+    let next = cycle priority [ ("cells", Words before); ("q", Bits 0) ]
+      [ ("a", Bits a); ("b", Bits b); ("choose", Bits choose);
+        ("first_data", Bits 9); ("last_data", Bits 12) ] in
+    check "NBA RHS and aliases read old state, last overlapping write wins"
+      (List.assoc "cells" next = Words expected && List.assoc "q" next = Bits before.(a)))
+    [0; 1]) [0; 1]) [0; 1];
+  let swap = elaborate {|module swap(input logic tick, output logic a, output logic b);
+    always_ff @(posedge tick) a <= b;
+    always_ff @(posedge tick) b <= a;
+    endmodule|} in
+  let next = cycle swap [ ("a", Bits 0); ("b", Bits 1) ] [] in
+  check "register feedback is not a combinational loop"
+    (List.assoc "a" next = Bits 1 && List.assoc "b" next = Bits 0);
+  let bank = elaborate {|module generated #(parameter int N=4)
+    (input logic tick, input logic we, input logic [1:0] wa, input logic [4:0] data,
+     input logic [1:0] ra, output logic [4:0] q);
+    logic [N-1:0][4:0] cells;
+    for(genvar i=0; i<N; i++) begin : word
+      always_ff @(posedge tick) if(we && wa == $clog2(N)'(i)) cells[i] <= data;
+    end
+    assign q = cells[ra]; endmodule|} in
+  let state = ref [ ("cells", Words [|0; 0; 0; 0|]) ] in
+  for address = 0 to 3 do
+    state := cycle bank !state [ ("we", Bits 1); ("wa", Bits address); ("data", Bits (address + 10)); ("ra", Bits 0) ]
+  done;
+  check "generated processes own disjoint packed words"
+    (List.assoc "cells" !state = Words [|10; 11; 12; 13|]);
+  let reject body message =
+    let source = "module rejected(input logic clk, input logic other, input logic en, input logic [1:0] addr, input logic [3:0] data, output logic [3:0] q); "
+      ^ body ^ " endmodule" in
+    check ("reject: " ^ message) (contains (error_of [("rejected", source)]) message)
+  in
+  List.iter (fun (body, message) -> reject body message)
+    [ ("always_ff @(posedge clk) q = data;", "blocking assignments");
+      ("always_ff @(posedge clk) q[0] <= en;", "partial scalar writes");
+      ("always_ff @(posedge clk) q <= data; always_ff @(posedge clk) q <= data;", "overlapping always_ff drivers");
+      ("always_ff @(posedge clk) q <= data; assign q=data;", "two drivers");
+      ("always_ff @(posedge clk) q <= data; always_ff @(posedge other) q <= data;", "multiple clocks");
+      ("always_ff @(posedge en) q <= {4{en}};", "cannot be used as data");
+      ("always_ff @(posedge addr) q <= data;", "must be a one-bit input");
+      ("always_ff @(posedge clk) begin logic tmp; q <= data; end", "local declarations");
+      ("always_ff @(posedge clk) case(en) default: q<=data; endcase", "case statements");
+      ("always_ff @(posedge clk) for(int i=0;i<4;i++) q<=data;", "procedural loops");
+      ("always_ff @(posedge clk) $display(\"x\"); assign q=data;", "system tasks");
+      ("logic [3:0] cells [3]; always_ff @(posedge clk) cells[addr]<=data; assign q=cells[addr];", "power-of-two");
+      ("logic [3:0] cells [1]; always_ff @(posedge clk) cells[en]<=data; assign q=data;", "dynamic indexing of a one-word array");
+      ("logic [3:0] cells [4]; always_ff @(posedge clk) cells[en]<=data; assign q=data;", "index of cells must be 2 bits");
+      ("logic [3:0] cells [4]; always_ff @(posedge clk) cells[4]<=data; assign q=data;", "outside array");
+      ("logic [3:0] cells [4]; always_ff @(posedge clk) cells<=data; assign q=data;", "whole-array writes");
+      ("logic [3:0] cells [4]; assign q=cells;", "whole-array values");
+      ("logic [3:0] cells [4]; assign cells[0]=data; assign q=data;", "continuous array writes");
+      ("logic [3:0] cells [4]; always_ff @(posedge clk) cells[addr]<=data; always_ff @(posedge clk) cells[0]<=data; assign q=data;", "overlapping always_ff drivers");
+      ("logic [3:0] cells [4:1]; assign q=data;", "array ranges must end at index 0");
+      ("logic [3:0] cells [1025]; assign q=data;", "array length");
+      ("logic [3:0] cells [4][4]; assign q=data;", "more than one unpacked dimension");
+      ("logic [3:0] cells [4]; always_ff @(posedge clk) cells[0][0]<=en; assign q=data;", "whole array words");
+      ("logic [3:0] x=4'd0; assign q=x;", "initialised in its declaration");
+      ("wire [3:0] x; always_ff @(posedge clk) x<=data; assign q=x;", "cannot drive wire");
+      ("bit [3:0] x; always_ff @(posedge clk) x<=data; assign q=x;", "unsupported two-state coercion and zero initialisation");
+      ("bit [3:0] x; assign x=q; always_ff @(posedge clk) q<=data;", "unsupported two-state coercion and zero initialisation");
+      ("logic [3:0] x; always_ff @(posedge clk) q<=x;", "read but never driven");
+      ("wire [3:0] x=x & data; always_ff @(posedge clk) q<=x;", "combinational loop");
+      ("always_ff @(posedge clk) q<=en;", "needs a 4-bit value");
+      ("for(genvar i=0;i<4;i++) begin logic x; end assign q=data;", "only always_ff");
+      ("for(genvar i=0;i<4;i=i+2) always_ff @(posedge clk) q<=data;", "unit increment");
+      ("for(genvar i=0;i<4;i++) always_ff @(posedge clk) q<=data;", "overlapping always_ff drivers");
+      ("always_ff @(posedge clk) q<=q & data; assign q[0]=q[0];", "bit by bit and as a whole");
+      ("always_ff @(negedge clk) q<=data;", "posedge");
+      ("always_ff @(posedge clk or posedge en) q<=data;", "expected ')'") ];
+  check "reject sized constant arithmetic overflow in array indices"
+    (contains (error_of [("sized_index", {|module sized_index(input logic clk, input logic d, output logic q);
+      logic cells [4]; always_ff @(posedge clk) cells[2'd3 + 2'd1] <= d; assign q = cells[0]; endmodule|})])
+       "constant arithmetic overflow");
+  check "reject host integer overflow in array lengths"
+    (contains (error_of [("large_array", {|module large_array(input logic clk, input logic d, output logic q);
+      logic cells [(4611686018427387903 * 2) + 4]; always_ff @(posedge clk) cells[0] <= d; assign q = cells[0]; endmodule|})])
+       "constant arithmetic overflow");
+  check "reject negative host multiplication overflow"
+    (contains (error_of [("negative_overflow", {|module negative_overflow(input logic clk, input logic d, output logic q);
+      logic cells [((0 - 4611686018427387903) - 1) * (0 - 1)];
+      always_ff @(posedge clk) cells[0] <= d; assign q = cells[0]; endmodule|})])
+       "constant arithmetic overflow");
+  let child = "module child(input logic clk, input logic d, output logic q); always_ff @(posedge clk) q<=d; endmodule " in
+  check "reject sequential hierarchy until clocks propagate through instance types"
+    (contains (error_of [("hierarchy", child ^ "module top(input logic clk, input logic d, output logic q); child u(.clk(clk),.d(d),.q(q)); endmodule")])
+       "instances of sequential module child");
+  check "reject parameter overrides rather than silently using defaults"
+    (contains (error_of [("override", "module leaf #(parameter int N=4)(input logic [N-1:0] d,output logic [N-1:0] q); assign q=d; endmodule module top(input logic [3:0] d,output logic [3:0] q); leaf #(.N(4)) u(.d(d),.q(q)); endmodule")])
+       "parameter overrides")
+
 let () =
+  sequential_tests ();
   check_equal "carry hop: golden text" carry_hop_expected
     (file_text (emit [ ("pe_carry_hop", carry_hop_source) ]) "pe_carry_hop.spade");
   check_equal "ALU slice: golden text, with fn renamed to alu_fn and the carry hop instanced"
