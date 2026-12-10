@@ -1,0 +1,2 @@
+# check_results output of the make targets, one file per suite
+results*.xml

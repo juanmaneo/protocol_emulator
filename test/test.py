@@ -1,15 +1,25 @@
 # SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 # SPDX-License-Identifier: Apache-2.0
 
-# Runs every examples/*.hex on the Tiny Tapeout wrapper and checks each
-# cycle against the Rust CLI, the reference model. The wrapper is one
-# 32-bit brick, so the CLI runs with `--brick`. The CLI prints
+# Runs every examples/*.hex and test/programs/*.hex on the Tiny Tapeout
+# wrapper, with the four input patterns, and checks it against the Rust
+# CLI, the reference model. The wrapper is one 32-bit brick, so the CLI
+# runs with `--brick`.
+#
+# A program without LD or ST is checked cycle by cycle. The CLI prints
 # `cycle pc pins_out` per cycle and stops at a trap with exit status 1.
-# A program with LD or ST is not compared cycle by cycle, because memory
-# latency is not specified (docs/isa.md section 8). It must not trap.
-# scripts/sv_check.sh checks its events on the 32-bit CPU.
-# The test builds it with `cargo build --locked`, so the CI job needs
-# only a Rust toolchain.
+#
+# A program with LD or ST is checked by events, not cycles, because
+# memory latency is not specified (docs/isa.md section 8). The wrapper
+# shows only pins_out and the trap. So the check compares the pin
+# changes that OUT makes, in order, and the trap. MEMORY_PROGRAMS
+# lists the events that each program's comments promise. The test
+# fails if the Rust events differ from it, or if a memory program is
+# added or dropped without an entry. scripts/sv_check.sh checks the
+# events of each load and store on the 32-bit CPU.
+#
+# The test builds the CLI with `cargo build --locked`, so the CI job
+# needs only a Rust toolchain.
 
 import os
 import subprocess  # noqa: S404  -- fixed argv lists, never a shell
@@ -24,6 +34,7 @@ from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly, RisingEdge
 
 ROOT = Path(__file__).resolve().parent.parent
 EXAMPLES = ROOT / "examples"
+PROGRAMS = Path(__file__).resolve().parent / "programs"
 RUST_CLI = Path(
     os.environ.get(
         "PROTOCOL_EMULATOR",
@@ -34,6 +45,22 @@ CYCLES = 200
 PINS = ["00", "02", "A5", "FF"]
 IMEM_WORDS = 64
 NOP_WORD = 0xE000
+# Rust event window for a memory program. It must cover the whole run.
+EVENT_CYCLES = 2000
+# Wrapper cycles allowed for the pin changes of a memory program. The
+# brick holds EX for about five clocks per LD or ST, far more than Rust
+# needs. This is a timeout, not a latency assumption.
+EVENT_BUDGET = 20000
+# Cycles to watch after the expected pin changes, for extra output.
+QUIET_CYCLES = 300
+
+# Each program with LD or ST, and the events its comments promise: the
+# OUT values in order, whether it traps, and the ld and st event count.
+MEMORY_PROGRAMS: dict[str, tuple[list[int], bool, int]] = {
+    "mem_rw.hex": ([0x5A, 0xC3], False, 4),
+    "mem_bridges.hex": ([0x44, 0x33, 0x11, 0x5A], False, 9),
+    "mem_repeat.hex": ([0x01, 0x02, 0x03], True, 6),
+}
 
 
 @dataclass(frozen=True)
@@ -88,6 +115,10 @@ def has_memory_op(words: list[int]) -> bool:
     return any(((w >> 15) & 1) and ((w >> 12) & 7) == 7 for w in words)
 
 
+def program_files() -> list[Path]:
+    return sorted([*EXAMPLES.glob("*.hex"), *PROGRAMS.glob("*.hex")])
+
+
 def rust_trace(hex_path: Path, pins: str) -> tuple[list[str], bool]:
     run = subprocess.run(  # noqa: S603  -- argv list, no shell
         [RUST_CLI, "--brick", hex_path, str(CYCLES), pins],
@@ -99,9 +130,55 @@ def rust_trace(hex_path: Path, pins: str) -> tuple[list[str], bool]:
     return run.stdout.splitlines(), run.returncode == 1
 
 
+def rust_events(
+    hex_path: Path, pins: str, cycles: int
+) -> tuple[list[int], bool, int]:
+    run = subprocess.run(  # noqa: S603  -- argv list, no shell
+        [RUST_CLI, "--brick", "--events", hex_path, str(cycles), pins],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode in {0, 1}, f"Rust CLI failed: {run.stderr}"
+    lines = run.stdout.splitlines()
+    outs = [
+        int(line.split()[1], 16) for line in lines if line.startswith("out ")
+    ]
+    trapped = any(line.startswith("trap ") for line in lines)
+    assert (run.returncode == 1) == trapped, (
+        f"{hex_path.name}: exit status {run.returncode} disagrees with the "
+        "trap event"
+    )
+    memory_events = sum(line.startswith(("ld ", "st ")) for line in lines)
+    return outs, trapped, memory_events
+
+
+def pin_changes(outs: list[int]) -> list[int]:
+    # pins_out is 0 after reset, and an OUT of the value already driven
+    # changes nothing, so the wrapper can show only the changes of this
+    # sequence.
+    changes: list[int] = []
+    current = 0
+    for value in outs:
+        if value != current:
+            changes.append(value)
+            current = value
+    return changes
+
+
+def hex_bytes(values: list[int]) -> str:
+    return " ".join(f"{value:02X}" for value in values)
+
+
+def resolved(handle: LogicArrayObject) -> int:
+    value = handle.value
+    assert value.is_resolvable, f"output is {value}, not a resolved value"
+    return int(value)
+
+
 def observe(ports: Ports) -> tuple[int, int, int]:
-    uio = int(ports.uio_out.value)
-    return (uio >> 1) & 1, uio >> 2, int(ports.uo_out.value)
+    uio = resolved(ports.uio_out)
+    return (uio >> 1) & 1, uio >> 2, resolved(ports.uo_out)
 
 
 async def reset_and_load(ports: Ports, words: list[int], pins: str) -> None:
@@ -133,18 +210,11 @@ async def reset_and_load(ports: Ports, words: list[int], pins: str) -> None:
 
 
 async def check_run(
-    ports: Ports, name: str, words: list[int], pins: str
+    ports: Ports, hex_path: Path, words: list[int], pins: str
 ) -> None:
-    expected, rust_trapped = rust_trace(EXAMPLES / name, pins)
+    expected, rust_trapped = rust_trace(hex_path, pins)
     assert rust_trapped or len(expected) == CYCLES, (
-        f"{name} pins={pins}: short Rust trace"
-    )
-    # Memory latency is not specified (docs/isa.md section 8), so the
-    # cycles of a program with LD or ST are not compared. Its trap cycle
-    # depends on that latency too, so Rust must not trap on it here.
-    memory = has_memory_op(words)
-    assert not (memory and rust_trapped), (
-        f"{name}: Rust traps in a program with LD or ST"
+        f"{hex_path.name} pins={pins}: short Rust trace"
     )
     await reset_and_load(ports, words, pins)
 
@@ -154,11 +224,13 @@ async def check_run(
         await ReadOnly()
         trap, pc, pins_out = observe(ports)
         assert not trap, (
-            f"{name} pins={pins}: DUT trapped at cycle {cycle}, Rust did not"
+            f"{hex_path.name} pins={pins}: DUT trapped at cycle {cycle}, "
+            "Rust did not"
         )
         got = f"{cycle} {pc:02X} {pins_out:02X}"
-        assert memory or got == line, (
-            f"{name} pins={pins}: cycle {cycle} DUT {got!r}, Rust {line!r}"
+        assert got == line, (
+            f"{hex_path.name} pins={pins}: cycle {cycle} DUT {got!r}, "
+            f"Rust {line!r}"
         )
         matched += 1
 
@@ -167,11 +239,81 @@ async def check_run(
         await ReadOnly()
         trap, _, _ = observe(ports)
         assert trap, (
-            f"{name} pins={pins}: Rust trapped after cycle {len(expected)}, "
-            "DUT did not"
+            f"{hex_path.name} pins={pins}: Rust trapped after cycle "
+            f"{len(expected)}, DUT did not"
         )
     cocotb.log.info(
-        f"{name} pins={pins}: {matched} cycles checked, trap={rust_trapped}"
+        f"{hex_path.name} pins={pins}: {matched} cycles match, "
+        f"trap={rust_trapped}"
+    )
+
+
+async def watch_pins(
+    ports: Ports,
+    hex_path: Path,
+    pins: str,
+    expected: list[int],
+    *,
+    expect_trap: bool,
+) -> tuple[list[int], bool]:
+    # Returns the DUT's pin changes and whether it trapped. It stops at
+    # the trap, or QUIET_CYCLES after the expected changes.
+    await reset_and_load(ports, load_listing(hex_path), pins)
+    seen: list[int] = []
+    previous = 0
+    quiet = 0
+    for _ in range(EVENT_BUDGET):
+        await RisingEdge(ports.clk)
+        await ReadOnly()
+        trap, _, pins_out = observe(ports)
+        if pins_out != previous:
+            previous = pins_out
+            seen.append(pins_out)
+            assert seen == expected[: len(seen)], (
+                f"{hex_path.name} pins={pins}: pin change {len(seen)} is "
+                f"{pins_out:02X}, Rust expects {hex_bytes(expected)}"
+            )
+        if trap:
+            return seen, True
+        if not expect_trap and seen == expected:
+            quiet += 1
+            if quiet == QUIET_CYCLES:
+                break
+    return seen, False
+
+
+async def check_events(ports: Ports, hex_path: Path, pins: str) -> None:
+    name = hex_path.name
+    outs, rust_trapped, memory_events = rust_events(
+        hex_path, pins, EVENT_CYCLES
+    )
+    got = (outs, rust_trapped, memory_events)
+    want = MEMORY_PROGRAMS[name]
+    assert got == want, (
+        f"{name} pins={pins}: Rust events {hex_bytes(outs)}, "
+        f"trap={rust_trapped}, {memory_events} ld/st; the program's comments "
+        f"give {hex_bytes(want[0])}, trap={want[1]}, {want[2]} ld/st"
+    )
+    later = rust_events(hex_path, pins, 2 * EVENT_CYCLES)[:2]
+    assert later == (outs, rust_trapped), (
+        f"{name} pins={pins}: Rust events change after {EVENT_CYCLES} "
+        "cycles, so the event window is too short"
+    )
+
+    expected = pin_changes(outs)
+    seen, trapped = await watch_pins(
+        ports, hex_path, pins, expected, expect_trap=rust_trapped
+    )
+    assert trapped == rust_trapped, (
+        f"{name} pins={pins}: DUT trap={trapped}, Rust trap={rust_trapped}"
+    )
+    assert seen == expected, (
+        f"{name} pins={pins}: pin changes {hex_bytes(seen)}, "
+        f"Rust expects {hex_bytes(expected)}"
+    )
+    cocotb.log.info(
+        f"{name} pins={pins}: {len(expected)} pin changes match, "
+        f"{memory_events} ld/st, trap={rust_trapped}"
     )
 
 
@@ -183,7 +325,29 @@ async def examples_match_rust_model(dut: HierarchyObject) -> None:
     # Clock.start() runs its own driver task in cocotb 2.x.
     Clock(ports.clk, 10, unit="ns").start()
 
-    for hex_path in sorted(EXAMPLES.glob("*.hex")):
+    for hex_path in program_files():
         words = load_listing(hex_path)
+        if has_memory_op(words):
+            continue
         for pins in PINS:
-            await check_run(ports, hex_path.name, words, pins)
+            await check_run(ports, hex_path, words, pins)
+
+
+@cocotb.test()
+async def memory_programs_match_rust_events(dut: HierarchyObject) -> None:
+    build_rust_cli()
+    assert RUST_CLI.exists(), f"cargo build did not produce {RUST_CLI}"
+    ports = Ports.of(dut)
+    Clock(ports.clk, 10, unit="ns").start()
+
+    memory: dict[str, Path] = {}
+    for hex_path in program_files():
+        if has_memory_op(load_listing(hex_path)):
+            memory[hex_path.name] = hex_path
+    assert set(memory) == set(MEMORY_PROGRAMS), (
+        f"memory programs {sorted(memory)} do not match MEMORY_PROGRAMS "
+        f"{sorted(MEMORY_PROGRAMS)}"
+    )
+    for name in sorted(memory):
+        for pins in PINS:
+            await check_events(ports, memory[name], pins)

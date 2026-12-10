@@ -50,3 +50,29 @@ COCOTB_TEST_MODULES = test
 
 # include cocotb's make rules to take care of the simulator setup
 include $(shell cocotb-config --makefiles)/Makefile.sim
+
+# SRAM macro unit tests (test_sram_macro.py). The stand-in always runs. The PDK model runs when it is
+# installed under target/pdk (scripts/tt_precheck.sh), and then the wrapper suite also runs on it.
+# Each run has its own build directory and results file. The cocotb icarus rule runs check_results
+# on the results file, so a failed test fails make.
+SRAM_TOP = tb_sram_macro
+SRAM_PDK_DIR ?= $(PWD)/../target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog
+SRAM_PDK_FILES := $(wildcard $(SRAM_PDK_DIR)/RM_IHPSG13_1P_64x16_c2.v $(SRAM_PDK_DIR)/RM_IHPSG13_1P_core_behavioral.v)
+
+sram:
+	$(MAKE) sim SIM_BUILD=sim_build/sram_stub TOPLEVEL=$(SRAM_TOP) COCOTB_TEST_MODULES=test_sram_macro COCOTB_RESULTS_FILE=results_sram_stub.xml VERILOG_SOURCES="RM_IHPSG13_1P_64x16_c2_sim.sv tb_sram_macro.sv"
+
+sram-pdk:
+	$(MAKE) sim SIM_BUILD=sim_build/sram_pdk TOPLEVEL=$(SRAM_TOP) COCOTB_TEST_MODULES=test_sram_macro COCOTB_RESULTS_FILE=results_sram_pdk.xml VERILOG_SOURCES="$(SRAM_PDK_FILES) tb_sram_macro.sv"
+
+wrapper-pdk:
+	$(MAKE) sim SIM_BUILD=sim_build/pdk_wrapper COCOTB_RESULTS_FILE=results_pdk_wrapper.xml VERILOG_SOURCES="../scripts/timeunit.sv $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES)) $(SRAM_PDK_FILES) tb.v"
+
+all: sram
+ifeq (2,$(words $(SRAM_PDK_FILES)))
+all: sram-pdk wrapper-pdk
+endif
+
+clean::
+	@$(RM) -r sim_build/sram_stub sim_build/sram_pdk sim_build/pdk_wrapper
+	@$(RM) results_sram_stub.xml results_sram_pdk.xml results_pdk_wrapper.xml

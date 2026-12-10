@@ -1,0 +1,22 @@
+# Assembled from test/programs/mem_bridges.asm with protocol_emulator::asm::assemble. Do not edit.
+C211  # ldi r1, 0x11
+F900  # st r1, 0
+C222  # ldi r1, 0x22
+F920  # st r1, 32
+C233  # ldi r1, 0x33
+F940  # st r1, 64
+C244  # ldi r1, 0x44
+F97F  # st r1, 127
+C255  # ldi r1, 0x55
+F920  # st r1, 32
+F27F  # ld r2, 127
+9400  # out r2
+F340  # ld r3, 64
+9600  # out r3
+F400  # ld r4, 0
+9800  # out r4
+F720  # ld r7, 32
+CC05  # ldi r6, 0x05
+02BE  # add ab, ram, r7, r6
+9C00  # out r6
+8014  # jmp done

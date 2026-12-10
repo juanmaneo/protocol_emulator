@@ -1,0 +1,14 @@
+# Assembled from test/programs/mem_repeat.asm with protocol_emulator::asm::assemble. Do not edit.
+C201  # ldi r1, 0x01
+F905  # st r1, 5
+F205  # ld r2, 5
+9400  # out r2
+C202  # ldi r1, 0x02
+F905  # st r1, 5
+F205  # ld r2, 5
+9400  # out r2
+C203  # ldi r1, 0x03
+F905  # st r1, 5
+F305  # ld r3, 5
+9600  # out r3
+8E00  # .word 0x8E00
