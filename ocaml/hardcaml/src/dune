@@ -6,4 +6,15 @@
  (preprocess
   (per_module
    ((pps ppx_hardcaml) ports)
-   ((pps bisect_ppx --conditional) alu pipeline machine))))
+   ((pps bisect_ppx --conditional)
+    alu
+    pipeline
+    machine
+    bridge
+    brick
+    brick_machine
+    brick_cli
+    matrix
+    etpu
+    serial
+    efpga))))

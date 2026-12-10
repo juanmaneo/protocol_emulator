@@ -77,7 +77,8 @@ let same_as_software ~slices ~seed ~cycles () =
   in
   go 1
 
-(* Runs 40 seeded programs at each slice count from 1 to 4, which covers every datapath width. *)
+(* Runs 40 seeded programs at each slice count from 1 to 4, which covers every datapath width that
+   the software model supports. *)
 let differential () =
   for slices = 1 to 4 do
     for seed = 1 to 40 do
@@ -100,7 +101,11 @@ let cli_trap () =
         [ path; "10" ]);
   with_temp_file ".hex" "C605\nF105\n" (fun path ->
       expect_cli "load refused" ~status:1 ~stdout:""
-        ~stderr:(Printf.sprintf "protocol_emulator: %s: load or store 0xF105 at pc 0x01 is not modelled here, use the Rust emulator\n" path)
+        ~stderr:
+          (Printf.sprintf
+             "protocol_emulator: %s: load or store 0xF105 at pc 0x01 is not modelled \
+              here, use the Rust emulator\n"
+             path)
         [ path; "10" ])
 
 let cli_toggle () =
@@ -116,8 +121,9 @@ let cli_toggle () =
 
 let () =
   run
-    [
-      ("random programs match the software model", differential);
-      ("CLI trap", cli_trap);
-      ("CLI toggle", cli_toggle);
-    ]
+    ([
+       ("random programs match the software model", differential);
+       ("CLI trap", cli_trap);
+       ("CLI toggle", cli_toggle);
+     ]
+    @ Test_brick.tests)

@@ -2,7 +2,12 @@
 (* SPDX-License-Identifier: Apache-2.0 *)
 (* Builds the five-stage pipeline of docs/isa.md as a Hardcaml netlist. Its structure follows
    rtl/protocol_emulator.sv and its behaviour follows src/cpu.rs, so the three can be compared
-   cycle by cycle. Every register updates on the rising clock edge. *)
+   cycle by cycle. Every register updates on the rising clock edge.
+
+   With [memory] set, the same netlist runs LD and ST through a data-memory port, as the 32-bit
+   CPU of rtl/pe_cpu32.sv does. The port serves each 32-bit access as two 16-bit bridge accesses,
+   and EX stalls until the high half responds, as crates/protocol_emulator/src/brick/port.rs
+   does. The bridges are outside this netlist, so the port's grant and response are inputs. *)
 
 open Hardcaml
 open Signal
@@ -14,13 +19,62 @@ module I = Ports.I
 (* Names the output ports, so the netlist can write O.pc rather than Ports.O.pc. *)
 module O = Ports.O
 
+(* Sub-opcode 7 of a control word holds LD and ST, docs/isa.md section 3.3. *)
+let sub_mem = 7
+
+(* Phases of the data-memory port. Idle presents the low half of a new access, WaitLow waits for
+   its response, IssueHigh presents the high half, and WaitHigh waits for the high response. *)
+let phase_idle = 0
+let phase_wait_low = 1
+let phase_issue_high = 2
+let phase_wait_high = 3
+
+(* The inputs of the CPU netlist. The clock and the pipeline clear are shared with the rest of the
+   brick. The memory inputs come from the bridge that serves the access. *)
+type core_in = {
+  clock : Signal.t;
+  clear : Signal.t;
+  pins_in : Signal.t;
+  load_en : Signal.t;
+  load_addr : Signal.t;
+  load_data : Signal.t;
+  (* The bridge granted the request that the CPU presents in this clock. *)
+  mem_grant : Signal.t;
+  (* The response to the CPU's last granted request, and its 16-bit data. *)
+  mem_rsp_valid : Signal.t;
+  mem_rsp_data : Signal.t;
+}
+
+(* The outputs of the CPU netlist. The trap fields and the pins are as in [O]. The memory request
+   is valid in the clocks that EX presents one. The event fields are registered, so after a clock
+   they describe the clock that just ran. *)
+type core_out = {
+  pc : Signal.t;
+  pins_out : Signal.t;
+  halted : Signal.t;
+  trap_pc : Signal.t;
+  trap_word : Signal.t;
+  mem_req : Signal.t;
+  mem_write : Signal.t;
+  mem_bridge : Signal.t;
+  mem_sram_addr : Signal.t;
+  mem_wdata : Signal.t;
+  ev_out_v : Signal.t;
+  ev_out : Signal.t;
+  ev_mem_v : Signal.t;
+  ev_mem_st : Signal.t;
+  ev_mem_addr : Signal.t;
+  ev_mem_value : Signal.t;
+}
+
 (* Builds the netlist over [slices] slices. The clear input resets the pipeline and the state,
-   while the load port writes instruction memory, which has no reset. *)
-let create ~slices (i : Signal.t I.t) : Signal.t O.t =
+   while the load port writes instruction memory, which has no reset. With [memory], the word is 32
+   bits wide, so [slices] must be 8. *)
+let core ~slices ~memory (i : core_in) : core_out =
   let width = Alu.slice_bits * slices in
-  let spec = Reg_spec.create ~clear:i.I.clear () ~clock:i.I.clock in
+  let spec = Reg_spec.create ~clear:i.clear () ~clock:i.clock in
   (* Instruction memory has no reset, so clearing the pipeline does not erase the loaded program. *)
-  let imem_spec = Reg_spec.create () ~clock:i.I.clock in
+  let imem_spec = Reg_spec.create () ~clock:i.clock in
   (* Each state element is a wire first, so next-state logic can refer to the current
      state. The register that drives the wire is built at the end. *)
   let pc = wire 6 in
@@ -34,9 +88,10 @@ let create ~slices (i : Signal.t I.t) : Signal.t O.t =
   let dly_busy = wire 1 and dly_left = wire 12 in
   let halted = wire 1 and trap_pc = wire 6 and trap_word = wire 16 in
   let pins_out = wire 8 in
+  let mem_phase = wire 2 and mem_low = wire 16 in
   let imem =
     List.init Isa.imem_words (fun k ->
-        reg imem_spec ~enable:(i.I.load_en &: (i.I.load_addr ==:. k)) i.I.load_data)
+        reg imem_spec ~enable:(i.load_en &: (i.load_addr ==:. k)) i.load_data)
   in
   (* EX reads the register file after this cycle's WB write, and takes the result in MEM through
      the forward, as docs/isa.md section 4.1 requires. *)
@@ -56,12 +111,22 @@ let create ~slices (i : Signal.t I.t) : Signal.t O.t =
   let cond = field 11 9 and jmp_pin = field 8 6 and target = field 5 0 in
   let ctl_reg = field 11 9 and wait_pin = field 10 8 and wait_level = bit idex_word 11 in
   let ldi_imm = field 7 0 and dly_n = field 11 0 in
+  (* LD and ST take the register in bits 10:8, the store flag in bit 11 and the word address in
+     bits 6:0. Bit 7 must be clear, so a word with it set is illegal. Without the memory port,
+     sub-opcode 7 is illegal. *)
+  let mem_reg = wait_pin and mem_st = bit idex_word 11 and mem_addr = field 6 0 in
+  let is_mem = (if memory then vdd else gnd) &: is_ctrl &: (sub ==:. sub_mem) in
+  let mem_bad = if memory then bit idex_word 7 else vdd in
   let illegal =
     mux2 is_ctrl
-      ((sub ==:. 7) |: ((sub ==:. Isa.sub_jmp) &: (cond >=:. Array.length Isa.conds)))
+      (((sub ==:. sub_mem) &: mem_bad)
+      |: ((sub ==:. Isa.sub_jmp) &: (cond >=:. Array.length Isa.conds)))
       ((src >:. Array.length Isa.srcs - 1) |: (dst >:. Array.length Isa.dsts - 1))
   in
   let op_a = operand reg_a and op_b = operand reg_b and op_c = operand ctl_reg in
+  (* A store takes its data from its register in EX, with the same forward as an ALU operand. The
+     data is stable through the stall, because nothing writes the register while EX holds. *)
+  let op_m = operand mem_reg in
   let zero_w = zero width in
   let alu_r = mux src [ op_a; op_a; zero_w; zero_w; zero_w; zero_w; zero_w; zero_w ] in
   let alu_s = mux src [ q; op_b; q; op_b; op_a; op_a; op_a; op_a ] in
@@ -75,7 +140,8 @@ let create ~slices (i : Signal.t I.t) : Signal.t O.t =
   let executes = live &: idex_v &: ~:illegal in
   let alu_go = executes &: ~:is_ctrl in
   let ex_is n = executes &: is_ctrl &: (sub ==:. n) in
-  let pins = List.init 8 (bit i.I.pins_in) in
+  let mx = executes &: is_mem in
+  let pins = List.init 8 (bit i.pins_in) in
   let pin_hi = mux jmp_pin pins in
   let cond_met = mux cond [ vdd; zf; ~:zf; cf; ~:cf; pin_hi; ~:pin_hi; gnd ] in
   let taken = ex_is Isa.sub_jmp &: cond_met in
@@ -83,19 +149,37 @@ let create ~slices (i : Signal.t I.t) : Signal.t O.t =
   let dly_cur = mux2 dly_busy dly_left dly_n in
   let dly_exec = ex_is Isa.sub_dly in
   let dly_stall = dly_exec &: (dly_cur <>:. 0) in
-  let stall = wait_stall |: dly_stall in
+  (* The port requests in its first EX clock, and again while it waits for its grant. It also
+     requests the high half in the clock that the low response arrives. The access completes in
+     the clock of the high response, so every other clock of the access stalls. *)
+  let in_phase p = mem_phase ==:. p in
+  let mem_high = in_phase phase_issue_high |: in_phase phase_wait_low in
+  let mem_req =
+    mx
+    &: (in_phase phase_idle |: in_phase phase_issue_high
+       |: (in_phase phase_wait_low &: i.mem_rsp_valid))
+  in
+  let mem_done = mx &: in_phase phase_wait_high &: i.mem_rsp_valid in
+  let mem_stall = mx &: ~:mem_done in
+  let stall = wait_stall |: dly_stall |: mem_stall in
   (* A stall or trap does not move the pipeline. A taken jump moves it but completes nothing,
      so MEM gets a bubble. *)
   let moves = live &: ~:trap_now &: ~:stall in
   let completes = moves &: ~:taken in
   let alu_wb = mux dst [ gnd; gnd; vdd; vdd; vdd; gnd; gnd; gnd ] in
-  let wb_v = (alu_go &: alu_wb) |: ex_is Isa.sub_in |: ex_is Isa.sub_ldi in
-  let wb_reg = mux2 is_ctrl ctl_reg reg_b in
+  let mem_ld_done = mem_done &: ~:mem_st in
+  let wb_v = (alu_go &: alu_wb) |: ex_is Isa.sub_in |: ex_is Isa.sub_ldi |: mem_ld_done in
+  let wb_reg = mux2 is_ctrl (mux2 is_mem mem_reg ctl_reg) reg_b in
   let alu_val = mux dst [ alu_f; alu_f; alu_f; srl alu_f 1; sll alu_f 1; alu_f; alu_f; alu_f ] in
-  let in_val = uresize i.I.pins_in width in
+  let in_val = uresize i.pins_in width in
   let ldi_val = uresize ldi_imm width in
+  (* The loaded word is the high response with the low half latched in the first response. *)
+  let mem_word = uresize op_m 32 in
+  let mem_loaded = concat_msb [ i.mem_rsp_data; mem_low ] in
   let wb_val =
-    mux2 is_ctrl (mux2 (sub ==:. Isa.sub_in) in_val ldi_val) alu_val
+    mux2 is_ctrl
+      (mux2 is_mem (uresize mem_loaded width) (mux2 (sub ==:. Isa.sub_in) in_val ldi_val))
+      alu_val
   in
   let out_v = ex_is Isa.sub_out in
   let out_val = uresize op_c 8 in
@@ -106,7 +190,19 @@ let create ~slices (i : Signal.t I.t) : Signal.t O.t =
   let dly_busy_n = mux2 dly_exec (dly_cur <>:. 0) dly_busy in
   let dly_left_n = mux2 dly_stall (dly_cur -:. 1) dly_left in
   let pc_n = mux2 taken target (pc +:. 1) in
+  let phase_n =
+    mux mem_phase
+      [
+        mux2 i.mem_grant (of_int ~width:2 phase_wait_low) (of_int ~width:2 phase_idle);
+        mux2 i.mem_rsp_valid
+          (mux2 i.mem_grant (of_int ~width:2 phase_wait_high) (of_int ~width:2 phase_issue_high))
+          (of_int ~width:2 phase_wait_low);
+        mux2 i.mem_grant (of_int ~width:2 phase_wait_high) (of_int ~width:2 phase_issue_high);
+        mux2 i.mem_rsp_valid (of_int ~width:2 phase_idle) (of_int ~width:2 phase_wait_high);
+      ]
+  in
   let fetch = mux pc imem in
+  let ev_out_v = live &: exmem_out_v in
   pc <== reg spec ~enable:moves pc_n;
   ifid_v <== reg spec ~enable:moves (~:taken);
   ifid_pc <== reg spec ~enable:moves pc;
@@ -126,7 +222,7 @@ let create ~slices (i : Signal.t I.t) : Signal.t O.t =
     (fun r reg_out ->
       reg_out <== reg spec ~enable:(live &: memwb_v &: (memwb_reg ==:. r)) memwb_val)
     regs;
-  pins_out <== reg spec ~enable:(live &: exmem_out_v) exmem_out;
+  pins_out <== reg spec ~enable:ev_out_v exmem_out;
   q <== reg spec ~enable:live q_n;
   zf <== reg spec ~enable:live zf_n;
   cf <== reg spec ~enable:live cf_n;
@@ -135,4 +231,52 @@ let create ~slices (i : Signal.t I.t) : Signal.t O.t =
   halted <== reg spec (halted |: trap_now);
   trap_pc <== reg spec ~enable:trap_now idex_pc;
   trap_word <== reg spec ~enable:trap_now idex_word;
-  { O.pc; pins_out; halted; trap_pc; trap_word }
+  mem_phase <== reg spec ~enable:mx phase_n;
+  mem_low <== reg spec ~enable:(mx &: in_phase phase_wait_low &: i.mem_rsp_valid) i.mem_rsp_data;
+  let mem_half = mux2 mem_high (select mem_word 31 16) (select mem_word 15 0) in
+  (* Each event is registered, so after a clock it shows what that clock did. A read after a step
+     therefore sees the events of the clock that ran, and settling the outputs cannot change
+     them. *)
+  {
+    pc;
+    pins_out;
+    halted;
+    trap_pc;
+    trap_word;
+    mem_req;
+    mem_write = mem_st;
+    mem_bridge = field 6 5;
+    mem_sram_addr = concat_msb [ select mem_addr 4 0; mem_high ];
+    mem_wdata = mem_half;
+    ev_out_v = reg spec ev_out_v;
+    ev_out = reg spec exmem_out;
+    ev_mem_v = reg spec mem_done;
+    ev_mem_st = reg spec mem_st;
+    ev_mem_addr = reg spec mem_addr;
+    ev_mem_value = reg spec (mux2 mem_st mem_word mem_loaded);
+  }
+
+(* Builds the 8-bit netlist of [Ports], with the memory port unused. The command line runs it
+   through [Machine]. *)
+let create ~slices (i : Signal.t I.t) : Signal.t O.t =
+  let o =
+    core ~slices ~memory:false
+      {
+        clock = i.I.clock;
+        clear = i.I.clear;
+        pins_in = i.I.pins_in;
+        load_en = i.I.load_en;
+        load_addr = i.I.load_addr;
+        load_data = i.I.load_data;
+        mem_grant = gnd;
+        mem_rsp_valid = gnd;
+        mem_rsp_data = zero 16;
+      }
+  in
+  {
+    O.pc = o.pc;
+    pins_out = o.pins_out;
+    halted = o.halted;
+    trap_pc = o.trap_pc;
+    trap_word = o.trap_word;
+  }
