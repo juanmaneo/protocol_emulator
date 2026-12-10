@@ -38,6 +38,9 @@ const USAGE: &str = "usage: cargo xtask <command>
 const COVERED_PACKAGE: &str = "protocol_emulator";
 /// Holds the coverage report under `target/`, so `cargo clean` removes it.
 const REPORT_DIR: &str = "target/coverage";
+/// Filters the other workspace crates out of the report. They are instrumented because the covered
+/// crate depends on them, but the 100% gate covers only `COVERED_PACKAGE`.
+const UNCOVERED_CRATES_REGEX: &str = "crates/(etpu|hw_marlin|partitioner|xtask)/";
 /// Holds the assembly sources and the listings that the examples task writes next to them.
 const EXAMPLES_DIR: &str = "examples";
 /// Holds the example that the FPGA task assembles, by its name under `examples/`.
@@ -96,6 +99,8 @@ fn coverage() -> Result<()> {
             "--package",
             COVERED_PACKAGE,
             "--all-targets",
+            "--ignore-filename-regex",
+            UNCOVERED_CRATES_REGEX,
             "--fail-uncovered-lines",
             "0",
             "--fail-uncovered-regions",
@@ -129,7 +134,15 @@ fn coverage() -> Result<()> {
 
     cargo(
         root,
-        &["llvm-cov", "report", "--html", "--output-dir", REPORT_DIR],
+        &[
+            "llvm-cov",
+            "report",
+            "--ignore-filename-regex",
+            UNCOVERED_CRATES_REGEX,
+            "--html",
+            "--output-dir",
+            REPORT_DIR,
+        ],
     )?;
     println!(
         "coverage: 100% lines, regions and functions in {} source files",

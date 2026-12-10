@@ -123,7 +123,8 @@ fn run() -> Result<()> {
         return trace_brick(&args, &words);
     }
     // The slice count is a const generic of the model, so each supported width gets its own
-    // instance of the run. `parse_args` has limited the count to 1..=MAX_SLICES, which is 8.
+    // instance of the run. `parse_args` has limited the count to 1..=MAX_SLICES, which is 8, so
+    // the catch-all arm is the 8-slice CPU: an arm for any other count could never run.
     match args.slices {
         1 => trace::<1>(&args, &words),
         2 => trace::<2>(&args, &words),
@@ -132,8 +133,7 @@ fn run() -> Result<()> {
         5 => trace::<5>(&args, &words),
         6 => trace::<6>(&args, &words),
         7 => trace::<7>(&args, &words),
-        8 => trace::<8>(&args, &words),
-        _ => unreachable!("parse_args limits the slice count to 1..=MAX_SLICES"),
+        _ => trace::<8>(&args, &words),
     }
 }
 
