@@ -2,14 +2,12 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Runs every examples/*.hex on the Tiny Tapeout wrapper and checks each
-# cycle against the Rust CLI, the reference model. The CLI prints
+# cycle against the Rust CLI, the reference model. The wrapper is one
+# 32-bit brick, so the CLI runs with `--brick`. The CLI prints
 # `cycle pc pins_out` per cycle and stops at a trap with exit status 1.
-# The wrapper ties memory off, so a program with LD or ST (bit 15 set
-# and bits 14:12 = 111) traps at the first one that the Rust CLI
-# executes. For those programs the cycles up to that trap are checked,
-# and the trap is required if and only if the Rust CLI's events show an
-# ld or st line. The events themselves are checked by
-# scripts/sv_check.sh.
+# A program with LD or ST is not compared cycle by cycle, because memory
+# latency is not specified (docs/isa.md section 8). It must not trap.
+# scripts/sv_check.sh checks its events on the 32-bit CPU.
 # The test builds it with `cargo build --locked`, so the CI job needs
 # only a Rust toolchain.
 
@@ -90,22 +88,9 @@ def has_memory_op(words: list[int]) -> bool:
     return any(((w >> 15) & 1) and ((w >> 12) & 7) == 7 for w in words)
 
 
-def executes_memory_op(hex_path: Path, pins: str) -> bool:
-    run = subprocess.run(  # noqa: S603  -- argv list, no shell
-        [RUST_CLI, "--events", hex_path, str(CYCLES), pins],
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert run.returncode in {0, 1}, f"Rust CLI failed: {run.stderr}"
-    return any(
-        line.startswith(("ld ", "st ")) for line in run.stdout.splitlines()
-    )
-
-
 def rust_trace(hex_path: Path, pins: str) -> tuple[list[str], bool]:
     run = subprocess.run(  # noqa: S603  -- argv list, no shell
-        [RUST_CLI, hex_path, str(CYCLES), pins],
+        [RUST_CLI, "--brick", hex_path, str(CYCLES), pins],
         capture_output=True,
         text=True,
         check=False,
@@ -128,11 +113,14 @@ async def reset_and_load(ports: Ports, words: list[int], pins: str) -> None:
     ports.ui_in.value = 0
     await ClockCycles(ports.clk, 2)
 
-    # Load high byte, then low byte, for each word. Inputs change on the
-    # falling edge, so each rising edge samples a stable value.
+    # Header 00 starts an instruction-memory command, then the high byte
+    # and low byte of each word. Inputs change on the falling edge, so
+    # each rising edge samples a stable value.
     await FallingEdge(ports.clk)
     ports.rst_n.value = 1
     ports.uio_in.value = 1
+    ports.ui_in.value = 0x00
+    await FallingEdge(ports.clk)
     for word in words:
         ports.ui_in.value = word >> 8
         await FallingEdge(ports.clk)
@@ -151,33 +139,30 @@ async def check_run(
     assert rust_trapped or len(expected) == CYCLES, (
         f"{name} pins={pins}: short Rust trace"
     )
+    # Memory latency is not specified (docs/isa.md section 8), so the
+    # cycles of a program with LD or ST are not compared. Its trap cycle
+    # depends on that latency too, so Rust must not trap on it here.
     memory = has_memory_op(words)
-    reached = memory and executes_memory_op(EXAMPLES / name, pins)
+    assert not (memory and rust_trapped), (
+        f"{name}: Rust traps in a program with LD or ST"
+    )
     await reset_and_load(ports, words, pins)
 
     matched = 0
-    trapped = False
     for cycle, line in enumerate(expected, start=1):
         await RisingEdge(ports.clk)
         await ReadOnly()
         trap, pc, pins_out = observe(ports)
-        if trap and memory:
-            assert reached, (
-                f"{name} pins={pins}: DUT trapped at cycle {cycle}, "
-                "Rust executes no LD or ST"
-            )
-            trapped = True
-            break
         assert not trap, (
             f"{name} pins={pins}: DUT trapped at cycle {cycle}, Rust did not"
         )
         got = f"{cycle} {pc:02X} {pins_out:02X}"
-        assert got == line, (
+        assert memory or got == line, (
             f"{name} pins={pins}: cycle {cycle} DUT {got!r}, Rust {line!r}"
         )
         matched += 1
 
-    if rust_trapped and not trapped:
+    if rust_trapped:
         await RisingEdge(ports.clk)
         await ReadOnly()
         trap, _, _ = observe(ports)
@@ -185,13 +170,8 @@ async def check_run(
             f"{name} pins={pins}: Rust trapped after cycle {len(expected)}, "
             "DUT did not"
         )
-        trapped = True
-
-    assert trapped or not reached, (
-        f"{name} pins={pins}: DUT did not trap at the LD or ST Rust executes"
-    )
     cocotb.log.info(
-        f"{name} pins={pins}: {matched} cycles match, trap={trapped}"
+        f"{name} pins={pins}: {matched} cycles checked, trap={rust_trapped}"
     )
 
 

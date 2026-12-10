@@ -6,14 +6,16 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-# Compile order, as in tiny_tapeout/info.yaml. The package comes first.
-PROJECT_SOURCES = pe_pkg.sv pe_alu_slice.sv pe_instruction_memory_bank.sv pe_instruction_memory.sv protocol_emulator.sv tt_um_protocol_emulator.sv
+# Compile order, as in tiny_tapeout/info.yaml source_files. Keep the two lists in step.
+PROJECT_SOURCES = br_efpga.sv br_efpga_client.sv br_sram_arbiter.sv br_cache.sv br_sram_macro.sv br_bridge.sv pe_pkg.sv pe_alu_slice.sv pe_nibble.sv pe_instruction_memory_bank.sv pe_instruction_memory.sv protocol_emulator.sv pe_cpu32.sv pe_cache.sv pe_cache_bridge.sv pe_cache_hier.sv etpu.sv etpu_port.sv etpu_dual.sv br_etpu_grid.sv br_brick.sv tt_um_protocol_emulator.sv
 
 ifneq ($(GATES),yes)
 
 # RTL simulation:
 SIM_BUILD				= sim_build/rtl
 VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
+# The PDK SRAM macro is not installed in CI, so the RTL run uses a stand-in for it.
+VERILOG_SOURCES += $(PWD)/RM_IHPSG13_1P_64x16_c2_sim.sv
 
 else
 
