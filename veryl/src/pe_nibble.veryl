@@ -1,0 +1,176 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// One 4-bit CPU (level 0 of docs/architecture.md): four bits of the datapath. It holds its 8 x 4-bit
+// register file, Q, the operand reads with their forwarding, the 4-bit ALU slice and the write-back
+// latches, so none of them crosses the nibble link. Control (decoder, PC, pipeline, flags, DLY and
+// the instruction memory) stays in protocol_emulator, which gives every nibble the same selects.
+//
+// A nibble reproduces, cycle for cycle, what its four bits did in the single-block datapath. It is
+// a datapath slice, not a CPU that runs a program alone.
+//
+// Nibble link, the wires between two neighbouring nibbles:
+//   carry_in, carry_out     carry ripples up; carry_out is the carry out of bit 3.
+//   zero_in, zero_out       zero_out is zero_in AND this nibble's result is all zero.
+//   shl_in_*, shl_out_*     SHL moves bits up: shl_out_* is bit 3 of the result (F or Q), and the
+//                           nibble above takes it as its shl_in_*.
+//   shr_in_*, shr_out_*     SHR moves bits down: shr_out_* is bit 0, and the nibble below takes it as
+//                           its shr_in_*.
+// HAS_IMM says whether this nibble takes its bits of the IN or LDI value, and HAS_OPC whether it
+// drives its bits of the OUT register. Both apply to the low byte of a CPU only.
+module pe_nibble #(
+    param HAS_IMM: bit = 1'b1,
+    param HAS_OPC: bit = 1'b1,
+) (
+    clk: input clock,
+    rst_n: input logic,
+    run: input logic,
+    // the core has not trapped
+    fn: input logic<(2 + 1)>,
+    src: input logic<(2 + 1)>,
+    reg_a: input logic<(2 + 1)>,
+    reg_b: input logic<(2 + 1)>,
+    ctl_reg: input logic<(2 + 1)>,
+    mem_rn: input logic<(2 + 1)>,
+    exmem_wb_v: input logic,
+    exmem_wb_reg: input logic<(2 + 1)>,
+    memwb_v: input logic,
+    memwb_reg: input logic<(2 + 1)>,
+    wb_sel: input logic<(2 + 1)>,
+    // pe_pkg::WB_*
+    q_sel: input logic<(1 + 1)>,
+    // pe_pkg::Q_*
+    imm: input logic<(3 + 1)>,
+    // this nibble's bits of the IN or LDI value
+    mem_rsp: input logic<(3 + 1)>,
+    // this nibble's bits of the load data
+    carry_in: input logic,
+    carry_out: output logic,
+    zero_in: input logic,
+    zero_out: output logic,
+    shl_in_f: input logic,
+    shl_in_q: input logic,
+    shl_out_f: output logic,
+    shl_out_q: output logic,
+    shr_in_f: input logic,
+    shr_in_q: input logic,
+    shr_out_f: output logic,
+    shr_out_q: output logic,
+    op_c: output logic<(3 + 1)>,
+    // OUT register bits, forwarded
+    op_m: output logic<(3 + 1)>,
+    // store data bits (Rn), forwarded
+    reg_view: output logic<pe_pkg::NUM_REGS, (3 + 1)>,
+    q_view: output logic<(3 + 1)>,
+) {
+    type cast_3 = logic<3>;
+    var regs: logic<pe_pkg::NUM_REGS, (3 + 1)>;
+    var rf_wb: logic<pe_pkg::NUM_REGS, (3 + 1)>;
+    var q: logic<(3 + 1)>;
+    var q_next: logic<(3 + 1)>;
+    var exmem_wb_val: logic<(3 + 1)>;
+    var memwb_val: logic<(3 + 1)>;
+    var op_a: logic<(3 + 1)>;
+    var op_b: logic<(3 + 1)>;
+    var alu_r: logic<(3 + 1)>;
+    var alu_s: logic<(3 + 1)>;
+    var alu_f: logic<(3 + 1)>;
+    var wb_val: logic<(3 + 1)>;
+    // Shifted copies of the results, as whole vectors for the write-back and Q selects.
+    let wb_shr: logic<(3 + 1)> = {shr_in_f, alu_f[3:1]};
+    let wb_shl: logic<(3 + 1)> = {alu_f[2:0], shl_in_f};
+    let q_shr: logic<(3 + 1)> = {shr_in_q, q[3:1]};
+    let q_shl: logic<(3 + 1)> = {q[2:0], shl_in_q};
+    // Constant register indices keep each register's write a plain enable.
+    for r in 0..pe_pkg::NUM_REGS :g_reg {
+        always_ff (clk) {
+            if !rst_n {
+                regs[r] = '0;
+            } else if ((run && memwb_v) && (memwb_reg == ((r) as cast_3))) {
+                regs[r] = memwb_val;
+            }
+        }
+    }
+    // Register file as EX sees it, with this cycle's WB write applied.
+    for r in 0..pe_pkg::NUM_REGS :g_rf {
+        assign rf_wb[r] = (if (memwb_v && (memwb_reg == ((r) as cast_3))) ? memwb_val : regs[r]);
+    }
+    assign op_a = (if (exmem_wb_v && (exmem_wb_reg == reg_a)) ? exmem_wb_val : rf_wb[reg_a]);
+    assign op_b = (if (exmem_wb_v && (exmem_wb_reg == reg_b)) ? exmem_wb_val : rf_wb[reg_b]);
+    assign op_m = (if (exmem_wb_v && (exmem_wb_reg == mem_rn)) ? exmem_wb_val : rf_wb[mem_rn]);
+    if HAS_OPC :gen_866 {
+        assign op_c = (if (exmem_wb_v && (exmem_wb_reg == ctl_reg)) ? exmem_wb_val : rf_wb[ctl_reg]);
+    } else {
+        let _unused: logic = &{1'b0, ctl_reg};
+        assign op_c = '0;
+    }
+    if !HAS_IMM :gen_868 {
+        let _unused: logic = &{1'b0, imm};
+    }
+    always_comb {
+        if (src == pe_pkg::SRC_AQ) {
+            alu_r = op_a;
+            alu_s = q;
+        } else if (src == pe_pkg::SRC_AB) {
+            alu_r = op_a;
+            alu_s = op_b;
+        } else if (src == pe_pkg::SRC_ZQ) {
+            alu_r = '0;
+            alu_s = q;
+        } else if (src == pe_pkg::SRC_ZB) {
+            alu_r = '0;
+            alu_s = op_b;
+        } else {
+            alu_r = '0;
+            alu_s = op_a;
+        }
+    }
+    inst u_alu: pe_alu_slice (fn: fn, r: alu_r, s: alu_s, cin: carry_in, f: alu_f, cout: carry_out);
+    assign zero_out = (zero_in && (alu_f == '0));
+    assign shl_out_f = alu_f[3];
+    assign shl_out_q = q[3];
+    assign shr_out_f = alu_f[0];
+    assign shr_out_q = q[0];
+    always_comb {
+        if (wb_sel == pe_pkg::WB_ALU) {
+            wb_val = alu_f;
+        } else if (wb_sel == pe_pkg::WB_SHR) {
+            wb_val = wb_shr;
+        } else if (wb_sel == pe_pkg::WB_SHL) {
+            wb_val = wb_shl;
+        } else if (wb_sel == pe_pkg::WB_IMM) {
+            wb_val = (if HAS_IMM ? imm : '0);
+        } else if (wb_sel == pe_pkg::WB_MEM) {
+            wb_val = mem_rsp;
+        } else {
+            wb_val = '0;
+        }
+    }
+    always_comb {
+        if (q_sel == pe_pkg::Q_ALU) {
+            q_next = alu_f;
+        } else if (q_sel == pe_pkg::Q_SHR) {
+            q_next = q_shr;
+        } else if (q_sel == pe_pkg::Q_SHL) {
+            q_next = q_shl;
+        } else {
+            q_next = q;
+        }
+    }
+    always_ff (clk) {
+        if !rst_n {
+            q = '0;
+        } else if run {
+            q = q_next;
+        }
+    }
+    // The EX result and its WB copy. Their values matter only while the matching valid bit is set,
+    // so they need no reset and load on every cycle the core runs.
+    always_ff (clk) {
+        if run {
+            exmem_wb_val = wb_val;
+            memwb_val = exmem_wb_val;
+        }
+    }
+    assign reg_view = regs;
+    assign q_view = q;
+}

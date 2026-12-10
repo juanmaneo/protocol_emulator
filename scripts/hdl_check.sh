@@ -51,9 +51,12 @@ if ls "$root"/veryl/src/*.veryl >/dev/null 2>&1; then
     set -- "$@" "$file"
   done <"$filelist"
   no_negedge Veryl "$@"
+  # The PDK macro is the one module outside the sources (Veryl's $sv:: instance), so it is linted
+  # against the lint stub that sv_check.sh uses.
+  pdk_stub="$root/scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv"
   for file in "$@"; do
     if grep -q '^module ' "$file"; then
-      clean verilator --lint-only -Wall --top-module "$(basename "$file" .sv)" "$@"
+      clean verilator --lint-only -Wall --top-module "$(basename "$file" .sv)" "$@" "$pdk_stub"
     fi
   done
   checked=$((checked + 1))

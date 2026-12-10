@@ -1,0 +1,113 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// eTPU: a 2 x 2 INT8 weight-stationary multiply-accumulate array with ACC_W-bit accumulators and a
+// ReLU on the read-out. It is the RTL of `crates/etpu`, and the two agree cycle for cycle. The
+// operation names and codes are the ones in `crates/etpu/src/lib.rs`.
+//
+// `op` and `op_data` are registered on entry, so an operation takes effect one clock after the
+// edge that samples it. `op` is the two-bit code and `op_data` the 16-bit word:
+//   0 NOP     ignores op_data; out_valid drops and out_data holds
+//   1 LOAD    op_data holds two INT8 weights, the low byte first, for the next weight row
+//   2 STREAM  op_data holds two INT8 activations, the low byte first; each row's accumulator
+//             adds its dot product
+//   3 READ    returns ReLU of the next accumulator row on out_data with out_valid high; after
+//             the second row, the accumulators clear
+// A READ sampled on edge n shows on out_valid and out_data after edge n+1. op_data must be zero
+// for NOP and READ. The model rejects other words, so the testbench never sends them.
+//
+// The accumulators wrap modulo 2^ACC_W, and the ReLU reads bit ACC_W-1 as the sign. A STREAM adds
+// at most 2^15 in magnitude to a row (two products of -128 x -128). With worst-case operands,
+// 2^(ACC_W-16)-1 STREAMs after a clear cannot wrap, and the next one can: 255 at 24 bits, 65,535
+// at 32. out_data is 32 bits, zero-extended from ACC_W. ACC_W must be 8 to 32: a narrower
+// accumulator would drop operand bits, which -Wall flags as unused. The default, 32, matches
+// DEFAULT_ACC_W in `crates/etpu/src/lib.rs`, which must change with it.
+module etpu #(
+    param ACC_W: i32 = 32,
+) (
+    clk: input clock,
+    rst_n: input logic,
+    op: input logic<(1 + 1)>,
+    op_data: input logic<(15 + 1)>,
+    out_valid: output logic,
+    out_data: output logic<(31 + 1)>,
+) {
+    const OP_NOP: logic<(1 + 1)> = 2'd0;
+    const OP_LOAD: logic<(1 + 1)> = 2'd1;
+    const OP_STREAM: logic<(1 + 1)> = 2'd2;
+    const OP_READ: logic<(1 + 1)> = 2'd3;
+    // An INT8 x INT8 product lies between -16256 and 16384, so it fits in 16 bits. An accumulator
+    // narrower than 16 bits keeps only the low ACC_W bits of a product, which is the same modulo
+    // 2^ACC_W, so the products are formed at min(ACC_W, 16) bits and every product bit is used. The
+    // sums are formed at ACC_W bits, which makes the accumulators wrap modulo 2^ACC_W.
+    const PROD_W: i32 = (if (ACC_W <: 16) ? ACC_W : 16);
+    type cast_32 = logic<32>;
+    type cast_ACC_W = logic<ACC_W>;
+    type cast_PROD_W = logic<PROD_W>;
+    if ((ACC_W <: 8) || (ACC_W >: 32)) :gen_499 {
+        // $error("ACC_W must be 8 to 32") is not emitted: Veryl has no error at generate time
+    }
+    // The input registers start the MAC path. op_data needs no reset: the core reads it only for
+    // LOAD and STREAM, and op_reg is reset to NOP.
+    var op_reg: logic<(1 + 1)>;
+    var op_data_reg: logic<(15 + 1)>;
+    always_ff (clk) {
+        if !rst_n {
+            op_reg = OP_NOP;
+        } else {
+            op_reg = op;
+        }
+    }
+    always_ff (clk) {
+        op_data_reg = op_data;
+    }
+    // Packed arrays, so synthesis keeps them as plain registers rather than inferring memories.
+    // Their elements are unsigned, so the products cast the weights to signed, and the sums are
+    // the same ACC_W-bit two's complement words either way. A row of weights is one op_data word,
+    // low byte in weight[r][0]. Rows are selected whole by load_row and read_row.
+    var weight: logic<(1 + 1), (1 + 1), (7 + 1)>;
+    var acc: logic<(1 + 1), ACC_W>;
+    var load_row: logic;
+    var read_row: logic;
+    var act0: signed logic<(7 + 1)>;
+    var act1: signed logic<(7 + 1)>;
+    var acc_next: logic<(1 + 1), ACC_W>;
+    var acc_read: logic<ACC_W>;
+    var relu_out: logic<(31 + 1)>;
+    assign act0 = op_data_reg[7:0];
+    assign act1 = op_data_reg[15:8];
+    for r in 0..2 :g_row {
+        var prod0: signed logic<PROD_W>;
+        var prod1: signed logic<PROD_W>;
+        assign prod0 = ((($signed(weight[r][0])) as cast_PROD_W) * (($signed(act0)) as cast_PROD_W));
+        assign prod1 = ((($signed(weight[r][1])) as cast_PROD_W) * (($signed(act1)) as cast_PROD_W));
+        assign acc_next[r] = ((acc[r] + ((prod0) as cast_ACC_W)) + ((prod1) as cast_ACC_W));
+    }
+    assign acc_read = acc[read_row];
+    assign relu_out = (if acc_read[(ACC_W - 1)] ? 32'd0 : ((acc_read) as cast_32));
+    always_ff (clk) {
+        if !rst_n {
+            weight = '0;
+            acc = '0;
+            load_row = 1'b0;
+            read_row = 1'b0;
+            out_valid = 1'b0;
+            out_data = '0;
+        } else {
+            out_valid = 1'b0;
+            if (op_reg == OP_LOAD) {
+                weight[load_row] = op_data_reg;
+                load_row = ~load_row;
+            } else if (op_reg == OP_STREAM) {
+                acc = acc_next;
+            } else if (op_reg == OP_READ) {
+                out_valid = 1'b1;
+                out_data = relu_out;
+                read_row = ~read_row;
+                if read_row {
+                    acc = '0;
+                }
+            } else {
+            }
+        }
+    }
+}

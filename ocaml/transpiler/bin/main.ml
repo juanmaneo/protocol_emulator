@@ -4,7 +4,10 @@
 open Sv_transpiler
 
 let usage () =
-  Printf.eprintf "usage: sv-transpile <veryl|spade> <input.sv> <output>\n";
+  Printf.eprintf
+    "usage: sv-transpile parse <input.sv>...\n\
+    \       sv-transpile veryl <out_dir> <input.sv>...\n\
+    \       sv-transpile spade <out_dir> <input.sv>...\n";
   2
 
 let read_file path =
@@ -13,36 +16,66 @@ let read_file path =
     ~finally:(fun () -> close_in channel)
     (fun () -> really_input_string channel (in_channel_length channel))
 
-let write_file path content =
+let write_file path text =
   let channel = open_out_bin path in
-  Fun.protect
-    ~finally:(fun () -> close_out channel)
-    (fun () -> output_string channel content)
+  Fun.protect ~finally:(fun () -> close_out channel) (fun () -> output_string channel text)
+
+let describe = function
+  | Ast.Module module_def ->
+      Printf.sprintf "module %s (%d ports, %d items)" module_def.Ast.mname
+        (List.length module_def.Ast.mports) (List.length module_def.Ast.mitems)
+  | Ast.Package package_def ->
+      Printf.sprintf "package %s (%d items)" package_def.Ast.pname_
+        (List.length package_def.Ast.pitems)
+
+let parse_command paths =
+  List.fold_left
+    (fun status path ->
+      try
+        match
+          Transpiler.parse
+            ~file:(Filename.remove_extension (Filename.basename path))
+            (read_file path)
+        with
+        | Ok units ->
+            List.iter (fun unit -> print_endline (path ^ ": " ^ describe unit)) units;
+            status
+        | Error message ->
+            prerr_endline message;
+            1
+      with Sys_error message ->
+        prerr_endline ("sv-transpile: " ^ message);
+        1)
+    0 paths
+
+(* Runs one back end on the sources and writes each file it returns into out_dir. *)
+let generate_command transpile out_dir paths =
+  try
+    let sources =
+      List.map
+        (fun path -> (Filename.remove_extension (Filename.basename path), read_file path))
+        paths
+    in
+    match transpile sources with
+    | Error message ->
+        prerr_endline message;
+        1
+    | Ok files ->
+        List.iter
+          (fun (name, text) -> write_file (Filename.concat out_dir name) text)
+          files;
+        0
+  with Sys_error message ->
+    prerr_endline ("sv-transpile: " ^ message);
+    1
 
 let main arguments =
   match arguments with
-  | [ _program; target_name; input_path; output_path ] ->
-      let target =
-        match target_name with
-        | "veryl" -> Some Transpiler.Veryl
-        | "spade" -> Some Transpiler.Spade
-        | _ -> None
-      in
-      (match target with
-      | None -> usage ()
-      | Some target ->
-          (try
-             let source = read_file input_path in
-             match Transpiler.transpile target source with
-             | Ok result ->
-                 write_file output_path result;
-                 0
-             | Error error ->
-                 Printf.eprintf "%s: %s\n" input_path (Transpiler.format_error error);
-                 1
-           with Sys_error message ->
-             Printf.eprintf "sv-transpile: %s\n" message;
-             1))
+  | _ :: "parse" :: (_ :: _ as paths) -> parse_command paths
+  | _ :: "veryl" :: out_dir :: (_ :: _ as paths) ->
+      generate_command Transpiler.to_veryl out_dir paths
+  | _ :: "spade" :: out_dir :: (_ :: _ as paths) ->
+      generate_command Transpiler.to_spade out_dir paths
   | _ -> usage ()
 
 let () = exit (main (Array.to_list Sys.argv))

@@ -1,0 +1,23 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+module pe_instruction_memory_bank #(
+    param WORDS: i32 = 8,
+) (
+    clk: input clock,
+    write_enable: input logic,
+    write_address: input logic<$clog2(WORDS)>,
+    write_data: input logic<(15 + 1)>,
+    read_address: input logic<$clog2(WORDS)>,
+    read_data: output logic<(15 + 1)>,
+) {
+    type cast_clog2_WORDS = logic<$clog2(WORDS)>;
+    var words: logic<WORDS, (15 + 1)>;
+    for address in 0..WORDS :g_word {
+        always_ff (clk) {
+            if (write_enable && (write_address == ((address) as cast_clog2_WORDS))) {
+                words[address] = write_data;
+            }
+        }
+    }
+    assign read_data = words[read_address];
+}

@@ -26,10 +26,10 @@ run_checks() (
     report_error "could not enter the OCaml transpiler directory"
     exit 1
   }
-  opam exec -- dune build @all
-  opam exec -- dune runtest
-  opam exec -- dune exec ./transpiler/bin/main.exe -- spade \
-    ../rtl/pe_alu_slice.sv ../spade/src/pe_alu_slice.spade
+  dune build ./transpiler
+  dune test ./transpiler
+  dune exec ./transpiler/bin/main.exe -- spade ../spade/src \
+    ../rtl/pe_pkg.sv ../rtl/pe_alu_slice.sv
 
   cd "${repository_root}" || {
     report_error "could not return to repository root"
@@ -37,7 +37,9 @@ run_checks() (
   }
   spade -o target/spade-alu/pe_alu_slice.v \
     spade/src/pe_alu_slice.spade
-  sed 's/^module pe_alu_slice (/module sv_pe_alu_slice (/' \
+  # The Spade output also defines pe_carry_hop, so the reference renames it too.
+  sed -e 's/^module pe_alu_slice (/module sv_pe_alu_slice (/' \
+    -e 's/\bpe_carry_hop\b/sv_pe_carry_hop/g' \
     rtl/pe_alu_slice.sv >target/spade-alu/pe_alu_slice_original.sv
   if ! grep -Fq 'module sv_pe_alu_slice (' \
     target/spade-alu/pe_alu_slice_original.sv; then
@@ -53,7 +55,7 @@ run_checks() (
 )
 
 main() {
-  for required_tool in opam spade sed grep iverilog vvp dirname; do
+  for required_tool in dune spade sed grep iverilog vvp dirname; do
     require_tool "${required_tool}"
   done
 

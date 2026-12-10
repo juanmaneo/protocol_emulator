@@ -1,0 +1,203 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// Serial operand mover between the SRAM arbiter and the eTPU operation port.
+// A rising start edge in idle captures the addresses and count. The FSM then reads two LOAD words,
+// streams stream_count words, issues two READs, and writes both 32-bit results low half first.
+// Exactly one SRAM request is outstanding at a time; each state waits for its arbiter response.
+// Start edges seen while busy are ignored, and a start held high does not retrigger after done.
+module etpu_port (
+    clk: input clock,
+    rst_n: input logic,
+    start: input logic,
+    base_addr: input logic<(5 + 1)>,
+    stream_addr: input logic<(5 + 1)>,
+    stream_count: input logic<(5 + 1)>,
+    result_addr: input logic<(5 + 1)>,
+    busy: output logic,
+    done: output logic,
+    req_valid: output logic,
+    req_write: output logic,
+    req_addr: output logic<(5 + 1)>,
+    req_wdata: output logic<(15 + 1)>,
+    req_ready: input logic,
+    rsp_valid: input logic,
+    rsp_data: input logic<(15 + 1)>,
+    op: output logic<(1 + 1)>,
+    op_data: output logic<(15 + 1)>,
+    out_valid: input logic,
+    out_data: input logic<(31 + 1)>,
+) {
+    const OP_NOP: logic<(1 + 1)> = 2'd0;
+    const OP_LOAD: logic<(1 + 1)> = 2'd1;
+    const OP_STREAM: logic<(1 + 1)> = 2'd2;
+    const OP_READ: logic<(1 + 1)> = 2'd3;
+    enum state_t: logic<(3 + 1)> {
+        ST_IDLE,
+        ST_REQ_BASE0,
+        ST_WAIT_BASE0,
+        ST_REQ_BASE1,
+        ST_WAIT_BASE1,
+        ST_LOAD0,
+        ST_LOAD1,
+        ST_REQ_STREAM,
+        ST_WAIT_STREAM,
+        ST_STREAM,
+        ST_READ0,
+        ST_WAIT_READ0,
+        ST_READ1,
+        ST_WAIT_READ1,
+        ST_REQ_WRITE,
+        ST_WAIT_WRITE,
+    }
+    var state_q: state_t;
+    var start_q: logic;
+    var base_addr_q: logic<(5 + 1)>;
+    var stream_addr_q: logic<(5 + 1)>;
+    var stream_remaining_q: logic<(5 + 1)>;
+    var result_addr_q: logic<(5 + 1)>;
+    var load_word0_q: logic<(15 + 1)>;
+    var load_word1_q: logic<(15 + 1)>;
+    var stream_word_q: logic<(15 + 1)>;
+    var result_half_q: logic<(3 + 1), (15 + 1)>;
+    var write_index_q: logic<(1 + 1)>;
+    assign busy = (state_q != state_t::ST_IDLE);
+    always_comb {
+        req_valid = 1'b0;
+        req_write = 1'b0;
+        req_addr = '0;
+        req_wdata = '0;
+        op = OP_NOP;
+        op_data = '0;
+        if (state_q == state_t::ST_REQ_BASE0) {
+            req_valid = 1'b1;
+            req_addr = base_addr_q;
+        } else if (state_q == state_t::ST_REQ_BASE1) {
+            req_valid = 1'b1;
+            req_addr = (base_addr_q + 6'd1);
+        } else if (state_q == state_t::ST_REQ_STREAM) {
+            req_valid = 1'b1;
+            req_addr = stream_addr_q;
+        } else if (state_q == state_t::ST_REQ_WRITE) {
+            req_valid = 1'b1;
+            req_write = 1'b1;
+            req_addr = (result_addr_q + {4'd0, write_index_q});
+            req_wdata = result_half_q[write_index_q];
+        } else if (state_q == state_t::ST_LOAD0) {
+            op = OP_LOAD;
+            op_data = load_word0_q;
+        } else if (state_q == state_t::ST_LOAD1) {
+            op = OP_LOAD;
+            op_data = load_word1_q;
+        } else if (state_q == state_t::ST_STREAM) {
+            op = OP_STREAM;
+            op_data = stream_word_q;
+        } else if ((state_q == state_t::ST_READ0) || (state_q == state_t::ST_READ1)) {
+            op = OP_READ;
+        } else {
+        }
+    }
+    always_ff (clk) {
+        if !rst_n {
+            state_q = state_t::ST_IDLE;
+            start_q = 1'b0;
+            base_addr_q = '0;
+            stream_addr_q = '0;
+            stream_remaining_q = '0;
+            result_addr_q = '0;
+            load_word0_q = '0;
+            load_word1_q = '0;
+            stream_word_q = '0;
+            result_half_q = '0;
+            write_index_q = '0;
+            done = 1'b0;
+        } else {
+            start_q = start;
+            done = 1'b0;
+            if (state_q == state_t::ST_IDLE) {
+                if (start && !start_q) {
+                    base_addr_q = base_addr;
+                    stream_addr_q = stream_addr;
+                    stream_remaining_q = stream_count;
+                    result_addr_q = result_addr;
+                    state_q = state_t::ST_REQ_BASE0;
+                }
+            } else if (state_q == state_t::ST_REQ_BASE0) {
+                if req_ready {
+                    state_q = state_t::ST_WAIT_BASE0;
+                }
+            } else if (state_q == state_t::ST_WAIT_BASE0) {
+                if rsp_valid {
+                    load_word0_q = rsp_data;
+                    state_q = state_t::ST_REQ_BASE1;
+                }
+            } else if (state_q == state_t::ST_REQ_BASE1) {
+                if req_ready {
+                    state_q = state_t::ST_WAIT_BASE1;
+                }
+            } else if (state_q == state_t::ST_WAIT_BASE1) {
+                if rsp_valid {
+                    load_word1_q = rsp_data;
+                    state_q = state_t::ST_LOAD0;
+                }
+            } else if (state_q == state_t::ST_LOAD0) {
+                state_q = state_t::ST_LOAD1;
+            } else if (state_q == state_t::ST_LOAD1) {
+                if (stream_remaining_q == 6'd0) {
+                    state_q = state_t::ST_READ0;
+                } else {
+                    state_q = state_t::ST_REQ_STREAM;
+                }
+            } else if (state_q == state_t::ST_REQ_STREAM) {
+                if req_ready {
+                    state_q = state_t::ST_WAIT_STREAM;
+                }
+            } else if (state_q == state_t::ST_WAIT_STREAM) {
+                if rsp_valid {
+                    stream_word_q = rsp_data;
+                    state_q = state_t::ST_STREAM;
+                }
+            } else if (state_q == state_t::ST_STREAM) {
+                stream_remaining_q = (stream_remaining_q - 6'd1);
+                stream_addr_q = (stream_addr_q + 6'd1);
+                if (stream_remaining_q == 6'd1) {
+                    state_q = state_t::ST_READ0;
+                } else {
+                    state_q = state_t::ST_REQ_STREAM;
+                }
+            } else if (state_q == state_t::ST_READ0) {
+                state_q = state_t::ST_WAIT_READ0;
+            } else if (state_q == state_t::ST_WAIT_READ0) {
+                if out_valid {
+                    result_half_q[0] = out_data[15:0];
+                    result_half_q[1] = out_data[31:16];
+                    state_q = state_t::ST_READ1;
+                }
+            } else if (state_q == state_t::ST_READ1) {
+                state_q = state_t::ST_WAIT_READ1;
+            } else if (state_q == state_t::ST_WAIT_READ1) {
+                if out_valid {
+                    result_half_q[2] = out_data[15:0];
+                    result_half_q[3] = out_data[31:16];
+                    write_index_q = 2'd0;
+                    state_q = state_t::ST_REQ_WRITE;
+                }
+            } else if (state_q == state_t::ST_REQ_WRITE) {
+                if req_ready {
+                    state_q = state_t::ST_WAIT_WRITE;
+                }
+            } else if (state_q == state_t::ST_WAIT_WRITE) {
+                if rsp_valid {
+                    if (write_index_q == 2'd3) {
+                        state_q = state_t::ST_IDLE;
+                        done = 1'b1;
+                    } else {
+                        write_index_q = (write_index_q + 2'd1);
+                        state_q = state_t::ST_REQ_WRITE;
+                    }
+                }
+            } else {
+                state_q = state_t::ST_IDLE;
+            }
+        }
+    }
+}

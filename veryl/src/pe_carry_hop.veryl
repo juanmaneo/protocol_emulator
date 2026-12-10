@@ -1,0 +1,10 @@
+// cout = g | (p & cin) for one slice. Kept as a module of its own, so it maps to one AND-OR cell.
+/* verilator lint_off DECLFILENAME */
+module pe_carry_hop (
+    g: input logic,
+    p: input logic,
+    cin: input logic,
+    cout: output logic,
+) {
+    assign cout = (g | (p & cin));
+}

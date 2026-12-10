@@ -1,0 +1,393 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// Protocol emulator core: five-stage pipeline (IF, ID, EX, MEM, WB) around a bit-sliced
+// datapath. Cycle-for-cycle equivalent to crates/protocol_emulator/src/cpu.rs. The ISA is specified in docs/isa.md.
+//
+// Each pipeline latch holds the instruction its stage works on in the current cycle.
+// Register writes happen in WB. EX sees the value WB writes this cycle through a bypass,
+// and the result still in MEM through a forward. Both give the same view as the Rust
+// model, which applies WB before EX.
+//
+// The datapath is SLICES nibbles (pe_nibble), nibble 0 holding bits 3:0. Each nibble has its own
+// registers, Q, operand reads and ALU slice. This module keeps the control: decoder, PC, pipeline,
+// flags, DLY, instruction memory, and the selects it gives every nibble. The nibble link (carry,
+// zero, shift bits) runs between neighbouring nibbles inside the chain.
+//
+// Brick link. Cores can be chained into one wider CPU, each brick holding W bits of the chain.
+// Every brick runs the same program and PC. HAS_LO and HAS_HI say whether a brick sits below
+// (holds lower bits) or above this one. A stand-alone core has both clear: then the link inputs
+// are ignored and the core behaves as it did with no link. The chain's C and Z come from the top
+// brick, so every brick branches on the full result. Port names give the direction: _lo is the
+// side of the lower bits, _hi the side of the upper bits. Ports:
+//   carry_lo_in, carry_hi_out     Carry ripples up. carry_lo_in is the carry into bit 0 (the brick
+//                                 below's carry_hi_out, or control at the bottom). carry_hi_out is
+//                                 the carry out of bit W-1.
+//   zero_lo_in, zero_hi_out       The zero chain ripples up. zero_hi_out is zero_lo_in AND this brick's
+//                                 W result bits are all zero. Tie zero_lo_in to 1 at the bottom. The
+//                                 top brick's zero_hi_out is the Z of the whole chain.
+//   shl_lo_in_f/_q, shl_hi_out_f/_q   SHL moves bits up. shl_hi_out_* is bit W-1 of this brick (F, or
+//                                 Q). It enters bit 0 of the brick above as its shl_lo_in_*. The
+//                                 bottom brick's shl_lo_in_* is 0.
+//   shr_hi_in_f/_q, shr_lo_out_f/_q   SHR moves bits down. shr_lo_out_* is bit 0 of this brick. It
+//                                 enters bit W-1 of the brick below as its shr_hi_in_*. The top
+//                                 brick's shr_hi_in_* is 0.
+//   flag_c_hi_in, flag_c_lo_out   C of the chain. The top brick drives it from its carry_hi_out and
+//   flag_z_hi_in, flag_z_lo_out   zero_hi_out, and each brick passes it down (flag_*_lo_out = flag_*_hi_in
+//                                 when HAS_HI). The flags are updated by ALU ops, as in the single core.
+//   IN and LDI write their 8-bit value only in the bottom brick (HAS_LO clear). A brick above writes
+//                                 zero, so the chain holds the zero-extended value, as the Rust model does.
+// Outputs must be connected to a wire even when unused.
+module protocol_emulator #(
+    param SLICES: i32 = 2,
+    param MEM_EN: bit = 1'b1,
+    param HAS_LO: bit = 1'b0,
+    param HAS_HI: bit = 1'b0,
+) (
+    clk: input clock,
+    rst_n: input logic,
+    pins_in: input logic<(7 + 1)>,
+    pins_out: output logic<(7 + 1)>,
+    pc: output logic<(5 + 1)>,
+    // Instruction memory write port. It is not reset, so the whole image must be loaded.
+    imem_we: input logic,
+    imem_addr: input logic<(5 + 1)>,
+    imem_data: input logic<(15 + 1)>,
+    // Set by an illegal instruction in EX. The core then stops and holds its state.
+    trap: output logic,
+    trap_pc: output logic<(5 + 1)>,
+    trap_word: output logic<(15 + 1)>,
+    // Memory port, the CPU side of pe_cache_hier. An LD or ST in EX presents one request and
+    // stalls until the request is accepted and its response returns.
+    mem_req_valid: output logic,
+    mem_req_write: output logic,
+    mem_req_addr: output logic<(6 + 1)>,
+    mem_req_wdata: output logic<(31 + 1)>,
+    mem_req_ready: input logic,
+    mem_rsp_valid: input logic,
+    mem_rsp_data: input logic<(31 + 1)>,
+    // Brick link (see the header). Tie the inputs to the single-core value when the side is unused.
+    carry_lo_in: input logic,
+    carry_hi_out: output logic,
+    zero_lo_in: input logic,
+    zero_hi_out: output logic,
+    shl_lo_in_f: input logic,
+    shl_lo_in_q: input logic,
+    shl_hi_out_f: output logic,
+    shl_hi_out_q: output logic,
+    shr_hi_in_f: input logic,
+    shr_hi_in_q: input logic,
+    shr_lo_out_f: output logic,
+    shr_lo_out_q: output logic,
+    flag_c_hi_in: input logic,
+    flag_z_hi_in: input logic,
+    flag_c_lo_out: output logic,
+    flag_z_lo_out: output logic,
+) {
+    const W: i32 = (4 * SLICES);
+    type cast_32 = logic<32>;
+    type cast_W = logic<W>;
+    if (SLICES <: 2) :gen_971 {
+        // $error("protocol_emulator SLICES must be at least 2: OUT reads bits 7:0") is not emitted: Veryl has no error at generate time
+    }
+    // Architectural state. The register file and Q live in the nibbles; regs and q are views of them,
+    // read by the benches through the hierarchy.
+    var instruction_word: logic<(15 + 1)>;
+    /* verilator lint_off UNUSEDSIGNAL */
+    var regs: logic<pe_pkg::NUM_REGS, W>;
+    var q: logic<W>;
+    /* verilator lint_on UNUSEDSIGNAL */
+    var zf: logic;
+    var cf: logic;
+    var dly_busy: logic;
+    var dly_left: logic<(11 + 1)>;
+    var mem_inflight: logic;
+    // Pipeline latches.
+    var ifid_v: logic;
+    var ifid_pc: logic<(5 + 1)>;
+    var ifid_word: logic<(15 + 1)>;
+    var idex_v: logic;
+    var idex_pc: logic<(5 + 1)>;
+    var idex_word: logic<(15 + 1)>;
+    var exmem_wb_v: logic;
+    var exmem_wb_reg: logic<(2 + 1)>;
+    var exmem_out_v: logic;
+    var exmem_out: logic<(7 + 1)>;
+    var memwb_v: logic;
+    var memwb_reg: logic<(2 + 1)>;
+    // Small banks keep the instruction storage from becoming one oversized physical cellview.
+    inst u_imem: pe_instruction_memory (clk: clk, write_enable: imem_we, write_address: imem_addr, write_data: imem_data, read_address: pc, read_data: instruction_word);
+    // Instruction in EX: field decode.
+    var is_ctrl: logic;
+    var sub: logic<(2 + 1)>;
+    var fn: logic<(2 + 1)>;
+    var src: logic<(2 + 1)>;
+    var dst: logic<(2 + 1)>;
+    var cond: logic<(2 + 1)>;
+    var reg_a: logic<(2 + 1)>;
+    var reg_b: logic<(2 + 1)>;
+    var ctl_reg: logic<(2 + 1)>;
+    var jmp_pin: logic<(2 + 1)>;
+    var wait_pin: logic<(2 + 1)>;
+    var wait_level: logic;
+    var ldi_imm: logic<(7 + 1)>;
+    var dly_n: logic<(11 + 1)>;
+    var illegal: logic;
+    var mem_st: logic;
+    var mem_rn: logic<(2 + 1)>;
+    assign is_ctrl = idex_word[15];
+    assign sub = idex_word[14:12];
+    assign fn = idex_word[14:12];
+    assign src = idex_word[11:9];
+    assign dst = idex_word[8:6];
+    assign cond = idex_word[11:9];
+    assign reg_a = idex_word[5:3];
+    assign reg_b = idex_word[2:0];
+    assign ctl_reg = idex_word[11:9];
+    assign jmp_pin = idex_word[8:6];
+    assign wait_pin = idex_word[10:8];
+    assign wait_level = idex_word[11];
+    assign ldi_imm = idex_word[7:0];
+    assign dly_n = idex_word[11:0];
+    assign mem_st = idex_word[11];
+    assign mem_rn = idex_word[10:8];
+    assign illegal = (if is_ctrl ? (((sub == pe_pkg::CTL_MEM) && (!MEM_EN || idex_word[7])) || ((sub == pe_pkg::CTL_JMP) && (cond == pe_pkg::COND_RESERVED))) : ((src >: pe_pkg::SRC_ZA) || (dst >: pe_pkg::DST_RAMSHL)));
+    // Datapath wires. A nibble drives its own bits of each vector; the chain runs in index order.
+    // cy[k] is the carry into nibble k, zc[k] the zero chain into it, shl_*[k] the shift bits into it
+    // from below, and shr_*[k] the shift bits leaving it downwards (so nibble k takes shr_*[k+1]).
+    var cy: logic<(SLICES + 1)>;
+    var zc: logic<(SLICES + 1)>;
+    var shl_f: logic<(SLICES + 1)>;
+    var shl_q: logic<(SLICES + 1)>;
+    var shr_f: logic<(SLICES + 1)>;
+    var shr_q: logic<(SLICES + 1)>;
+    var op_m: logic<W>;
+    var nib_opc: logic<SLICES, (3 + 1)>;
+    var nib_regs: logic<SLICES, pe_pkg::NUM_REGS, (3 + 1)>;
+    var nib_q: logic<SLICES, (3 + 1)>;
+    var imm_w: logic<W>;
+    var mem_rsp_w: logic<W>;
+    var wb_sel: logic<(2 + 1)>;
+    var q_sel: logic<(1 + 1)>;
+    // OUT drives 8 pins from bits 7:0 of its register, however wide the datapath is.
+    let op_c: logic<(7 + 1)> = {nib_opc[1], nib_opc[0]};
+    if (SLICES >: 2) :gen_1043 {
+        let _unused: logic = ^nib_opc[(SLICES - 1):2];
+    }
+    // The IN and LDI value, zero-extended, and the load data, both split across the nibbles.
+    assign imm_w = (if (sub == pe_pkg::CTL_IN) ? ((pins_in) as cast_W) : ((ldi_imm) as cast_W));
+    assign mem_rsp_w = mem_rsp_data[(W - 1):0];
+    if (W <: 32) :gen_1047 {
+        let _unused: logic = &{1'b0, mem_rsp_data[31:W]};
+    }
+    // Memory port. The store data (Rn, zero-extended) forwards like the ALU operands.
+    var mem_op: logic;
+    var mem_done: logic;
+    assign mem_op = (((idex_v && is_ctrl) && (sub == pe_pkg::CTL_MEM)) && !illegal);
+    assign mem_req_valid = (mem_op && !mem_inflight);
+    assign mem_req_write = (mem_op && mem_st);
+    assign mem_req_addr = (if mem_op ? idex_word[6:0] : '0);
+    assign mem_req_wdata = (if mem_op ? ((op_m) as cast_32) : '0);
+    assign mem_done = (mem_inflight && mem_rsp_valid);
+    // Datapath. The links between the nibbles follow the header: carry and zero ripple up, SHL
+    // moves bits up, and SHR moves bits down. The brick links enter at the bottom and top.
+    assign cy[0] = (if HAS_LO ? carry_lo_in : ((fn == pe_pkg::ALU_SUB) || (cf && ((fn == pe_pkg::ALU_ADC) || (fn == pe_pkg::ALU_SBC)))));
+    assign zc[0] = (if HAS_LO ? zero_lo_in : 1'b1);
+    assign shl_f[0] = (if HAS_LO ? shl_lo_in_f : 1'b0);
+    assign shl_q[0] = (if HAS_LO ? shl_lo_in_q : 1'b0);
+    assign shr_f[SLICES] = (if HAS_HI ? shr_hi_in_f : 1'b0);
+    assign shr_q[SLICES] = (if HAS_HI ? shr_hi_in_q : 1'b0);
+    assign carry_hi_out = cy[SLICES];
+    assign zero_hi_out = zc[SLICES];
+    assign shl_hi_out_f = shl_f[SLICES];
+    assign shl_hi_out_q = shl_q[SLICES];
+    assign shr_lo_out_f = shr_f[0];
+    assign shr_lo_out_q = shr_q[0];
+    var flag_c: logic;
+    var flag_z: logic;
+    assign flag_c = (if HAS_HI ? flag_c_hi_in : cy[SLICES]);
+    assign flag_z = (if HAS_HI ? flag_z_hi_in : zc[SLICES]);
+    assign flag_c_lo_out = flag_c;
+    assign flag_z_lo_out = flag_z;
+    for k in 0..SLICES :g_nib {
+        inst u_nib: pe_nibble #(HAS_IMM: ((k <: 2) && !HAS_LO), HAS_OPC: (k <: 2)) (clk: clk, rst_n: rst_n, run: !trap, fn: fn, src: src, reg_a: reg_a, reg_b: reg_b, ctl_reg: ctl_reg, mem_rn: mem_rn, exmem_wb_v: exmem_wb_v, exmem_wb_reg: exmem_wb_reg, memwb_v: memwb_v, memwb_reg: memwb_reg, wb_sel: wb_sel, q_sel: q_sel, imm: imm_w[(4 * k) +: 4], mem_rsp: mem_rsp_w[(4 * k) +: 4], carry_in: cy[k], carry_out: cy[(k + 1)], zero_in: zc[k], zero_out: zc[(k + 1)], shl_in_f: shl_f[k], shl_in_q: shl_q[k], shl_out_f: shl_f[(k + 1)], shl_out_q: shl_q[(k + 1)], shr_in_f: shr_f[(k + 1)], shr_in_q: shr_q[(k + 1)], shr_out_f: shr_f[k], shr_out_q: shr_q[k], op_c: nib_opc[k], op_m: op_m[(4 * k) +: 4], reg_view: nib_regs[k], q_view: nib_q[k]);
+    }
+    // Views of the nibble state, for the benches.
+    for r in 0..pe_pkg::NUM_REGS :g_reg_view {
+        for k in 0..SLICES :g_nib_reg {
+            assign regs[r][(4 * k) +: 4] = nib_regs[k][r];
+        }
+    }
+    for k in 0..SLICES :g_nib_q {
+        assign q[(4 * k) +: 4] = nib_q[k];
+    }
+    // Operand selects and ALU flags, which the nibbles and EX use.
+    var trap_now: logic;
+    var stall: logic;
+    var taken: logic;
+    var cond_met: logic;
+    var target: logic<(5 + 1)>;
+    var wb_v: logic;
+    var wb_reg: logic<(2 + 1)>;
+    var out_v: logic;
+    var zf_n: logic;
+    var cf_n: logic;
+    var dly_busy_n: logic;
+    var dly_left_n: logic<(11 + 1)>;
+    var dly_cur: logic<(11 + 1)>;
+    assign trap_now = (idex_v && illegal);
+    assign target = idex_word[5:0];
+    assign dly_cur = (if dly_busy ? dly_left : dly_n);
+    always_comb {
+        if (cond == pe_pkg::COND_ALWAYS) {
+            cond_met = 1'b1;
+        } else if (cond == pe_pkg::COND_Z) {
+            cond_met = zf;
+        } else if (cond == pe_pkg::COND_NZ) {
+            cond_met = !zf;
+        } else if (cond == pe_pkg::COND_C) {
+            cond_met = cf;
+        } else if (cond == pe_pkg::COND_NC) {
+            cond_met = !cf;
+        } else if (cond == pe_pkg::COND_PIN_HI) {
+            cond_met = pins_in[jmp_pin];
+        } else {
+            cond_met = !pins_in[jmp_pin];
+        }
+    }
+    // EX: the control results for the instruction in EX. wb_sel and q_sel tell each nibble which of
+    // its values to take.
+    always_comb {
+        wb_v = 1'b0;
+        wb_reg = reg_b;
+        wb_sel = pe_pkg::WB_NONE;
+        out_v = 1'b0;
+        stall = 1'b0;
+        taken = 1'b0;
+        q_sel = pe_pkg::Q_HOLD;
+        zf_n = zf;
+        cf_n = cf;
+        dly_busy_n = dly_busy;
+        dly_left_n = dly_left;
+        if (idex_v && !illegal) {
+            if !is_ctrl {
+                zf_n = flag_z;
+                if (fn <= pe_pkg::ALU_SBC) {
+                    cf_n = flag_c;
+                }
+                if (dst == pe_pkg::DST_Q) {
+                    q_sel = pe_pkg::Q_ALU;
+                } else if (dst == pe_pkg::DST_RAM) {
+                    wb_v = 1'b1;
+                    wb_sel = pe_pkg::WB_ALU;
+                } else if (dst == pe_pkg::DST_RAMSHR) {
+                    q_sel = pe_pkg::Q_SHR;
+                    wb_v = 1'b1;
+                    wb_sel = pe_pkg::WB_SHR;
+                } else if (dst == pe_pkg::DST_RAMSHL) {
+                    q_sel = pe_pkg::Q_SHL;
+                    wb_v = 1'b1;
+                    wb_sel = pe_pkg::WB_SHL;
+                } else {
+                }
+            } else {
+                if (sub == pe_pkg::CTL_JMP) {
+                    taken = cond_met;
+                } else if (sub == pe_pkg::CTL_OUT) {
+                    out_v = 1'b1;
+                } else if (sub == pe_pkg::CTL_IN) {
+                    wb_v = 1'b1;
+                    wb_reg = ctl_reg;
+                    wb_sel = pe_pkg::WB_IMM;
+                } else if (sub == pe_pkg::CTL_WAIT) {
+                    stall = (pins_in[wait_pin] != wait_level);
+                } else if (sub == pe_pkg::CTL_LDI) {
+                    wb_v = 1'b1;
+                    wb_reg = ctl_reg;
+                    wb_sel = pe_pkg::WB_IMM;
+                } else if (sub == pe_pkg::CTL_MEM) {
+                    if !mem_done {
+                        stall = 1'b1;
+                    } else if !mem_st {
+                        wb_v = 1'b1;
+                        wb_reg = mem_rn;
+                        wb_sel = pe_pkg::WB_MEM;
+                    }
+                } else if (sub == pe_pkg::CTL_DLY) {
+                    if (dly_cur != 12'd0) {
+                        stall = 1'b1;
+                        dly_busy_n = 1'b1;
+                        dly_left_n = (dly_cur - 12'd1);
+                    } else {
+                        dly_busy_n = 1'b0;
+                    }
+                } else {
+                }
+            }
+        }
+    }
+    always_ff (clk) {
+        if !rst_n {
+            pc = '0;
+            pins_out = '0;
+            trap = 1'b0;
+            trap_pc = '0;
+            trap_word = '0;
+            ifid_v = 1'b0;
+            idex_v = 1'b0;
+            exmem_wb_v = 1'b0;
+            exmem_out_v = 1'b0;
+            memwb_v = 1'b0;
+            zf = 1'b0;
+            cf = 1'b0;
+            dly_busy = 1'b0;
+            dly_left = '0;
+            mem_inflight = 1'b0;
+        } else if !trap {
+            // MEM: drive the output pins.
+            if exmem_out_v {
+                pins_out = exmem_out;
+            }
+            memwb_v = exmem_wb_v;
+            memwb_reg = exmem_wb_reg;
+            // EX state updates. These happen only when EX completes.
+            zf = zf_n;
+            cf = cf_n;
+            dly_busy = dly_busy_n;
+            dly_left = dly_left_n;
+            // A request is accepted once, and the flag clears when its response returns.
+            if (mem_req_valid && mem_req_ready) {
+                mem_inflight = 1'b1;
+            } else if mem_done {
+                mem_inflight = 1'b0;
+            }
+            if trap_now {
+                trap = 1'b1;
+                trap_pc = idex_pc;
+                trap_word = idex_word;
+                exmem_wb_v = 1'b0;
+                exmem_out_v = 1'b0;
+            } else if stall {
+                exmem_wb_v = 1'b0;
+                exmem_out_v = 1'b0;
+            } else if taken {
+                exmem_wb_v = 1'b0;
+                exmem_out_v = 1'b0;
+                idex_v = 1'b0;
+                ifid_v = 1'b0;
+                pc = target;
+            } else {
+                exmem_wb_v = wb_v;
+                exmem_wb_reg = wb_reg;
+                exmem_out_v = out_v;
+                exmem_out = op_c;
+                idex_v = ifid_v;
+                idex_pc = ifid_pc;
+                idex_word = ifid_word;
+                ifid_v = 1'b1;
+                ifid_pc = pc;
+                ifid_word = instruction_word;
+                pc = (pc + 6'd1);
+            }
+        }
+    }
+}

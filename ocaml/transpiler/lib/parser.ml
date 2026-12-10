@@ -5,238 +5,769 @@ open Ast
 
 exception Error of Lexer.error
 
-type state = { tokens : Lexer.token array; mutable index : int }
+type state = {
+  tokens : Lexer.token array;
+  mutable position : int;
+}
 
-let current parser =
-  if parser.index < Array.length parser.tokens then parser.tokens.(parser.index)
-  else
-    let token_count = Array.length parser.tokens in
-    if token_count = 0 then { Lexer.text = "<end>"; line = 1; column = 1 }
-    else
-      let last = parser.tokens.(token_count - 1) in
-      { last with Lexer.text = "<end>" }
+let fresh_id =
+  let counter = ref 0 in
+  fun () ->
+    incr counter;
+    !counter
 
-let fail parser message =
-  let token = current parser in
+let keywords =
+  [ "module"; "endmodule"; "package"; "endpackage"; "begin"; "end"; "if"; "else"; "case";
+    "endcase"; "default"; "for"; "always_ff"; "always_comb"; "assign"; "wire"; "logic"; "reg";
+    "bit"; "int"; "integer"; "genvar"; "localparam"; "parameter"; "typedef"; "enum"; "input";
+    "output"; "inout"; "posedge"; "negedge"; "generate"; "endgenerate"; "initial"; "always" ]
+
+let logic_type = { base = Logic; dsigned = false; packed = [] }
+
+let token_at st offset =
+  let index = min (st.position + offset) (Array.length st.tokens - 1) in
+  st.tokens.(index)
+
+let peek_text st offset = (token_at st offset).Lexer.text
+let current st = token_at st 0
+let advance st = if st.position < Array.length st.tokens - 1 then st.position <- st.position + 1
+
+let describe (token : Lexer.token) =
+  if token.Lexer.text = "" then "end of file" else "'" ^ token.Lexer.text ^ "'"
+
+let fail st message =
+  let token = current st in
   raise
     (Error
        {
          Lexer.error_line = token.Lexer.line;
          error_column = token.Lexer.column;
-         error_message = message;
+         error_message = Printf.sprintf "%s, found %s" message (describe token);
        })
 
-let accept parser text =
-  let token = current parser in
-  if token.Lexer.text = text then (
-    parser.index <- parser.index + 1;
-    Some token)
-  else None
+let accept st text =
+  if peek_text st 0 = text then begin
+    advance st;
+    true
+  end
+  else false
 
-let expect parser text =
-  match accept parser text with
-  | Some token -> token
-  | None -> fail parser (Printf.sprintf "expected %S, found %S" text (current parser).Lexer.text)
+let expect st text = if not (accept st text) then fail st (Printf.sprintf "expected '%s'" text)
 
-let expect_identifier parser =
-  let token = current parser in
-  match token.Lexer.text with
-  | "<end>" -> fail parser "expected an identifier, found end of file"
-  | text when
-      let first = text.[0] in
-      (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')
-      || first = '_' || first = '$' ->
-      parser.index <- parser.index + 1;
-      text
-  | text -> fail parser (Printf.sprintf "expected an identifier, found %S" text)
+let is_identifier_text text =
+  String.length text > 0
+  && (match text.[0] with 'a' .. 'z' | 'A' .. 'Z' | '_' | '$' -> true | _ -> false)
 
-let parse_integer parser token =
-  try int_of_string token with
-  | Failure _ -> fail parser (Printf.sprintf "expected a constant integer, found %S" token)
+let is_keyword text = List.mem text keywords
 
-let parse_width parser =
-  if Option.is_some (accept parser "[") then (
-    let high_token = (current parser).Lexer.text in
-    parser.index <- parser.index + 1;
-    ignore (expect parser ":");
-    let low_token = (current parser).Lexer.text in
-    parser.index <- parser.index + 1;
-    ignore (expect parser "]");
-    let high = parse_integer parser high_token in
-    let low = parse_integer parser low_token in
-    if high < low then fail parser "packed range must have its high bound first";
-    high - low + 1)
-  else 1
+let is_number_text text =
+  String.length text > 0
+  && match text.[0] with '0' .. '9' -> true | '\'' -> String.length text > 1 | _ -> false
 
-let parse_port parser =
-  let direction =
-    match (current parser).Lexer.text with
-    | "input" ->
-        parser.index <- parser.index + 1;
-        Input
-    | "output" ->
-        parser.index <- parser.index + 1;
-        Output
-    | "inout" ->
-        parser.index <- parser.index + 1;
-        Inout
-    | _ -> fail parser "expected input, output, or inout port direction"
-  in
-  if List.mem (current parser).Lexer.text [ "logic"; "wire"; "reg" ] then
-    parser.index <- parser.index + 1;
-  let signed = Option.is_some (accept parser "signed") in
-  let width = parse_width parser in
-  let name = expect_identifier parser in
-  { port_direction = direction; port_name = name; port_width = width; port_signed = signed }
-
-let parse_signal parser =
-  ignore (expect parser "logic");
-  let signed = Option.is_some (accept parser "signed") in
-  let width = parse_width parser in
-  let name = expect_identifier parser in
-  ignore (expect parser ";");
-  { signal_name = name; signal_width = width; signal_signed = signed }
+let ident st =
+  let token = current st in
+  if is_identifier_text token.Lexer.text && not (is_keyword token.Lexer.text) then begin
+    advance st;
+    token.Lexer.text
+  end
+  else fail st "expected an identifier"
 
 let binary_precedence = function
   | "||" -> 1
   | "&&" -> 2
   | "|" -> 3
-  | "^" -> 4
+  | "^" | "^~" | "~^" -> 4
   | "&" -> 5
   | "==" | "!=" | "===" | "!==" -> 6
-  | "<" | ">" | "<=" | ">=" -> 7
+  | "<" | "<=" | ">" | ">=" -> 7
   | "<<" | ">>" | "<<<" | ">>>" -> 8
   | "+" | "-" -> 9
   | "*" | "/" | "%" -> 10
+  | "**" -> 11
   | _ -> 0
 
-let rec parse_expression parser minimum_precedence =
-  let initial = parse_prefix parser in
-  parse_binary_tail parser minimum_precedence initial
+(* A declaration starts with a type and a name, so "TYPE name" is a named-type declaration. The
+   caller checks for an instance first, since "module inst (" also looks like two identifiers. *)
+let is_named_type_ahead st =
+  let first = peek_text st 0 in
+  is_identifier_text first
+  && (not (is_keyword first))
+  &&
+  match peek_text st 1 with
+  | "::" -> is_identifier_text (peek_text st 2) && is_identifier_text (peek_text st 3)
+  | second -> is_identifier_text second && not (is_keyword second)
 
-and parse_binary_tail parser minimum_precedence left =
-  let token = (current parser).Lexer.text in
-  let precedence = binary_precedence token in
-  if precedence >= minimum_precedence && precedence > 0 then (
-    parser.index <- parser.index + 1;
-    let right = parse_expression parser (precedence + 1) in
-    parse_binary_tail parser minimum_precedence (Binary (token, left, right)))
-  else if minimum_precedence = 1 && Option.is_some (accept parser "?") then (
-    let consequent = parse_expression parser 1 in
-    ignore (expect parser ":");
-    let alternative = parse_expression parser 1 in
-    Conditional (left, consequent, alternative))
-  else left
+let rec parse_expr st = parse_conditional st
 
-and parse_prefix parser =
-  let token = (current parser).Lexer.text in
-  match token with
-  | "~" | "!" | "-" | "+" ->
-      parser.index <- parser.index + 1;
-      Unary (token, parse_prefix parser)
-  | "(" ->
-      parser.index <- parser.index + 1;
-      let expression = parse_expression parser 1 in
-      ignore (expect parser ")");
-      expression
-  | "{" -> parse_concatenation parser
-  | "<end>" -> fail parser "expected an expression, found end of file"
-  | text when text.[0] >= '0' && text.[0] <= '9' || text = "'0" || text = "'1" ->
-      parser.index <- parser.index + 1;
-      Literal text
-  | text when
-      let first = text.[0] in
-      (first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z')
-      || first = '_' || first = '$' ->
-      parser.index <- parser.index + 1;
-      parse_name_tail parser text
-  | text -> fail parser (Printf.sprintf "expected an expression, found %S" text)
+and parse_conditional st =
+  let condition = parse_binary st 1 in
+  if accept st "?" then begin
+    let when_true = parse_conditional st in
+    expect st ":";
+    let when_false = parse_conditional st in
+    Conditional (condition, when_true, when_false)
+  end
+  else condition
 
-and parse_name_tail parser name =
-  match accept parser "::" with
-  | Some _ ->
-      let qualifier = expect_identifier parser in
-      parse_name_tail parser (name ^ "::" ^ qualifier)
-  | None ->
-      (match accept parser "[" with
-      | None -> Name name
-      | Some _ ->
-          let start = parse_expression parser 1 in
-          (match accept parser "+:" with
-          | Some _ ->
-              let width = parse_expression parser 1 in
-              ignore (expect parser "]");
-              Part_select (Name name, start, "+:", width)
-          | None ->
-              (match accept parser ":" with
-              | Some _ ->
-                  let finish = parse_expression parser 1 in
-                  ignore (expect parser "]");
-                  Part_select (Name name, start, ":", finish)
-              | None ->
-                  ignore (expect parser "]");
-                  Select (Name name, start))))
-
-and parse_concatenation parser =
-  ignore (expect parser "{");
-  let rec parse_elements expressions =
-    let expression = parse_expression parser 1 in
-    let expressions = expression :: expressions in
-    match accept parser "," with
-    | Some _ -> parse_elements expressions
-    | None ->
-        ignore (expect parser "}");
-        Concatenation (List.rev expressions)
+and parse_binary st minimum =
+  let rec climb left =
+    let operator = peek_text st 0 in
+    let precedence = binary_precedence operator in
+    if precedence > 0 && precedence >= minimum then begin
+      advance st;
+      let right = parse_binary st (precedence + 1) in
+      climb (Binary (operator, left, right))
+    end
+    else left
   in
-  parse_elements []
+  climb (parse_unary st)
 
-let parse_assignment parser =
-  ignore (expect parser "assign");
-  let destination = expect_identifier parser in
-  ignore (expect parser "=");
-  let value = parse_expression parser 1 in
-  ignore (expect parser ";");
-  { destination; value }
+and parse_unary st =
+  match peek_text st 0 with
+  | ("+" | "-" | "!" | "~" | "&" | "|" | "^" | "~&" | "~|" | "~^" | "^~") as operator ->
+      advance st;
+      Unary (operator, parse_unary st)
+  | _ -> parse_postfix st (parse_primary st)
 
-let parse_module source =
-  let tokens = Array.of_list (Lexer.tokenize source) in
-  let parser = { tokens; index = 0 } in
-  ignore (expect parser "module");
-  let name = expect_identifier parser in
-  if Option.is_some (accept parser "#") then
-    fail parser "parameterized module headers are not supported yet";
-  ignore (expect parser "(");
-  let rec parse_ports ports =
-    if Option.is_some (accept parser ")") then List.rev ports
-    else
-      let port = parse_port parser in
-      match accept parser "," with
-      | Some _ -> parse_ports (port :: ports)
-      | None ->
-          ignore (expect parser ")");
-          List.rev (port :: ports)
+and parse_primary st =
+  let token = current st in
+  let text = token.Lexer.text in
+  if is_number_text text then begin
+    advance st;
+    Number text
+  end
+  else if String.length text > 0 && text.[0] = '"' then begin
+    advance st;
+    String_lit text
+  end
+  else if text = "(" then begin
+    advance st;
+    let inner = parse_expr st in
+    expect st ")";
+    inner
+  end
+  else if text = "{" then begin
+    advance st;
+    parse_concat st
+  end
+  else if is_identifier_text text && not (is_keyword text) then begin
+    advance st;
+    if text.[0] = '$' && peek_text st 0 = "(" then Call (text, parse_arguments st)
+    else if peek_text st 0 = "::" then begin
+      advance st;
+      let member = ident st in
+      Name (text ^ "::" ^ member)
+    end
+    else Name text
+  end
+  else fail st "expected an expression"
+
+and parse_concat st =
+  let first = parse_expr st in
+  if accept st "{" then begin
+    let items = parse_expr_list st in
+    expect st "}";
+    expect st "}";
+    Replicate (first, items)
+  end
+  else begin
+    let items = if accept st "," then first :: parse_expr_list st else [ first ] in
+    expect st "}";
+    Concat items
+  end
+
+and parse_expr_list st =
+  let first = parse_expr st in
+  if accept st "," then first :: parse_expr_list st else [ first ]
+
+and parse_arguments st =
+  expect st "(";
+  if accept st ")" then []
+  else begin
+    let arguments = parse_expr_list st in
+    expect st ")";
+    arguments
+  end
+
+and parse_postfix st base =
+  match peek_text st 0 with
+  | "[" ->
+      advance st;
+      let first = parse_expr st in
+      let selected =
+        if accept st ":" then begin
+          let lsb = parse_expr st in
+          Part (base, first, lsb)
+        end
+        else if accept st "+:" then begin
+          let width = parse_expr st in
+          Indexed (base, first, true, width)
+        end
+        else if accept st "-:" then begin
+          let width = parse_expr st in
+          Indexed (base, first, false, width)
+        end
+        else Index (base, first)
+      in
+      expect st "]";
+      parse_postfix st selected
+  | "'" ->
+      advance st;
+      expect st "(";
+      let operand = parse_expr st in
+      expect st ")";
+      let kind =
+        match base with
+        | Name "signed" -> Cast_signed
+        | Name "unsigned" -> Cast_unsigned
+        | Number _ | String_lit _ | Name _ | Index _ | Part _ | Indexed _ | Unary _ | Binary _
+        | Conditional _ | Concat _ | Replicate _ | Cast _ | Call _ ->
+            Cast_size base
+      in
+      parse_postfix st (Cast (kind, operand))
+  | _ -> base
+
+and parse_lvalue st = parse_postfix st (parse_primary st)
+
+and parse_qualified_name st =
+  let first = ident st in
+  if accept st "::" then begin
+    let second = ident st in
+    first ^ "::" ^ second
+  end
+  else first
+
+and parse_dims st =
+  if accept st "[" then begin
+    let first = parse_expr st in
+    let dim =
+      if accept st ":" then begin
+        let lsb = parse_expr st in
+        Range (first, lsb)
+      end
+      else Count first
+    in
+    expect st "]";
+    dim :: parse_dims st
+  end
+  else []
+
+and parse_type_opt st : data_type option =
+  match peek_text st 0 with
+  | "enum" -> Some (parse_enum st)
+  | "logic" | "reg" | "wire" | "bit" | "int" | "integer" | "signed" | "unsigned" | "[" ->
+      Some (parse_simple_type st)
+  | _ -> if is_named_type_ahead st then Some (parse_simple_type st) else None
+
+and parse_simple_type st : data_type =
+  let base =
+    match peek_text st 0 with
+    | "logic" | "reg" | "wire" ->
+        advance st;
+        Logic
+    | "bit" ->
+        advance st;
+        Bit
+    | "int" | "integer" ->
+        advance st;
+        Integer
+    | "signed" | "unsigned" | "[" -> Implicit
+    | _ -> Named (parse_qualified_name st)
   in
-  let ports = parse_ports [] in
-  ignore (expect parser ";");
-  let rec parse_items signals assignments =
-    match (current parser).Lexer.text with
-    | "endmodule" ->
-        parser.index <- parser.index + 1;
-        if parser.index <> Array.length parser.tokens then
-          fail parser "only one module per source file is supported";
+  let signed = ref (base = Integer) in
+  let rec signing () =
+    match peek_text st 0 with
+    | "signed" ->
+        advance st;
+        signed := true;
+        signing ()
+    | "unsigned" ->
+        advance st;
+        signed := false;
+        signing ()
+    | _ -> ()
+  in
+  signing ();
+  let packed = parse_dims st in
+  { base; dsigned = !signed; packed }
+
+and parse_enum st : data_type =
+  expect st "enum";
+  let base =
+    match peek_text st 0 with
+    | "logic" | "reg" | "bit" | "int" | "integer" | "wire" | "signed" | "unsigned" ->
+        parse_simple_type st
+    | _ -> { base = Integer; dsigned = true; packed = [] }
+  in
+  expect st "{";
+  let rec members () =
+    let member_name = ident st in
+    let member_value = if accept st "=" then Some (parse_expr st) else None in
+    let member = { member_name; member_value } in
+    if accept st "," then member :: members () else [ member ]
+  in
+  let items = members () in
+  expect st "}";
+  { base = Enum (base, items); dsigned = base.dsigned; packed = [] }
+
+(* Entries are separated by commas. An entry without its own type or keyword takes the previous
+   one, as SV does, so "parameter int A = 1, B = 2" gives B the type int. *)
+and parse_params st : decl list =
+  let rec entries ~local ~inherited ~first =
+    let comments = (current st).Lexer.comments in
+    let local =
+      match peek_text st 0 with
+      | "localparam" ->
+          advance st;
+          true
+      | "parameter" ->
+          advance st;
+          false
+      | _ -> local
+    in
+    let declared = parse_type_opt st in
+    let dtype = match declared with Some _ -> declared | None -> inherited in
+    let name = ident st in
+    let init = if accept st "=" then Some (parse_expr st) else None in
+    let decl =
+      {
+        id = fresh_id ();
+        comments = (if first then comments else []);
+        kind = (if local then Local_param else Param);
+        dtype;
+        name;
+        unpacked = [];
+        init;
+      }
+    in
+    if accept st "," then decl :: entries ~local ~inherited:dtype ~first:false else [ decl ]
+  in
+  entries ~local:false ~inherited:None ~first:true
+
+and parse_declarators st ~kind ~dtype ~comments : decl list =
+  let rec loop first =
+    let name = ident st in
+    let unpacked = parse_dims st in
+    let init = if accept st "=" then Some (parse_expr st) else None in
+    let decl =
+      {
+        id = fresh_id ();
+        comments = (if first then comments else []);
+        kind;
+        dtype;
+        name;
+        unpacked;
+        init;
+      }
+    in
+    if accept st "," then decl :: loop false else [ decl ]
+  in
+  let decls = loop true in
+  expect st ";";
+  decls
+
+and parse_ports st : port list =
+  expect st "(";
+  if accept st ")" then []
+  else begin
+    let rec loop ~direction ~ptype =
+      let comments = (current st).Lexer.comments in
+      let explicit_direction =
+        match peek_text st 0 with
+        | "input" ->
+            advance st;
+            Some Input
+        | "output" ->
+            advance st;
+            Some Output
+        | "inout" ->
+            advance st;
+            Some Inout
+        | _ -> None
+      in
+      let direction = match explicit_direction with Some d -> d | None -> direction in
+      let declared = parse_type_opt st in
+      let ptype =
+        match (declared, explicit_direction) with
+        | Some t, _ -> Some t
+        | None, Some _ -> None
+        | None, None -> ptype
+      in
+      let pname = ident st in
+      let port =
         {
-          module_name = name;
-          ports;
-          signals = List.rev signals;
-          assignments = List.rev assignments;
+          port_id = fresh_id ();
+          port_comments = comments;
+          direction;
+          ptype = (match ptype with Some t -> t | None -> logic_type);
+          pname;
         }
-    | "logic" ->
-        let signal = parse_signal parser in
-        parse_items (signal :: signals) assignments
-    | "assign" ->
-        let assignment = parse_assignment parser in
-        parse_items signals (assignment :: assignments)
-    | token ->
-        fail parser (Printf.sprintf "unsupported module item %S" token)
+      in
+      if accept st "," then port :: loop ~direction ~ptype
+      else begin
+        expect st ")";
+        [ port ]
+      end
+    in
+    loop ~direction:Input ~ptype:None
+  end
+
+and parse_label_opt st = if accept st ":" then Some (ident st) else None
+
+and parse_step st : expr * expr =
+  let target = Name (ident st) in
+  if accept st "++" then (target, Binary ("+", target, Number "1"))
+  else if accept st "--" then (target, Binary ("-", target, Number "1"))
+  else begin
+    expect st "=";
+    (target, parse_expr st)
+  end
+
+and parse_stmt st : stmt list =
+  let comments = (current st).Lexer.comments in
+  let statement = parse_statement st in
+  if comments = [] then [ statement ] else [ Comment_stmt comments; statement ]
+
+and parse_statement st : stmt =
+  let text = peek_text st 0 in
+  match text with
+  | "begin" ->
+      advance st;
+      let label = parse_label_opt st in
+      let rec body decls stmts =
+        if accept st "end" then (List.rev decls, List.rev stmts)
+        else if is_declaration_start st then
+          body (List.rev_append (parse_local_declarations st) decls) stmts
+        else body decls (List.rev_append (parse_stmt st) stmts)
+      in
+      let decls, stmts = body [] [] in
+      ignore (parse_label_opt st);
+      Block { label; decls; body = stmts }
+  | "if" ->
+      advance st;
+      expect st "(";
+      let condition = parse_expr st in
+      expect st ")";
+      let then_body = parse_stmt st in
+      let else_body = if accept st "else" then parse_stmt st else [] in
+      If (condition, then_body, else_body)
+  | "case" ->
+      advance st;
+      expect st "(";
+      let subject = parse_expr st in
+      expect st ")";
+      let rec items acc =
+        if accept st "endcase" then List.rev acc
+        else if accept st "default" then begin
+          ignore (accept st ":");
+          let body = parse_stmt st in
+          items ((None, body) :: acc)
+        end
+        else begin
+          let labels = parse_expr_list st in
+          expect st ":";
+          let body = parse_stmt st in
+          items ((Some labels, body) :: acc)
+        end
+      in
+      Case (subject, items [])
+  | "for" ->
+      advance st;
+      expect st "(";
+      ignore (accept st "int" || accept st "integer" || accept st "genvar");
+      let var = ident st in
+      expect st "=";
+      let start = parse_expr st in
+      expect st ";";
+      let condition = parse_expr st in
+      expect st ";";
+      let step = parse_step st in
+      expect st ")";
+      let body = parse_stmt st in
+      For { var; start; condition; step; body }
+  | ";" ->
+      advance st;
+      Null_stmt
+  | _ when String.length text > 0 && text.[0] = '$' ->
+      advance st;
+      let arguments = parse_arguments st in
+      expect st ";";
+      System_stmt (text, arguments)
+  | _ ->
+      let lhs = parse_lvalue st in
+      let nonblocking =
+        match peek_text st 0 with
+        | "<=" ->
+            advance st;
+            true
+        | "=" ->
+            advance st;
+            false
+        | _ -> fail st "expected '=' or '<='"
+      in
+      let rhs = parse_expr st in
+      expect st ";";
+      Assign { lhs; rhs; nonblocking }
+
+and is_declaration_start st =
+  match peek_text st 0 with
+  | "logic" | "reg" | "wire" | "bit" | "int" | "integer" | "signed" | "unsigned" | "enum" -> true
+  | _ -> is_named_type_ahead st
+
+and parse_local_declarations st : decl list =
+  let comments = (current st).Lexer.comments in
+  let kind = if peek_text st 0 = "wire" then Wire else Var in
+  let dtype = parse_type_opt st in
+  parse_declarators st ~kind ~dtype ~comments
+
+and parse_items st ~until : item list =
+  let rec loop acc =
+    let text = peek_text st 0 in
+    if List.mem text until then List.rev acc
+    else if text = "" then fail st (Printf.sprintf "expected '%s'" (List.hd until))
+    else loop (List.rev_append (parse_item st) acc)
   in
-  parse_items [] []
+  loop []
+
+and parse_branch st : branch =
+  if peek_text st 0 = "begin" then begin
+    advance st;
+    let branch_label = parse_label_opt st in
+    let branch_body = parse_items st ~until:[ "end" ] in
+    expect st "end";
+    ignore (parse_label_opt st);
+    { branch_label; branch_body }
+  end
+  else { branch_label = None; branch_body = parse_item st }
+
+and parse_item st : item list =
+  let token = current st in
+  let comments = token.Lexer.comments in
+  let text = token.Lexer.text in
+  match text with
+  | ";" ->
+      advance st;
+      []
+  | "generate" | "endgenerate" ->
+      advance st;
+      []
+  | "wire" | "logic" | "reg" | "bit" | "int" | "integer" | "signed" | "unsigned" | "enum" ->
+      let kind = if text = "wire" then Wire else Var in
+      let dtype = parse_type_opt st in
+      List.map (fun decl -> Decl_item decl) (parse_declarators st ~kind ~dtype ~comments)
+  | "localparam" | "parameter" ->
+      let decls = parse_params st in
+      expect st ";";
+      List.map (fun decl -> Decl_item decl) decls
+  | "genvar" ->
+      advance st;
+      let rec names first =
+        let name = ident st in
+        let decl =
+          {
+            id = fresh_id ();
+            comments = (if first then comments else []);
+            kind = Genvar;
+            dtype = None;
+            name;
+            unpacked = [];
+            init = None;
+          }
+        in
+        if accept st "," then decl :: names false else [ decl ]
+      in
+      let decls = names true in
+      expect st ";";
+      List.map (fun decl -> Decl_item decl) decls
+  | "typedef" ->
+      advance st;
+      let dtype =
+        match parse_type_opt st with Some t -> t | None -> fail st "expected a type after 'typedef'"
+      in
+      let name = ident st in
+      expect st ";";
+      [
+        Decl_item
+          {
+            id = fresh_id ();
+            comments;
+            kind = Typedef;
+            dtype = Some dtype;
+            name;
+            unpacked = [];
+            init = None;
+          };
+      ]
+  | "assign" ->
+      advance st;
+      let lhs = parse_lvalue st in
+      expect st "=";
+      let rhs = parse_expr st in
+      expect st ";";
+      [ Assign_item { id = fresh_id (); comments; lhs; rhs } ]
+  | "always_ff" ->
+      advance st;
+      expect st "@";
+      expect st "(";
+      expect st "posedge";
+      let clock = ident st in
+      expect st ")";
+      let body = parse_stmt st in
+      [ Always_ff_item { id = fresh_id (); comments; clock; body } ]
+  | "always_comb" ->
+      advance st;
+      let body = parse_stmt st in
+      [ Always_comb_item { id = fresh_id (); comments; body } ]
+  | "for" ->
+      advance st;
+      expect st "(";
+      ignore (accept st "genvar" || accept st "int" || accept st "integer");
+      let genvar = ident st in
+      expect st "=";
+      let start = parse_expr st in
+      expect st ";";
+      let condition = parse_expr st in
+      expect st ";";
+      let step = parse_step st in
+      expect st ")";
+      let branch = parse_branch st in
+      [
+        Generate_for_item
+          {
+            id = fresh_id ();
+            comments;
+            label = branch.branch_label;
+            genvar;
+            start;
+            condition;
+            step;
+            body = branch.branch_body;
+          };
+      ]
+  | "if" ->
+      advance st;
+      expect st "(";
+      let condition = parse_expr st in
+      expect st ")";
+      let then_branch = parse_branch st in
+      let else_branch =
+        if accept st "else" then begin
+          if peek_text st 0 = "if" then
+            Some { branch_label = None; branch_body = parse_item st }
+          else Some (parse_branch st)
+        end
+        else None
+      in
+      [ Generate_if_item { id = fresh_id (); comments; condition; then_branch; else_branch } ]
+  | "begin" ->
+      let branch = parse_branch st in
+      [
+        Generate_block_item
+          { id = fresh_id (); comments; label = branch.branch_label; body = branch.branch_body };
+      ]
+  | _ when String.length text > 0 && text.[0] = '$' ->
+      advance st;
+      let arguments = parse_arguments st in
+      expect st ";";
+      [ System_item { id = fresh_id (); comments; name = text; arguments } ]
+  | _ when is_identifier_text text && not (is_keyword text) ->
+      if peek_text st 1 = "#" || (is_identifier_text (peek_text st 1) && peek_text st 2 = "(") then
+        [ parse_instance st comments ]
+      else if is_named_type_ahead st then begin
+        let dtype = parse_type_opt st in
+        List.map
+          (fun decl -> Decl_item decl)
+          (parse_declarators st ~kind:Var ~dtype ~comments)
+      end
+      else fail st "expected a declaration, an instance or an assignment"
+  | _ -> fail st "expected a module item"
+
+and parse_instance st comments : item =
+  let module_name = ident st in
+  let parameters =
+    if accept st "#" then begin
+      expect st "(";
+      let rec entries acc =
+        if accept st ")" then List.rev acc
+        else begin
+          expect st ".";
+          let name = ident st in
+          expect st "(";
+          let value = parse_expr st in
+          expect st ")";
+          if (not (accept st ",")) && peek_text st 0 <> ")" then
+            fail st "expected ',' or ')' in the parameter list";
+          entries ((name, value) :: acc)
+        end
+      in
+      entries []
+    end
+    else []
+  in
+  let instance_name = ident st in
+  expect st "(";
+  let rec connections acc =
+    if accept st ")" then List.rev acc
+    else begin
+      expect st ".";
+      let port = ident st in
+      let value =
+        if accept st "(" then begin
+          if accept st ")" then None
+          else begin
+            let expression = parse_expr st in
+            expect st ")";
+            Some expression
+          end
+        end
+        else Some (Name port)
+      in
+      if (not (accept st ",")) && peek_text st 0 <> ")" then
+        fail st "expected ',' or ')' in the port list";
+      connections ((port, value) :: acc)
+    end
+  in
+  let connections = connections [] in
+  expect st ";";
+  Instance_item { id = fresh_id (); comments; module_name; instance_name; parameters; connections }
+
+let parse_package st ~file : package_def =
+  let comments = (current st).Lexer.comments in
+  expect st "package";
+  let pname_ = ident st in
+  expect st ";";
+  let pitems = parse_items st ~until:[ "endpackage" ] in
+  expect st "endpackage";
+  ignore (parse_label_opt st);
+  { pid = fresh_id (); pcomments = comments; pname_; pitems; pfile = file }
+
+let parse_module st ~file : module_def =
+  let comments = (current st).Lexer.comments in
+  expect st "module";
+  let mname = ident st in
+  let mparams =
+    if accept st "#" then begin
+      expect st "(";
+      let params = if peek_text st 0 = ")" then [] else parse_params st in
+      expect st ")";
+      params
+    end
+    else []
+  in
+  let mports = if peek_text st 0 = "(" then parse_ports st else [] in
+  expect st ";";
+  let mitems = parse_items st ~until:[ "endmodule" ] in
+  expect st "endmodule";
+  ignore (parse_label_opt st);
+  { mid = fresh_id (); mcomments = comments; mname; mparams; mports; mitems; mfile = file }
+
+let parse_source ~file source : unit_def list =
+  let st = { tokens = Lexer.tokenize source; position = 0 } in
+  let rec units acc =
+    match peek_text st 0 with
+    | "" -> List.rev acc
+    | "module" -> units (Module (parse_module st ~file) :: acc)
+    | "package" -> units (Package (parse_package st ~file) :: acc)
+    | _ -> fail st "expected 'module' or 'package'"
+  in
+  units []

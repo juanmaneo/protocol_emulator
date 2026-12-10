@@ -1,0 +1,86 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// The memory and eTPU fabric of the 32-bit grid (docs/architecture.md, Bridge block and eTPU):
+// four bridges and four eTPUs. Bridge 0 is North, 1 East, 2 West and 3 South. Each bridge has its
+// CPU on arbiter client 0 (through its cache), and an eTPU operand port on clients 1 and 2.
+//
+// eTPU k has port a on the bridge that is North or South and port b on the bridge that is East or
+// West, so each eTPU touches two bridges and each bridge serves two eTPUs:
+//   eTPU 0: N (a), E (b)     eTPU 1: N (a), W (b)
+//   eTPU 2: S (a), E (b)     eTPU 3: S (a), W (b)
+// The table below gives the port on client 1 and client 2 of each bridge (port 0 = a, 1 = b).
+//
+// The bridges' eFPGA pins are per bridge: ext_in, ext_out and the cfg_* lines of bridge b are
+// index b. Their use is not decided (docs/STATUS.md, Decisions to be made).
+module br_etpu_grid #(
+    param N_EXT: i32 = 8,
+    param N_LUT: i32 = 4,
+    param N_OUT: i32 = 8,
+    param CPU_CACHE_LINES: i32 = 2,
+    param ACC_W: i32 = 32,
+) (
+    clk: input clock,
+    rst_n: input logic,
+    ext_in: input logic<(3 + 1), N_EXT>,
+    ext_out: output logic<(3 + 1), N_OUT>,
+    cfg_shift: input logic<(3 + 1)>,
+    cfg_in: input logic<(3 + 1)>,
+    cfg_update: input logic<(3 + 1)>,
+    // CPU on client 0 of each bridge.
+    req_valid: input logic<(3 + 1)>,
+    req_write: input logic<(3 + 1)>,
+    req_addr: input logic<(3 + 1), (5 + 1)>,
+    req_wdata: input logic<(3 + 1), (15 + 1)>,
+    req_ready: output logic<(3 + 1)>,
+    rsp_valid: output logic<(3 + 1)>,
+    rsp_data: output logic<(3 + 1), (15 + 1)>,
+    // Arbiter write broadcast of each bridge.
+    snoop_valid: output logic<(3 + 1)>,
+    snoop_addr: output logic<(3 + 1), (5 + 1)>,
+    snoop_client: output logic<(3 + 1), (1 + 1)>,
+    // eTPU job controls, index k for eTPU k. sel = 0 runs the job from port a, 1 from port b.
+    etpu_start: input logic<(3 + 1)>,
+    etpu_sel: input logic<(3 + 1)>,
+    etpu_base_addr: input logic<(3 + 1), (5 + 1)>,
+    etpu_stream_addr: input logic<(3 + 1), (5 + 1)>,
+    etpu_stream_count: input logic<(3 + 1), (5 + 1)>,
+    etpu_result_addr: input logic<(3 + 1), (5 + 1)>,
+    etpu_busy: output logic<(3 + 1)>,
+    etpu_done: output logic<(3 + 1)>,
+) {
+    // Flat vectors so that Yosys accepts them; bits [2b+1:2b] (or bit b) are for bridge b, so
+    // bridge 3 is the leftmost field.
+    const C1_ETPU: logic<(7 + 1)> = {2'd2, 2'd1, 2'd0, 2'd0};
+    const C1_PORT: logic<(3 + 1)> = {1'b0, 1'b1, 1'b1, 1'b0};
+    const C2_ETPU: logic<(7 + 1)> = {2'd3, 2'd3, 2'd2, 2'd1};
+    const C2_PORT: logic<(3 + 1)> = {1'b0, 1'b1, 1'b1, 1'b0};
+    var pt_req_valid: logic<(3 + 1), (1 + 1)>;
+    var pt_req_write: logic<(3 + 1), (1 + 1)>;
+    var pt_req_addr: logic<(3 + 1), (1 + 1), (5 + 1)>;
+    var pt_req_wdata: logic<(3 + 1), (1 + 1), (15 + 1)>;
+    var pt_req_ready: logic<(3 + 1), (1 + 1)>;
+    var pt_rsp_valid: logic<(3 + 1), (1 + 1)>;
+    var pt_rsp_data: logic<(3 + 1), (1 + 1), (15 + 1)>;
+    for b in 0..4 :g_bridge {
+        const K1: logic<(1 + 1)> = C1_ETPU[(2 * b) +: 2];
+        const P1: logic = C1_PORT[b];
+        const K2: logic<(1 + 1)> = C2_ETPU[(2 * b) +: 2];
+        const P2: logic = C2_PORT[b];
+        var br_req_ready: logic<(2 + 1)>;
+        var br_rsp_valid: logic<(3 + 1)>;
+        // rsp_valid[3] tags the eFPGA client's responses; the grid does not use them.
+        let _unused: logic = &{br_rsp_valid[3], 1'b0};
+        inst bridge: br_bridge #(N_EXT: N_EXT, N_LUT: N_LUT, N_OUT: N_OUT, CPU_CACHE_LINES: CPU_CACHE_LINES) (clk: clk, rst_n: rst_n, ext_in: ext_in[b], ext_out: ext_out[b], cfg_shift: cfg_shift[b], cfg_in: cfg_in[b], cfg_update: cfg_update[b], req_valid: {pt_req_valid[K2][P2], pt_req_valid[K1][P1], req_valid[b]}, req_write: {pt_req_write[K2][P2], pt_req_write[K1][P1], req_write[b]}, req_addr: {pt_req_addr[K2][P2], pt_req_addr[K1][P1], req_addr[b]}, req_wdata: {pt_req_wdata[K2][P2], pt_req_wdata[K1][P1], req_wdata[b]}, req_ready: br_req_ready, rsp_valid: br_rsp_valid, rsp_data: rsp_data[b], snoop_valid: snoop_valid[b], snoop_addr: snoop_addr[b], snoop_client: snoop_client[b]);
+        assign req_ready[b] = br_req_ready[0];
+        assign rsp_valid[b] = br_rsp_valid[0];
+        assign pt_req_ready[K1][P1] = br_req_ready[1];
+        assign pt_req_ready[K2][P2] = br_req_ready[2];
+        assign pt_rsp_valid[K1][P1] = br_rsp_valid[1];
+        assign pt_rsp_valid[K2][P2] = br_rsp_valid[2];
+        assign pt_rsp_data[K1][P1] = rsp_data[b];
+        assign pt_rsp_data[K2][P2] = rsp_data[b];
+    }
+    for k in 0..4 :g_etpu {
+        inst tpu: etpu_dual #(ACC_W: ACC_W) (clk: clk, rst_n: rst_n, start: etpu_start[k], sel: etpu_sel[k], base_addr: etpu_base_addr[k], stream_addr: etpu_stream_addr[k], stream_count: etpu_stream_count[k], result_addr: etpu_result_addr[k], busy: etpu_busy[k], done: etpu_done[k], a_req_valid: pt_req_valid[k][0], a_req_write: pt_req_write[k][0], a_req_addr: pt_req_addr[k][0], a_req_wdata: pt_req_wdata[k][0], a_req_ready: pt_req_ready[k][0], a_rsp_valid: pt_rsp_valid[k][0], a_rsp_data: pt_rsp_data[k][0], b_req_valid: pt_req_valid[k][1], b_req_write: pt_req_write[k][1], b_req_addr: pt_req_addr[k][1], b_req_wdata: pt_req_wdata[k][1], b_req_ready: pt_req_ready[k][1], b_rsp_valid: pt_rsp_valid[k][1], b_rsp_data: pt_rsp_data[k][1]);
+    }
+}

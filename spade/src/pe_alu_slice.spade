@@ -1,13 +1,48 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// One 4-bit slice of the datapath ALU. Slices are chained through `cin` and `cout`, so
+// the carry ripples from slice 0 upwards. Logic operations pass `cin` through to `cout`;
+// only the top slice's carry is used, and only by arithmetic operations.
+//
+// The carry is written from generate and propagate terms of the operands, not as `r + s + cin`.
+// `cout` is one pe_carry_hop of those terms and `cin`, so `cin` crosses one AND-OR gate per slice.
+// The hop is a module of its own because synthesis otherwise shares the internal carries with
+// `cout` and builds a ripple of several gates per slice, which sets the clock period.
 entity pe_alu_slice(
     alu_fn: uint<3>,
     r: uint<4>,
     s: uint<4>,
-    cin: bool
+    cin: bool,
 ) -> (uint<4>, bool) {
-    let s_inv: uint<4> = if ((alu_fn == 2u3) || (alu_fn == 3u3)) { ~s } else { s };
-    let sum: uint<6> = ((r + s_inv) + if cin { 1 } else { 0 });
-    let f_logic: uint<4> = if (alu_fn == 4u3) { (r & s) } else { if (alu_fn == 5u3) { (r | s) } else { if (alu_fn == 6u3) { (r ^ s) } else { (r & ~s) } } };
-    let f: uint<4> = if (alu_fn >= 4u3) { f_logic } else { trunc(sum) };
-    let cout: bool = if (alu_fn >= 4u3) { cin } else { ((sum / 16u6) % 2u6 != 0u6) };
+    // Subtraction is R + ~S + carry_in: fn 2 (SUB) and 3 (SBC).
+    let s_inv: uint<4> = (s ^ (if ((((alu_fn >> 1u3) & 1u3) != 0u3) && (!(((alu_fn >> 2u3) & 1u3) != 0u3))) { 15u4 } else { 0u4 }));
+    let g: uint<4> = (r & s_inv);
+    let p: uint<4> = (r ^ s_inv);
+
+    // c[i] is the carry into bit i; cin is the last term of each.
+    let c_1: bool = ((((g >> 0u4) & 1u4) != 0u4) || ((((p >> 0u4) & 1u4) != 0u4) && cin));
+    let c_2: bool = (((((g >> 1u4) & 1u4) != 0u4) || ((((p >> 1u4) & 1u4) != 0u4) && (((g >> 0u4) & 1u4) != 0u4))) || (((((p >> 1u4) & 1u4) != 0u4) && (((p >> 0u4) & 1u4) != 0u4)) && cin));
+    let c_3: bool = ((((((g >> 2u4) & 1u4) != 0u4) || ((((p >> 2u4) & 1u4) != 0u4) && (((g >> 1u4) & 1u4) != 0u4))) || (((((p >> 2u4) & 1u4) != 0u4) && (((p >> 1u4) & 1u4) != 0u4)) && (((g >> 0u4) & 1u4) != 0u4))) || ((((((p >> 2u4) & 1u4) != 0u4) && (((p >> 1u4) & 1u4) != 0u4)) && (((p >> 0u4) & 1u4) != 0u4)) && cin));
+    let c: uint<4> = concat((if c_3 { 1u1 } else { 0u1 }), concat((if c_2 { 1u1 } else { 0u1 }), concat((if c_1 { 1u1 } else { 0u1 }), (if cin { 1u1 } else { 0u1 }))));
+    let f_arith: uint<4> = (p ^ c);
+
+    // A logic operation (fn 4..7) passes the carry through: it generates nothing and propagates.
+    let group_g: bool = ((!(((alu_fn >> 2u3) & 1u3) != 0u3)) && ((((((g >> 3u4) & 1u4) != 0u4) || ((((p >> 3u4) & 1u4) != 0u4) && (((g >> 2u4) & 1u4) != 0u4))) || (((((p >> 3u4) & 1u4) != 0u4) && (((p >> 2u4) & 1u4) != 0u4)) && (((g >> 1u4) & 1u4) != 0u4))) || ((((((p >> 3u4) & 1u4) != 0u4) && (((p >> 2u4) & 1u4) != 0u4)) && (((p >> 1u4) & 1u4) != 0u4)) && (((g >> 0u4) & 1u4) != 0u4))));
+    let group_p: bool = ((((alu_fn >> 2u3) & 1u3) != 0u3) || (p == 15u4));
+    let cout: bool = inst pe_carry_hop(g: group_g, p: group_p, cin: cin);
+    let f_logic: uint<4> = (if (alu_fn == 4u3) { (r & s) } else { (if (alu_fn == 5u3) { (r | s) } else { (if (alu_fn == 6u3) { (r ^ s) } else { (r & (~s)) }) }) });
+
+    // fn 0..3 are the adder operations; fn 4..7 are logic operations.
+    let f: uint<4> = (if (((alu_fn >> 2u3) & 1u3) != 0u3) { f_logic } else { f_arith });
     (f, cout)
+}
+
+// cout = g | (p & cin) for one slice. Kept as a module of its own, so it maps to one AND-OR cell.
+entity pe_carry_hop(
+    g: bool,
+    p: bool,
+    cin: bool,
+) -> bool {
+    let cout: bool = (g || (p && cin));
+    cout
 }

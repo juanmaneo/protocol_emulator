@@ -1,0 +1,117 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// One Matriochki brick (docs/architecture.md, "Matriochki" and "Target"): a 32-bit CPU (pe_cpu32),
+// its L1/L2/L3 cache hierarchy (pe_cache_hier) and the fabric of four bridges with four eTPUs
+// (br_etpu_grid). Wiring:
+//   CPU memory port      -> cache CPU port
+//   cache client 0 (br_req_*, br_rsp_*) of bridge b  <->  grid CPU port (req_*, rsp_*) of bridge b
+//   grid snoop_*         -> cache snoop_*
+// The cache's four client-0 ports are the four bridges' CPU ports, so each bridge sees the brick's
+// CPU through its cache, as the grid does on its own.
+//
+// Brick link. HAS_LO and HAS_HI are passed to the CPU, and the CPU's link ports are passed through
+// unchanged (see protocol_emulator, "Brick link"). A stand-alone brick keeps both clear and ties
+// the link inputs to the single-CPU values, which is done in the bench.
+//
+// eTPU job control (option (a): the fabric drives start and sel). Each eTPU's start and sel come
+// from two output bits of the eFPGA of one bridge. The bit choice is a decision for the user, not
+// fixed by the docs (docs/architecture.md and docs/STATUS.md do not name the bits):
+//   eTPU 0: start = ext_out[0][0], sel = ext_out[0][1]   (bridge 0, North, holds port a)
+//   eTPU 1: start = ext_out[0][2], sel = ext_out[0][3]   (bridge 0, North, holds port a)
+//   eTPU 2: start = ext_out[3][0], sel = ext_out[3][1]   (bridge 3, South, holds port a)
+//   eTPU 3: start = ext_out[3][2], sel = ext_out[3][3]   (bridge 3, South, holds port a)
+// Each eTPU is started by the bridge that holds its port a, so sel = 0 runs the job from that
+// bridge's SRAM. Bridges 1 and 2 drive no eTPU control; their ext_out bits are free for the
+// fabric's own use. start is a level: etpu_dual takes a rising edge, so the fabric holds start high
+// for one job and must drop it before the next one.
+//
+// Job parameters. All four eTPUs share the four SRAM addresses below (six bits, 16-bit words of the
+// bridge that runs the job). The defaults put the job in words 0 to 7 of its bridge: operand rows
+// at words 0 and 1, the stream at words 2 and 3, and the four result halves at words 4 to 7. The CPU
+// words 0 to 3 of every bridge (CPU addresses 32b+0 to 32b+3, with b the bridge) share those SRAM
+// words, so a program that uses them must not expect the job to leave them alone.
+//
+// MEM_EN is not a parameter here. pe_cpu32 has no MEM_EN (it is protocol_emulator at SLICES = 8,
+// with MEM_EN left at its default of 1), and that module is not edited for this brick, so the
+// memory port is always on.
+module br_brick #(
+    param N_EXT: i32 = 8,
+    param N_LUT: i32 = 4,
+    param N_OUT: i32 = 8,
+    param CPU_CACHE_LINES: i32 = 2,
+    param ACC_W: i32 = 32,
+    param L1_LINES: i32 = 1,
+    param L2_LINES: i32 = 2,
+    param L3_LINES: i32 = 4,
+    param HAS_LO: bit = 1'b0,
+    param HAS_HI: bit = 1'b0,
+    param ETPU_BASE_ADDR: logic<(5 + 1)> = 6'd0,
+    param ETPU_STREAM_ADDR: logic<(5 + 1)> = 6'd2,
+    param ETPU_STREAM_COUNT: logic<(5 + 1)> = 6'd2,
+    param ETPU_RESULT_ADDR: logic<(5 + 1)> = 6'd4,
+) (
+    clk: input clock,
+    rst_n: input logic,
+    // CPU pins and instruction memory, as pe_cpu32.
+    pins_in: input logic<(7 + 1)>,
+    pins_out: output logic<(7 + 1)>,
+    pc: output logic<(5 + 1)>,
+    imem_we: input logic,
+    imem_addr: input logic<(5 + 1)>,
+    imem_data: input logic<(15 + 1)>,
+    trap: output logic,
+    trap_pc: output logic<(5 + 1)>,
+    trap_word: output logic<(15 + 1)>,
+    // Brick link, as pe_cpu32 (see protocol_emulator, "Brick link").
+    carry_lo_in: input logic,
+    carry_hi_out: output logic,
+    zero_lo_in: input logic,
+    zero_hi_out: output logic,
+    shl_lo_in_f: input logic,
+    shl_lo_in_q: input logic,
+    shl_hi_out_f: output logic,
+    shl_hi_out_q: output logic,
+    shr_hi_in_f: input logic,
+    shr_hi_in_q: input logic,
+    shr_lo_out_f: output logic,
+    shr_lo_out_q: output logic,
+    flag_c_hi_in: input logic,
+    flag_z_hi_in: input logic,
+    flag_c_lo_out: output logic,
+    flag_z_lo_out: output logic,
+    // eFPGA pins of each bridge b (index b): external inputs, external outputs, and the serial
+    // configuration chain of br_efpga.
+    ext_in: input logic<(3 + 1), N_EXT>,
+    ext_out: output logic<(3 + 1), N_OUT>,
+    cfg_shift: input logic<(3 + 1)>,
+    cfg_in: input logic<(3 + 1)>,
+    cfg_update: input logic<(3 + 1)>,
+    // eTPU status, index k for eTPU k.
+    etpu_busy: output logic<(3 + 1)>,
+    etpu_done: output logic<(3 + 1)>,
+) {
+    var mem_req_valid: logic;
+    var mem_req_write: logic;
+    var mem_req_addr: logic<(6 + 1)>;
+    var mem_req_wdata: logic<(31 + 1)>;
+    var mem_req_ready: logic;
+    var mem_rsp_valid: logic;
+    var mem_rsp_data: logic<(31 + 1)>;
+    var br_req_valid: logic<(3 + 1)>;
+    var br_req_write: logic<(3 + 1)>;
+    var br_req_addr: logic<(3 + 1), (5 + 1)>;
+    var br_req_wdata: logic<(3 + 1), (15 + 1)>;
+    var br_req_ready: logic<(3 + 1)>;
+    var br_rsp_valid: logic<(3 + 1)>;
+    var br_rsp_data: logic<(3 + 1), (15 + 1)>;
+    var snoop_valid: logic<(3 + 1)>;
+    var snoop_addr: logic<(3 + 1), (5 + 1)>;
+    var snoop_client: logic<(3 + 1), (1 + 1)>;
+    var etpu_start: logic<(3 + 1)>;
+    var etpu_sel: logic<(3 + 1)>;
+    assign etpu_start = {ext_out[3][2], ext_out[3][0], ext_out[0][2], ext_out[0][0]};
+    assign etpu_sel = {ext_out[3][3], ext_out[3][1], ext_out[0][3], ext_out[0][1]};
+    inst cpu: pe_cpu32 #(HAS_LO: HAS_LO, HAS_HI: HAS_HI) (clk: clk, rst_n: rst_n, pins_in: pins_in, pins_out: pins_out, pc: pc, imem_we: imem_we, imem_addr: imem_addr, imem_data: imem_data, trap: trap, trap_pc: trap_pc, trap_word: trap_word, mem_req_valid: mem_req_valid, mem_req_write: mem_req_write, mem_req_addr: mem_req_addr, mem_req_wdata: mem_req_wdata, mem_req_ready: mem_req_ready, mem_rsp_valid: mem_rsp_valid, mem_rsp_data: mem_rsp_data, carry_lo_in: carry_lo_in, carry_hi_out: carry_hi_out, zero_lo_in: zero_lo_in, zero_hi_out: zero_hi_out, shl_lo_in_f: shl_lo_in_f, shl_lo_in_q: shl_lo_in_q, shl_hi_out_f: shl_hi_out_f, shl_hi_out_q: shl_hi_out_q, shr_hi_in_f: shr_hi_in_f, shr_hi_in_q: shr_hi_in_q, shr_lo_out_f: shr_lo_out_f, shr_lo_out_q: shr_lo_out_q, flag_c_hi_in: flag_c_hi_in, flag_z_hi_in: flag_z_hi_in, flag_c_lo_out: flag_c_lo_out, flag_z_lo_out: flag_z_lo_out);
+    inst cache: pe_cache_hier #(L1_LINES: L1_LINES, L2_LINES: L2_LINES, L3_LINES: L3_LINES) (clk: clk, rst_n: rst_n, req_valid: mem_req_valid, req_write: mem_req_write, req_addr: mem_req_addr, req_wdata: mem_req_wdata, req_ready: mem_req_ready, rsp_valid: mem_rsp_valid, rsp_data: mem_rsp_data, br_req_valid: br_req_valid, br_req_write: br_req_write, br_req_addr: br_req_addr, br_req_wdata: br_req_wdata, br_req_ready: br_req_ready, br_rsp_valid: br_rsp_valid, br_rsp_data: br_rsp_data, snoop_valid: snoop_valid, snoop_addr: snoop_addr, snoop_client: snoop_client);
+    inst fabric: br_etpu_grid #(N_EXT: N_EXT, N_LUT: N_LUT, N_OUT: N_OUT, CPU_CACHE_LINES: CPU_CACHE_LINES, ACC_W: ACC_W) (clk: clk, rst_n: rst_n, ext_in: ext_in, ext_out: ext_out, cfg_shift: cfg_shift, cfg_in: cfg_in, cfg_update: cfg_update, req_valid: br_req_valid, req_write: br_req_write, req_addr: br_req_addr, req_wdata: br_req_wdata, req_ready: br_req_ready, rsp_valid: br_rsp_valid, rsp_data: br_rsp_data, snoop_valid: snoop_valid, snoop_addr: snoop_addr, snoop_client: snoop_client, etpu_start: etpu_start, etpu_sel: etpu_sel, etpu_base_addr: {ETPU_BASE_ADDR repeat 4}, etpu_stream_addr: {ETPU_STREAM_ADDR repeat 4}, etpu_stream_count: {ETPU_STREAM_COUNT repeat 4}, etpu_result_addr: {ETPU_RESULT_ADDR repeat 4}, etpu_busy: etpu_busy, etpu_done: etpu_done);
+}

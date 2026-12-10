@@ -1,13 +1,63 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-
-// The ALU function codes the Veryl modules use, with the values of rtl/pe_pkg.sv. The other
-// constants of rtl/pe_pkg.sv are added with the first module that uses them: Verilator -Wall
-// reports an unused package parameter (UNUSEDPARAM), and scripts/hdl_check.sh fails on it.
+// Constants of the protocol emulator ISA. The specification is docs/isa.md.
+// Every value is listed even when a module uses only some of them.
+/* verilator lint_off UNUSEDPARAM */
 package pe_pkg {
-    const ALU_SUB: logic<3> = 3'd2;
-    const ALU_SBC: logic<3> = 3'd3;
-    const ALU_AND: logic<3> = 3'd4;
-    const ALU_OR : logic<3> = 3'd5;
-    const ALU_XOR: logic<3> = 3'd6;
+    const IMEM_WORDS: i32 = 64;
+    const NUM_REGS: i32 = 8;
+    const NOP_WORD: logic<(15 + 1)> = 16'hE000;
+    // ALU function, word bits 14:12.
+    const ALU_ADD: logic<(2 + 1)> = 3'd0;
+    const ALU_ADC: logic<(2 + 1)> = 3'd1;
+    const ALU_SUB: logic<(2 + 1)> = 3'd2;
+    const ALU_SBC: logic<(2 + 1)> = 3'd3;
+    const ALU_AND: logic<(2 + 1)> = 3'd4;
+    const ALU_OR: logic<(2 + 1)> = 3'd5;
+    const ALU_XOR: logic<(2 + 1)> = 3'd6;
+    const ALU_ANDN: logic<(2 + 1)> = 3'd7;
+    // Source operands, word bits 11:9.
+    const SRC_AQ: logic<(2 + 1)> = 3'd0;
+    const SRC_AB: logic<(2 + 1)> = 3'd1;
+    const SRC_ZQ: logic<(2 + 1)> = 3'd2;
+    const SRC_ZB: logic<(2 + 1)> = 3'd3;
+    const SRC_ZA: logic<(2 + 1)> = 3'd4;
+    // Destinations, word bits 8:6.
+    const DST_Q: logic<(2 + 1)> = 3'd0;
+    const DST_NOP: logic<(2 + 1)> = 3'd1;
+    const DST_RAM: logic<(2 + 1)> = 3'd2;
+    const DST_RAMSHR: logic<(2 + 1)> = 3'd3;
+    const DST_RAMSHL: logic<(2 + 1)> = 3'd4;
+    // Control sub-opcode, word bits 14:12 when bit 15 is set.
+    const CTL_JMP: logic<(2 + 1)> = 3'd0;
+    const CTL_OUT: logic<(2 + 1)> = 3'd1;
+    const CTL_IN: logic<(2 + 1)> = 3'd2;
+    const CTL_WAIT: logic<(2 + 1)> = 3'd3;
+    const CTL_LDI: logic<(2 + 1)> = 3'd4;
+    const CTL_DLY: logic<(2 + 1)> = 3'd5;
+    const CTL_NOP: logic<(2 + 1)> = 3'd6;
+    // LD and ST, both with bit 15 set: bit 11 = ST (0 for LD), bits 10:8 = Rn, bit 7 = 0,
+    // bits 6:0 = word address. Illegal when MEM_EN is clear in protocol_emulator.
+    const CTL_MEM: logic<(2 + 1)> = 3'd7;
+    // Jump condition, word bits 11:9 of JMP.
+    const COND_ALWAYS: logic<(2 + 1)> = 3'd0;
+    const COND_Z: logic<(2 + 1)> = 3'd1;
+    const COND_NZ: logic<(2 + 1)> = 3'd2;
+    const COND_C: logic<(2 + 1)> = 3'd3;
+    const COND_NC: logic<(2 + 1)> = 3'd4;
+    const COND_PIN_HI: logic<(2 + 1)> = 3'd5;
+    const COND_PIN_LO: logic<(2 + 1)> = 3'd6;
+    const COND_RESERVED: logic<(2 + 1)> = 3'd7;
+    // Write-back value of an EX result, chosen per nibble (pe_nibble), word bits from the destination.
+    const WB_NONE: logic<(2 + 1)> = 3'd0;
+    const WB_ALU: logic<(2 + 1)> = 3'd1;
+    const WB_SHR: logic<(2 + 1)> = 3'd2;
+    const WB_SHL: logic<(2 + 1)> = 3'd3;
+    const WB_IMM: logic<(2 + 1)> = 3'd4;
+    const WB_MEM: logic<(2 + 1)> = 3'd5;
+    // Next value of Q in EX: hold, the ALU result, or Q shifted right or left.
+    const Q_HOLD: logic<(1 + 1)> = 2'd0;
+    const Q_ALU: logic<(1 + 1)> = 2'd1;
+    const Q_SHR: logic<(1 + 1)> = 2'd2;
+    const Q_SHL: logic<(1 + 1)> = 2'd3;
 }
