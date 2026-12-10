@@ -4,9 +4,10 @@
 // the carry ripples from slice 0 upwards. Logic operations pass `cin` through to `cout`;
 // only the top slice's carry is used, and only by arithmetic operations.
 //
-// The carry is written from generate and propagate terms of the operands, not as `r + s + cin`:
-// `cin` then reaches `cout` through one AND-OR level, and the sum bits through two. The synthesised
-// `+` put it through several levels, and the eight-slice ripple sets the clock period.
+// The carry is written from generate and propagate terms of the operands, not as `r + s + cin`.
+// `cout` is one pe_carry_hop of those terms and `cin`, so `cin` crosses one AND-OR gate per slice.
+// The hop is a module of its own because synthesis otherwise shares the internal carries with
+// `cout` and builds a ripple of several gates per slice, which sets the clock period.
 module pe_alu_slice (
     input  logic [2:0] fn,
     input  logic [3:0] r,
@@ -35,9 +36,17 @@ module pe_alu_slice (
   assign c[1]    = g[0] | (p[0] & cin);
   assign c[2]    = g[1] | (p[1] & g[0]) | (p[1] & p[0] & cin);
   assign c[3]    = g[2] | (p[2] & g[1]) | (p[2] & p[1] & g[0]) | (p[2] & p[1] & p[0] & cin);
-  assign group_g = g[3] | (p[3] & g[2]) | (p[3] & p[2] & g[1]) | (p[3] & p[2] & p[1] & g[0]);
-  assign group_p = &p;
   assign f_arith = p ^ c;
+
+  // A logic operation (fn 4..7) passes the carry through: it generates nothing and propagates.
+  assign group_g = !fn[2] && (g[3] | (p[3] & g[2]) | (p[3] & p[2] & g[1]) | (p[3] & p[2] & p[1] & g[0]));
+  assign group_p = fn[2] || (&p);
+  pe_carry_hop u_hop (
+      .g   (group_g),
+      .p   (group_p),
+      .cin,
+      .cout
+  );
 
   assign f_logic = (fn == pe_pkg::ALU_AND) ? (r & s)
                  : (fn == pe_pkg::ALU_OR)  ? (r | s)
@@ -45,6 +54,17 @@ module pe_alu_slice (
                  :                   (r & ~s);
 
   // fn 0..3 are the adder operations; fn 4..7 are logic operations.
-  assign f    = fn[2] ? f_logic : f_arith;
-  assign cout = fn[2] ? cin : (group_g | (group_p & cin));
+  assign f = fn[2] ? f_logic : f_arith;
 endmodule
+
+// cout = g | (p & cin) for one slice. Kept as a module of its own, so it maps to one AND-OR cell.
+/* verilator lint_off DECLFILENAME */
+module pe_carry_hop (
+    input  logic g,
+    input  logic p,
+    input  logic cin,
+    output logic cout
+);
+  assign cout = g | (p & cin);
+endmodule
+/* verilator lint_on DECLFILENAME */
