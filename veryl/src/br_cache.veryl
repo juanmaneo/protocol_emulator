@@ -79,7 +79,9 @@ module br_cache #(
 ) {
     const INDEX_WIDTH: i32 = (if (LINES >: 1) ? $clog2(LINES) : 1);
     if (((LINES <: 1) || (LINES >: 64)) || ((LINES & (LINES - 1)) != 0)) :gen_173 {
-        // $error("br_cache LINES must be a power of two from 1 to 64") is not emitted: Veryl has no error at generate time
+        embed (inline) sv{{{
+            $error("br_cache LINES must be a power of two from 1 to 64");
+        }}}
     }
     enum state_t: logic<(2 + 1)> {
         IDLE,

@@ -62,7 +62,6 @@ module pe_nibble #(
     reg_view: output logic<pe_pkg::NUM_REGS, (3 + 1)>,
     q_view: output logic<(3 + 1)>,
 ) {
-    type cast_3 = logic<3>;
     var regs: logic<pe_pkg::NUM_REGS, (3 + 1)>;
     var rf_wb: logic<pe_pkg::NUM_REGS, (3 + 1)>;
     var q: logic<(3 + 1)>;
@@ -80,19 +79,20 @@ module pe_nibble #(
     let wb_shl: logic<(3 + 1)> = {alu_f[2:0], shl_in_f};
     let q_shr: logic<(3 + 1)> = {shr_in_q, q[3:1]};
     let q_shl: logic<(3 + 1)> = {q[2:0], shl_in_q};
+    type cast_signed_3 = signed logic<3>;
     // Constant register indices keep each register's write a plain enable.
     for r in 0..pe_pkg::NUM_REGS :g_reg {
         always_ff (clk) {
             if !rst_n {
                 regs[r] = '0;
-            } else if ((run && memwb_v) && (memwb_reg == ((r) as cast_3))) {
+            } else if ((run && memwb_v) && (memwb_reg == ((r) as cast_signed_3))) {
                 regs[r] = memwb_val;
             }
         }
     }
     // Register file as EX sees it, with this cycle's WB write applied.
     for r in 0..pe_pkg::NUM_REGS :g_rf {
-        assign rf_wb[r] = (if (memwb_v && (memwb_reg == ((r) as cast_3))) ? memwb_val : regs[r]);
+        assign rf_wb[r] = (if (memwb_v && (memwb_reg == ((r) as cast_signed_3))) ? memwb_val : regs[r]);
     }
     assign op_a = (if (exmem_wb_v && (exmem_wb_reg == reg_a)) ? exmem_wb_val : rf_wb[reg_a]);
     assign op_b = (if (exmem_wb_v && (exmem_wb_reg == reg_b)) ? exmem_wb_val : rf_wb[reg_b]);

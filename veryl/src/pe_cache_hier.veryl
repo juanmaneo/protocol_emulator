@@ -71,7 +71,9 @@ module pe_cache_hier #(
     snoop_client: input logic<(3 + 1), (1 + 1)>,
 ) {
     if !((L1_LINES <: L2_LINES) && (L2_LINES <: L3_LINES)) :gen_620 {
-        // $error("pe_cache_hier needs L1_LINES < L2_LINES < L3_LINES") is not emitted: Veryl has no error at generate time
+        embed (inline) sv{{{
+            $error("pe_cache_hier needs L1_LINES < L2_LINES < L3_LINES");
+        }}}
     }
     var inv_valid: logic<(3 + 1)>;
     var inv_addr: logic<(3 + 1), (4 + 1)>;

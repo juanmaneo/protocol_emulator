@@ -10,11 +10,11 @@ module pe_instruction_memory_bank #(
     read_address: input logic<$clog2(WORDS)>,
     read_data: output logic<(15 + 1)>,
 ) {
-    type cast_clog2_WORDS = logic<$clog2(WORDS)>;
     var words: logic<WORDS, (15 + 1)>;
+    type cast_signed_clog2_WORDS = signed logic<$clog2(WORDS)>;
     for address in 0..WORDS :g_word {
         always_ff (clk) {
-            if (write_enable && (write_address == ((address) as cast_clog2_WORDS))) {
+            if (write_enable && (write_address == ((address) as cast_signed_clog2_WORDS))) {
                 words[address] = write_data;
             }
         }

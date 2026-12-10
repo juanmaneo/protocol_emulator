@@ -5,19 +5,23 @@
    parameters and generate blocks stay generate blocks, so Veryl does the elaboration. The rewrites
    are the ones Veryl 0.23 needs, each checked with a probe (target/tmp/vprobe5a, vprobe5b):
    - identifiers that Veryl reserves get a _v suffix;
-   - an enum member is written Enum::MEMBER, since Veryl does not import enum members;
-   - a size cast N'(x) goes through a type alias, since "as" takes only named types;
+   - an enum member is written Enum::MEMBER (pkg::Enum::MEMBER in a package), since Veryl does not
+     import enum members;
+   - a size cast N'(x) goes through a type alias, since "as" takes only named types, and the alias is
+     signed when x is, since a size cast keeps the sign of its operand;
    - "wire x = e" becomes "let x: T = e", and every "assign" stays an assign (Veryl emits always_comb);
    - a name that drives an always_ff clock, or a child's clock port, is typed "clock";
    - a case becomes an if chain, since Veryl's case is SystemVerilog's "case inside", which iverilog
      cannot read;
-   - $error inside a generate branch becomes a comment, since Veryl rejects it there;
+   - $error becomes an embed of SystemVerilog, since Veryl 0.23 has no such task;
    - a size cast N'(x) is written (x as alias), which Veryl emits as the same SystemVerilog cast;
    - an instance of a module outside the sources (a PDK cell) is written $sv::name, which Veryl
-     passes through unchanged;
-   - the constants of a body come before its cast aliases, since Veryl needs a name declared first.
-   Veryl does not check widths or signedness, so this module does not compute expression widths:
-   every printed expression has the same meaning in SystemVerilog as the source. *)
+     passes through unchanged, so a port of it that Veryl reserves is refused, since it cannot be named;
+   - a cast alias is declared just before the first item of the body that uses it, and the items keep
+     their order, since Veryl needs a name declared before it is used.
+   Veryl does not check widths or signedness, so this module does not compute widths. It computes the
+   sign of a size cast's operand, to pick the alias; every other printed expression has the same
+   meaning in SystemVerilog as the source. *)
 
 open Ast
 
@@ -25,8 +29,8 @@ exception Error of string
 
 let fail fmt = Printf.ksprintf (fun message -> raise (Error message)) fmt
 
-(* Veryl 0.23 rejects these as identifiers. The SystemVerilog keywords are listed too, because the
-   emitted SystemVerilog keeps the same names. *)
+(* Veryl 0.23 rejects these as identifiers: its own keywords and built-in type names, and the
+   SystemVerilog keywords, which the emitted SystemVerilog keeps as names. *)
 let reserved_words =
   [ "alias"; "always_comb"; "always_ff"; "assign"; "bind"; "bit"; "break"; "case"; "clock"; "const";
     "default"; "else"; "enum"; "final"; "for"; "function"; "if"; "import"; "in"; "initial"; "inout";
@@ -37,7 +41,31 @@ let reserved_words =
     "endgenerate"; "begin"; "end"; "endmodule"; "endpackage"; "endcase"; "endfunction"; "int";
     "integer"; "byte"; "shortint"; "longint"; "real"; "time"; "void"; "task"; "static"; "automatic";
     "packed"; "new"; "this"; "super"; "class"; "program"; "property"; "sequence"; "specify";
-    "table"; "typedef" ]
+    "table"; "typedef"; "as"; "embed"; "f32"; "f64"; "i8"; "i16"; "i32"; "i64"; "if_reset";
+    "outside"; "proto"; "pub"; "rev"; "switch"; "u8"; "u16"; "u32"; "u64"; "unsafe";
+    "clock_negedge"; "clock_posedge"; "export"; "gen"; "include"; "reset_async_high";
+    "reset_async_low"; "reset_sync_high"; "reset_sync_low"; "unique0"; "with";
+    (* The other IEEE 1800 keywords. Veryl 0.23 rejects them too, and the SystemVerilog keeps them as names. *)
+    "accept_on"; "always"; "always_latch"; "and"; "assert"; "assume"; "before"; "bins"; "binsof";
+    "buf"; "bufif0"; "bufif1"; "casex"; "casez"; "cell"; "chandle"; "checker"; "cmos"; "config";
+    "constraint"; "context"; "continue"; "cover"; "covergroup"; "coverpoint"; "cross"; "deassign";
+    "defparam"; "design"; "disable"; "dist"; "do"; "edge"; "endchecker"; "endclass"; "endclocking";
+    "endconfig"; "endgroup"; "endinterface"; "endprimitive"; "endprogram"; "endproperty";
+    "endsequence"; "endspecify"; "endtable"; "endtask"; "event"; "eventually"; "expect"; "extends";
+    "extern"; "first_match"; "force"; "foreach"; "forever"; "fork"; "forkjoin"; "global"; "highz0";
+    "highz1"; "iff"; "ifnone"; "ignore_bins"; "illegal_bins"; "implements"; "implies"; "incdir";
+    "instance"; "interconnect"; "intersect"; "join"; "join_any"; "join_none"; "large"; "liblist";
+    "library"; "macromodule"; "matches"; "medium"; "nand"; "nettype"; "nexttime"; "nmos"; "nor";
+    "noshowcancelled"; "not"; "notif0"; "notif1"; "null"; "or"; "pmos"; "primitive"; "protected";
+    "pull0"; "pull1"; "pulldown"; "pullup"; "pulsestyle_ondetect"; "pulsestyle_onevent"; "pure";
+    "rand"; "randc"; "randcase"; "randsequence"; "rcmos"; "realtime"; "reject_on"; "release";
+    "restrict"; "rnmos"; "rpmos"; "rtran"; "rtranif0"; "rtranif1"; "s_always"; "s_eventually";
+    "s_nexttime"; "s_until"; "s_until_with"; "scalared"; "shortreal"; "showcancelled"; "small";
+    "soft"; "solve"; "specparam"; "strong"; "strong0"; "strong1"; "supply0"; "supply1";
+    "sync_accept_on"; "sync_reject_on"; "tagged"; "throughout"; "timeprecision"; "timeunit"; "tran";
+    "tranif0"; "tranif1"; "tri0"; "tri1"; "triand"; "trior"; "trireg"; "until"; "until_with";
+    "untyped"; "use"; "uwire"; "vectored"; "virtual"; "wait"; "wait_order"; "wand"; "weak";
+    "weak0"; "weak1"; "wildcard"; "within"; "wor"; "xnor"; "xor" ]
 
 let rename name = if List.mem name reserved_words then name ^ "_v" else name
 
@@ -48,19 +76,42 @@ let comment_lines level comments =
     (fun comment -> List.map (fun line -> indentation level ^ line) (String.split_on_char '\n' comment))
     comments
 
+(* What a name denotes: [signed] is its SystemVerilog sign, [dims] the number of unpacked dimensions
+   of an array, and [enum_of] the Veryl name of the enum that an enum member belongs to. *)
+type symbol =
+  | Known of {
+      signed : bool;
+      dims : int;
+      enum_of : string option;
+    }
+  | Unknown  (** Declared two ways, or with a type that is not resolved. *)
+
+(** A size cast alias: the width it stands for, and whether the operand it casts is signed. *)
+type alias = {
+  alias_width : string;
+  alias_signed : bool;
+}
+
+(** The units of all the sources. *)
+type project = {
+  modules : (string, unit) Hashtbl.t;  (** Every module of the sources; any other module is external. *)
+  module_clocks : (string, (string, unit) Hashtbl.t) Hashtbl.t;  (** Per module, the names that are clocks. *)
+  packages : (string, (string, symbol) Hashtbl.t) Hashtbl.t;  (** Per package, its names. *)
+}
+
 type scope = {
-  enum_members : (string, string) Hashtbl.t;  (** Member name to the Veryl name of its enum. *)
+  project : project;
+  symbols : (string, symbol) Hashtbl.t;  (** The names of the unit being printed. *)
   clocks : (string, unit) Hashtbl.t;  (** Names of this module that are typed as clocks. *)
-  casts : (string, string) Hashtbl.t;  (** Cast alias to the width text it stands for. *)
-  defined : (string, unit) Hashtbl.t;  (** Every module of the sources; any other module is external. *)
+  casts : (string, alias) Hashtbl.t;  (** Cast alias to the width and sign it stands for. *)
 }
 
 type context =
   | Sequential  (** Inside always_ff: "=" in Veryl is a nonblocking assignment. *)
   | Combinational  (** Inside always_comb: "=" is a blocking assignment. *)
 
-(* A qualified name such as pe_pkg::NUM_REGS keeps its package, and each part is renamed. *)
-let qualified_name name =
+(* "pkg::name" as its two parts, or None for a plain name. *)
+let split_qualified name =
   let length = String.length name in
   let rec separator index =
     if index + 1 >= length then None
@@ -68,14 +119,96 @@ let qualified_name name =
     else separator (index + 1)
   in
   match separator 0 with
-  | Some index ->
-      rename (String.sub name 0 index) ^ "::" ^ rename (String.sub name (index + 2) (length - index - 2))
+  | Some index -> Some (String.sub name 0 index, String.sub name (index + 2) (length - index - 2))
+  | None -> None
+
+(* A qualified name such as pe_pkg::NUM_REGS keeps its package, and each part is renamed. *)
+let qualified_name name =
+  match split_qualified name with
+  | Some (package, member) -> rename package ^ "::" ^ rename member
   | None -> rename name
 
+(* The symbol a name denotes, if it is known. A qualified name is looked up in its package. *)
+let find scope name : symbol option =
+  match split_qualified name with
+  | None -> Hashtbl.find_opt scope.symbols name
+  | Some (package, member) -> (
+      match Hashtbl.find_opt scope.project.packages package with
+      | Some symbols -> Hashtbl.find_opt symbols member
+      | None -> None)
+
+(* As [find], but a qualified name must resolve: a package outside the sources, or a member that its
+   package does not declare, is an error. *)
+let resolve scope name : symbol option =
+  match split_qualified name with
+  | Some (package, _) when not (Hashtbl.mem scope.project.packages package) ->
+      fail "package %s is not in the sources, so its names cannot be resolved" package
+  | Some (package, member) when not (Hashtbl.mem (Hashtbl.find scope.project.packages package) member) ->
+      fail "package %s does not declare %s" package member
+  | Some _ | None -> find scope name
+
+(* Veryl does not import enum members, so a member is written with its enum: Enum::MEMBER, or
+   pkg::Enum::MEMBER when the member is in a package. *)
 let name_text scope name =
-  match Hashtbl.find_opt scope.enum_members name with
-  | Some enum when not (String.contains name ':') -> enum ^ "::" ^ rename name
-  | Some _ | None -> qualified_name name
+  match resolve scope name with
+  | Some (Known { enum_of = Some enum; _ }) -> (
+      match split_qualified name with
+      | None -> enum ^ "::" ^ rename name
+      | Some (package, member) -> rename package ^ "::" ^ enum ^ "::" ^ rename member)
+  | Some (Known { enum_of = None; _ }) | Some Unknown | None -> qualified_name name
+
+(* A number is signed when it is an unsized decimal, or when its base has the s of 32'sd0. *)
+let number_signed text =
+  match String.index_opt text '\'' with
+  | None -> true
+  | Some index -> index + 1 < String.length text && (text.[index + 1] = 's' || text.[index + 1] = 'S')
+
+let rec data_signed scope (data : data_type) : bool option =
+  match data.base with
+  | Logic | Bit | Implicit | Integer -> Some data.dsigned
+  | Named name -> (
+      match find scope name with
+      | Some (Known { signed; _ }) -> Some signed
+      | Some Unknown | None -> None)
+  | Enum (base, _) -> data_signed scope base
+
+(* The sign of the elements that an expression selects, and the unpacked dimensions it still has. A
+   bit or a part of a packed vector has no unpacked dimension, and is unsigned. *)
+let rec element scope (e : expr) : bool * int =
+  match e with
+  | Name name -> (
+      match find scope name with
+      | Some (Known { signed; dims; _ }) -> (signed, dims)
+      | Some Unknown | None -> fail "cannot tell whether %s is signed" name)
+  | Index (base, _) ->
+      let signed, dims = element scope base in
+      if dims > 0 then (signed, dims - 1) else (false, 0)
+  | Number _ | String_lit _ | Part _ | Indexed _ | Unary _ | Binary _ | Conditional _ | Concat _
+  | Replicate _ | Cast _ | Call _ ->
+      (false, 0)
+
+(* SystemVerilog's sign of an expression: an arithmetic or bitwise operator is signed when all its
+   operands are, a shift takes the sign of its left operand, and comparisons, logical operators,
+   reductions, concatenations and selects are unsigned. A size cast keeps the sign of its operand. *)
+let rec signed_expr scope (e : expr) : bool =
+  match e with
+  | Number text -> number_signed text
+  | String_lit _ | Part _ | Indexed _ | Concat _ | Replicate _ -> false
+  | Name _ | Index _ -> fst (element scope e)
+  | Unary (("+" | "-" | "~"), operand) -> signed_expr scope operand
+  | Unary (("!" | "&" | "|" | "^" | "~&" | "~|" | "~^" | "^~"), _) -> false
+  | Unary (operator, _) -> fail "unsupported unary operator %s" operator
+  | Binary (("+" | "-" | "*" | "/" | "%" | "&" | "|" | "^" | "~^" | "^~"), left, right) ->
+      signed_expr scope left && signed_expr scope right
+  | Binary (("<<" | ">>" | "<<<" | ">>>"), left, _) -> signed_expr scope left
+  | Binary (("<" | "<=" | ">" | ">=" | "==" | "!=" | "&&" | "||"), _, _) -> false
+  | Binary (operator, _, _) -> fail "unsupported binary operator %s" operator
+  | Conditional (_, when_true, when_false) -> signed_expr scope when_true && signed_expr scope when_false
+  | Cast (Cast_size _, operand) -> signed_expr scope operand
+  | Cast (Cast_signed, _) -> true
+  | Cast (Cast_unsigned, _) -> false
+  | Call ("$clog2", _) -> true
+  | Call (name, _) -> fail "cannot tell whether %s is signed" name
 
 (* A cast alias is named after its width text, so that the same width reuses one alias. *)
 let identifier_part text =
@@ -131,7 +264,9 @@ let rec expression scope (e : expr) : string =
   | Replicate (count, items) ->
       Printf.sprintf "{%s repeat %s}" (replicated scope items) (expression scope count)
   | Cast (Cast_size width, operand) ->
-      Printf.sprintf "((%s) as %s)" (expression scope operand) (cast_alias scope width)
+      let value = expression scope operand in
+      let alias = cast_alias scope (signed_expr scope operand) width in
+      Printf.sprintf "((%s) as %s)" value alias
   | Cast (Cast_signed, operand) -> Printf.sprintf "$signed(%s)" (expression scope operand)
   | Cast (Cast_unsigned, operand) -> Printf.sprintf "$unsigned(%s)" (expression scope operand)
   | Call (name, arguments) ->
@@ -146,19 +281,32 @@ and replicated scope items =
   | [ single ] -> expression scope single
   | several -> concatenation scope several
 
-and cast_alias scope width =
+(* A size cast keeps the sign of its operand in SystemVerilog, and a comparison, a shift, a division
+   or a modulo of the cast depends on it, so a signed operand needs a signed alias. The alias is named
+   after its width text and its sign, so that one width and sign share one alias. *)
+and cast_alias scope signed width =
   let text = expression scope width in
-  let alias = "cast_" ^ identifier_part text in
+  let alias = (if signed then "cast_signed_" else "cast_") ^ identifier_part text in
+  let entry = { alias_width = text; alias_signed = signed } in
   (match Hashtbl.find_opt scope.casts alias with
-  | Some previous when previous <> text -> fail "cast aliases for %s and %s collide" previous text
-  | Some _ | None -> Hashtbl.replace scope.casts alias text);
+  | Some previous when previous <> entry ->
+      fail "cast aliases for %s and %s collide" previous.alias_width text
+  | Some _ | None -> Hashtbl.replace scope.casts alias entry);
   alias
 
-let cast_lines scope =
-  let entries = Hashtbl.fold (fun alias text entries -> (alias, text) :: entries) scope.casts [] in
+(* The cast aliases that are not yet in [declared], in name order; they are marked declared. *)
+let new_cast_lines scope declared =
+  let fresh =
+    Hashtbl.fold
+      (fun alias entry fresh -> if Hashtbl.mem declared alias then fresh else (alias, entry) :: fresh)
+      scope.casts []
+  in
   List.map
-    (fun (alias, text) -> indentation 1 ^ "type " ^ alias ^ " = logic<" ^ text ^ ">;")
-    (List.sort compare entries)
+    (fun (alias, entry) ->
+      Hashtbl.replace declared alias ();
+      let sign = if entry.alias_signed then "signed " else "" in
+      indentation 1 ^ "type " ^ alias ^ " = " ^ sign ^ "logic<" ^ entry.alias_width ^ ">;")
+    (List.sort (fun (first, _) (second, _) -> compare first second) fresh)
 
 (* SystemVerilog "[msb:lsb]" has msb - lsb + 1 bits. The common [N-1:0] form prints as N. *)
 let minus_one_operand (e : expr) =
@@ -168,10 +316,28 @@ let minus_one_operand (e : expr) =
   | Conditional _ | Concat _ | Replicate _ | Cast _ | Call _ ->
       None
 
+let decimal (e : expr) =
+  match e with
+  | Number text -> int_of_string_opt text
+  | String_lit _ | Name _ | Index _ | Part _ | Indexed _ | Unary _ | Binary _ | Conditional _
+  | Concat _ | Replicate _ | Cast _ | Call _ ->
+      None
+
+(* [0:N-1] and [1:7] count upward. Veryl writes a width as msb - lsb + 1, which is the same bit
+   count only for a descending range, so an ascending range is refused. *)
+let ascending (msb : expr) (lsb : expr) =
+  match (decimal msb, decimal lsb) with
+  | Some high, Some low -> high < low
+  | Some 0, None -> true
+  | Some _, None | None, _ -> false
+
 let packed_width scope (dim : dim) =
   match dim with
   | Count _ -> fail "a packed dimension cannot be a count"
   | Range (msb, lsb) ->
+      if ascending msb lsb then
+        fail "an ascending packed range [%s:%s] is not supported; declare it descending"
+          (expression scope msb) (expression scope lsb);
       if lsb <> Number "0" then "(" ^ expression scope msb ^ " - " ^ expression scope lsb ^ " + 1)"
       else (
         match minus_one_operand msb with
@@ -249,6 +415,35 @@ let case_chain (subject : expr) (items : (expr list option * stmt list) list) : 
   let arms = List.filter_map (fun (labels, body) -> Option.map (fun values -> (values, body)) labels) items in
   List.fold_right (fun (values, body) rest -> [ If (test values, body, rest) ]) arms default_body
 
+let has_substring text piece =
+  let length = String.length piece in
+  let rec from index =
+    index + length <= String.length text && (String.sub text index length = piece || from (index + 1))
+  in
+  from 0
+
+(* The arguments of a $error, as SystemVerilog text. Veryl 0.23 has no $error, so the call goes in an
+   embed, which Veryl wraps in an ifndef SYNTHESIS guard. An expression is refused, since its
+   operators would need SystemVerilog spelling inside the embed. *)
+let error_call scope (arguments : expr list) : string =
+  let argument (e : expr) =
+    match e with
+    | String_lit text ->
+        if has_substring text "}}}" then fail "the text of $error contains }}}, which ends an embed";
+        text
+    | Number text -> text
+    | Name name -> (
+        match resolve scope name with
+        | Some (Known { enum_of = Some _; _ }) -> fail "a $error argument cannot be an enum member: %s" name
+        | Some (Known { enum_of = None; _ }) | Some Unknown | None -> qualified_name name)
+    | Index _ | Part _ | Indexed _ | Unary _ | Binary _ | Conditional _ | Concat _ | Replicate _
+    | Cast _ | Call _ ->
+        fail "a $error argument must be a string, a number or a name"
+  in
+  match arguments with
+  | [] -> "$error;"
+  | several -> "$error(" ^ String.concat ", " (List.map argument several) ^ ");"
+
 let rec stmt_lines scope context level (s : stmt) : string list =
   let pad = indentation level in
   match s with
@@ -316,9 +511,15 @@ and decl_lines scope level (decl : decl) : string list =
   let name = rename decl.name in
   match decl.kind with
   | Genvar -> comments
-  | Var ->
-      comments
-      @ [ pad ^ "var " ^ name ^ ": " ^ decl_type scope decl ^ unpacked_text scope decl.unpacked ^ ";" ]
+  | Var -> (
+      (* An initializer sets the value at time zero. Veryl 0.23 has no variable initializer, and a let
+         would be a continuous net, so the declaration is refused. *)
+      match decl.init with
+      | Some _ ->
+          fail "variable %s has an initializer, and Veryl 0.23 has no variable initializers" decl.name
+      | None ->
+          comments
+          @ [ pad ^ "var " ^ name ^ ": " ^ decl_type scope decl ^ unpacked_text scope decl.unpacked ^ ";" ])
   | Wire -> (
       match decl.init with
       | None -> comments @ [ pad ^ "var " ^ name ^ ": " ^ decl_type scope decl ^ ";" ]
@@ -377,8 +578,17 @@ and item_lines scope level (item : item) : string list =
         ]
   | Instance_item { comments; module_name; instance_name; parameters; connections; _ } ->
       (* A module outside the sources is a black box, such as a PDK cell. $sv:: makes Veryl take it
-         from SystemVerilog unchanged. *)
-      let target = if Hashtbl.mem scope.defined module_name then module_name else "$sv::" ^ module_name in
+         from SystemVerilog unchanged, so its names must be ones Veryl can write: a reserved name would
+         be renamed and the cell would not find its port. *)
+      let black_box = not (Hashtbl.mem scope.project.modules module_name) in
+      let target = if black_box then "$sv::" ^ module_name else module_name in
+      if black_box then
+        List.iter
+          (fun name ->
+            if rename name <> name then
+              fail "instance %s of black box %s has a port or parameter %s, which Veryl 0.23 cannot name"
+                instance_name module_name name)
+          (List.map fst parameters @ List.map fst connections);
       let parameter_text =
         match parameters with
         | [] -> ""
@@ -442,11 +652,7 @@ and item_lines scope level (item : item) : string list =
   | System_item { comments; name; arguments; _ } ->
       if name <> "$error" then fail "system task %s in a module body is not supported" name;
       comment_lines level comments
-      @ [
-          pad ^ "// " ^ name ^ "("
-          ^ String.concat ", " (List.map (expression scope) arguments)
-          ^ ") is not emitted: Veryl has no error at generate time";
-        ]
+      @ [ pad ^ "embed (inline) sv{{{"; indentation (level + 1) ^ error_call scope arguments; pad ^ "}}}" ]
 
 and generate_arms (condition : expr) (then_branch : branch) (else_branch : branch option) =
   let first = (Some condition, then_branch.branch_body) in
@@ -463,24 +669,71 @@ and generate_arms (condition : expr) (then_branch : branch) (else_branch : branc
               [ first; (None, branch.branch_body) ])
       | [] | _ :: _ -> [ first; (None, branch.branch_body) ])
 
-let register_enum scope (item : item) =
-  match item with
-  | Decl_item decl when decl.kind = Typedef -> (
-      match decl.dtype with
-      | None -> ()
-      | Some data -> (
-          match data.base with
-          | Enum (_, members) ->
-              List.iter
-                (fun member -> Hashtbl.replace scope.enum_members member.member_name (rename decl.name))
-                members
-          | Logic | Bit | Integer | Named _ | Implicit -> ()))
-  | Decl_item _ | Assign_item _ | Always_ff_item _ | Always_comb_item _ | Instance_item _
-  | Generate_for_item _ | Generate_if_item _ | Generate_block_item _ | System_item _ ->
-      ()
+(* Loop variables and genvars are integers, which SystemVerilog makes signed. *)
+let loop_symbol = Known { signed = true; dims = 0; enum_of = None }
 
-let new_scope defined clocks =
-  { enum_members = Hashtbl.create 8; clocks; casts = Hashtbl.create 8; defined }
+(* A name declared twice with different symbols becomes Unknown. Scopes are not tracked, so the two
+   declarations may be in different scopes of one unit. *)
+let add_symbol table name (symbol : symbol) =
+  match Hashtbl.find_opt table name with
+  | None -> Hashtbl.replace table name symbol
+  | Some previous -> if previous <> symbol then Hashtbl.replace table name Unknown
+
+let symbol_of_type scope (dtype : data_type option) dims : symbol =
+  match dtype with
+  | None -> Known { signed = false; dims; enum_of = None }
+  | Some data -> (
+      match data_signed scope data with
+      | Some signed -> Known { signed; dims; enum_of = None }
+      | None -> Unknown)
+
+(* A parameter with no type is printed as i32, so it is signed. *)
+let decl_symbol scope (decl : decl) : symbol =
+  let dims = List.length decl.unpacked in
+  match (decl.kind, decl.dtype) with
+  | Genvar, _ | (Param | Local_param), None -> Known { signed = true; dims = 0; enum_of = None }
+  | (Param | Local_param | Wire | Var | Typedef), dtype -> symbol_of_type scope dtype dims
+
+let collect_decl scope (decl : decl) =
+  add_symbol scope.symbols decl.name (decl_symbol scope decl);
+  match decl.dtype with
+  | Some { base = Enum (base, members); _ } when decl.kind = Typedef ->
+      let enum = rename decl.name in
+      let symbol =
+        match data_signed scope base with
+        | Some signed -> Known { signed; dims = 0; enum_of = Some enum }
+        | None -> Unknown
+      in
+      List.iter (fun (member : member) -> add_symbol scope.symbols member.member_name symbol) members
+  | Some { base = Enum _ | Logic | Bit | Integer | Named _ | Implicit; _ } | None -> ()
+
+let collect_port scope (port : port) =
+  add_symbol scope.symbols port.pname (symbol_of_type scope (Some port.ptype) 0)
+
+let rec collect_stmt scope (s : stmt) =
+  match s with
+  | Assign _ | System_stmt _ | Null_stmt | Comment_stmt _ -> ()
+  | If (_, then_body, else_body) -> List.iter (collect_stmt scope) (then_body @ else_body)
+  | Case (_, items) -> List.iter (fun (_, body) -> List.iter (collect_stmt scope) body) items
+  | For { var; body; _ } ->
+      add_symbol scope.symbols var loop_symbol;
+      List.iter (collect_stmt scope) body
+  | Block { decls; body; _ } ->
+      List.iter (collect_decl scope) decls;
+      List.iter (collect_stmt scope) body
+
+let rec collect_item scope (item : item) =
+  match item with
+  | Decl_item decl -> collect_decl scope decl
+  | Assign_item _ | Instance_item _ | System_item _ -> ()
+  | Always_ff_item { body; _ } | Always_comb_item { body; _ } -> List.iter (collect_stmt scope) body
+  | Generate_for_item { genvar; body; _ } ->
+      add_symbol scope.symbols genvar loop_symbol;
+      List.iter (collect_item scope) body
+  | Generate_if_item { then_branch; else_branch; _ } ->
+      List.iter (collect_item scope) then_branch.branch_body;
+      Option.iter (fun (branch : branch) -> List.iter (collect_item scope) branch.branch_body) else_branch
+  | Generate_block_item { body; _ } -> List.iter (collect_item scope) body
 
 let port_lines scope (port : port) =
   let direction = match port.direction with Input -> "input" | Output -> "output" | Inout -> "inout" in
@@ -490,27 +743,24 @@ let port_lines scope (port : port) =
   comment_lines 1 port.port_comments
   @ [ indentation 1 ^ rename port.pname ^ ": " ^ direction ^ " " ^ type_name ^ "," ]
 
-(* Veryl refers to a name only after its declaration. The constants of a body therefore come first,
-   then the cast aliases, which may use them, then the rest. A constant must not use a size cast,
-   since it would then come before its alias; no RTL constant does. *)
+(* The items keep their order, since a constant may use a typedef of the body. Each cast alias is
+   printed just before the first item that uses it, so Veryl and SystemVerilog see every name after its
+   declaration. *)
 let body_lines scope (items : item list) : string list =
-  let is_constant (item : item) =
-    match item with
-    | Decl_item { kind = Param | Local_param; _ } -> true
-    | Decl_item { kind = Wire | Var | Genvar | Typedef; _ }
-    | Assign_item _ | Always_ff_item _ | Always_comb_item _ | Instance_item _ | Generate_for_item _
-    | Generate_if_item _ | Generate_block_item _ | System_item _ ->
-        false
-  in
-  let constants, others = List.partition is_constant items in
-  let constant_lines = List.concat_map (item_lines scope 1) constants in
-  let other_lines = List.concat_map (item_lines scope 1) others in
-  let aliases = cast_lines scope in
-  constant_lines @ aliases @ other_lines
+  let declared = Hashtbl.create 8 in
+  List.concat_map
+    (fun item ->
+      let lines = item_lines scope 1 item in
+      new_cast_lines scope declared @ lines)
+    items
 
-let module_lines defined clocks (m : module_def) : string list =
-  let scope = new_scope defined clocks in
-  List.iter (register_enum scope) m.mitems;
+let module_lines project (m : module_def) : string list =
+  let scope =
+    { project; symbols = Hashtbl.create 64; clocks = Hashtbl.find project.module_clocks m.mname; casts = Hashtbl.create 8 }
+  in
+  List.iter (collect_decl scope) m.mparams;
+  List.iter (collect_port scope) m.mports;
+  List.iter (collect_item scope) m.mitems;
   let parameter_lines =
     List.concat_map
       (fun (decl : decl) ->
@@ -524,6 +774,8 @@ let module_lines defined clocks (m : module_def) : string list =
       m.mparams
   in
   let ports = List.concat_map (port_lines scope) m.mports in
+  if Hashtbl.length scope.casts > 0 then
+    fail "a size cast in a parameter or port is not supported; move it into the body";
   let body = body_lines scope m.mitems in
   let header =
     match parameter_lines with
@@ -540,9 +792,10 @@ let module_lines defined clocks (m : module_def) : string list =
       [ "}" ];
     ]
 
-let package_lines (p : package_def) : string list =
-  let scope = new_scope (Hashtbl.create 1) (Hashtbl.create 1) in
-  List.iter (register_enum scope) p.pitems;
+let package_lines project (p : package_def) : string list =
+  let scope =
+    { project; symbols = Hashtbl.find project.packages p.pname_; clocks = Hashtbl.create 1; casts = Hashtbl.create 8 }
+  in
   let body = body_lines scope p.pitems in
   List.concat [ comment_lines 0 p.pcomments; [ "package " ^ p.pname_ ^ " {" ]; body; [ "}" ] ]
 
@@ -595,19 +848,47 @@ let infer_clocks (modules : module_def list) : (string, (string, unit) Hashtbl.t
   done;
   table
 
-let unit_lines defined clocks (definition : unit_def) =
+let unit_name (definition : unit_def) = match definition with Module m -> m.mname | Package p -> p.pname_
+
+(* Each unit is written to "<name>.veryl", so no two units may share a name. The clocks are inferred
+   over all the modules, because a clock can pass through a module defined in another file. *)
+let project (units : unit_def list) : project =
+  let names = Hashtbl.create 32 in
+  List.iter
+    (fun definition ->
+      let name = unit_name definition in
+      if Hashtbl.mem names name then fail "%s is defined more than once" name;
+      Hashtbl.replace names name ())
+    units;
+  let module_defs =
+    List.filter_map
+      (fun (definition : unit_def) -> match definition with Module m -> Some m | Package _ -> None)
+      units
+  in
+  let modules = Hashtbl.create 32 in
+  List.iter (fun (m : module_def) -> Hashtbl.replace modules m.mname ()) module_defs;
+  let packages = Hashtbl.create 8 in
+  let projected = { modules; module_clocks = infer_clocks module_defs; packages } in
+  List.iter
+    (fun (definition : unit_def) ->
+      match definition with
+      | Module _ -> ()
+      | Package p ->
+          let symbols = Hashtbl.create 16 in
+          Hashtbl.replace packages p.pname_ symbols;
+          let scope = { project = projected; symbols; clocks = Hashtbl.create 1; casts = Hashtbl.create 1 } in
+          List.iter (collect_item scope) p.pitems)
+    units;
+  projected
+
+let unit_lines project (definition : unit_def) =
   match definition with
   | Module m -> (
-      try module_lines defined (Hashtbl.find clocks m.mname) m
-      with Error message -> fail "module %s: %s" m.mname message)
+      try module_lines project m with Error message -> fail "module %s: %s" m.mname message)
   | Package p -> (
-      try package_lines p with Error message -> fail "package %s: %s" p.pname_ message)
-
-let unit_name (definition : unit_def) = match definition with Module m -> m.mname | Package p -> p.pname_
+      try package_lines project p with Error message -> fail "package %s: %s" p.pname_ message)
 
 (* One Veryl file per module or package, named after it, so that each file declares one module, as
    Verilator's DECLFILENAME expects. *)
-let unit_text clocks (definition : unit_def) : string =
-  let defined = Hashtbl.create 32 in
-  Hashtbl.iter (fun name _ -> Hashtbl.replace defined name ()) clocks;
-  String.concat "\n" (unit_lines defined clocks definition) ^ "\n"
+let unit_text project (definition : unit_def) : string =
+  String.concat "\n" (unit_lines project definition) ^ "\n"

@@ -58,7 +58,6 @@ module br_efpga #(
     const LUT_CFG: i32 = ((16 + (4 * SEL)) + 1);
     const N_ROUTED: i32 = (N_OUT + N_INT_OUT);
     const CFG_BITS: i32 = ((N_LUT * LUT_CFG) + (N_ROUTED * SEL));
-    type cast_BUS_SLOTS = logic<BUS_SLOTS>;
     var cfg_chain: logic<CFG_BITS>;
     var cfg: logic<CFG_BITS>;
     always_ff (clk) {
@@ -79,6 +78,7 @@ module br_efpga #(
     var bus: logic<BUS_SLOTS>;
     var out_bus: logic<BUS_SLOTS>;
     var routed: logic<N_ROUTED>;
+    type cast_BUS_SLOTS = logic<BUS_SLOTS>;
     assign bus = (({int_in, lut_reg, ext_in, 1'b0}) as cast_BUS_SLOTS);
     assign out_bus = (({int_in, lut_out, ext_in, 1'b0}) as cast_BUS_SLOTS);
     for i in 0..N_LUT :g_lut {

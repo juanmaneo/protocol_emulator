@@ -12,10 +12,10 @@ module pe_instruction_memory (
     const BANK_COUNT: i32 = (pe_pkg::IMEM_WORDS / BANK_WORDS);
     const BANK_ADDRESS_BITS: i32 = $clog2(BANK_WORDS);
     const BANK_SELECT_BITS: i32 = $clog2(BANK_COUNT);
-    type cast_BANK_SELECT_BITS = logic<BANK_SELECT_BITS>;
     var bank_data: logic<BANK_COUNT, (15 + 1)>;
+    type cast_signed_BANK_SELECT_BITS = signed logic<BANK_SELECT_BITS>;
     for bank in 0..BANK_COUNT :g_bank {
-        inst storage: pe_instruction_memory_bank #(WORDS: BANK_WORDS) (clk: clk, write_enable: (write_enable && (write_address[BANK_ADDRESS_BITS +: BANK_SELECT_BITS] == ((bank) as cast_BANK_SELECT_BITS))), write_address: write_address[(BANK_ADDRESS_BITS - 1):0], write_data: write_data, read_address: read_address[(BANK_ADDRESS_BITS - 1):0], read_data: bank_data[bank]);
+        inst storage: pe_instruction_memory_bank #(WORDS: BANK_WORDS) (clk: clk, write_enable: (write_enable && (write_address[BANK_ADDRESS_BITS +: BANK_SELECT_BITS] == ((bank) as cast_signed_BANK_SELECT_BITS))), write_address: write_address[(BANK_ADDRESS_BITS - 1):0], write_data: write_data, read_address: read_address[(BANK_ADDRESS_BITS - 1):0], read_data: bank_data[bank]);
     }
     assign read_data = bank_data[read_address[BANK_ADDRESS_BITS +: BANK_SELECT_BITS]];
 }

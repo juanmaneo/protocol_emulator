@@ -62,9 +62,10 @@ module pe_cache #(
     const INDEX_BITS: i32 = $clog2(LINES);
     const INDEX_WIDTH: i32 = (if (LINES >: 1) ? INDEX_BITS : 1);
     const TAG_WIDTH: i32 = (7 - INDEX_BITS);
-    type cast_INDEX_WIDTH = logic<INDEX_WIDTH>;
     if (((LINES <: 1) || (LINES >: 64)) || ((LINES & (LINES - 1)) != 0)) :gen_691 {
-        // $error("pe_cache LINES must be a power of two from 1 to 64") is not emitted: Veryl has no error at generate time
+        embed (inline) sv{{{
+            $error("pe_cache LINES must be a power of two from 1 to 64");
+        }}}
     }
     // HIT is the response cycle of a read hit; ISSUE and WAIT (busy) hold a request for the next
     // level, before and after it is accepted.
@@ -93,6 +94,7 @@ module pe_cache #(
     var req_hit: logic;
     var pend_inv: logic;
     var fill: logic;
+    type cast_signed_INDEX_WIDTH = signed logic<INDEX_WIDTH>;
     if (LINES == 1) :gen_719 {
         assign req_index = '0;
         assign pend_index = '0;
@@ -101,7 +103,7 @@ module pe_cache #(
         assign req_index = req_addr[(INDEX_WIDTH - 1):0];
         assign pend_index = pend_addr_q[(INDEX_WIDTH - 1):0];
         for i in 0..LINES :g_line {
-            assign line_addr[i] = {line_tag_q[i], ((i) as cast_INDEX_WIDTH)};
+            assign line_addr[i] = {line_tag_q[i], ((i) as cast_signed_INDEX_WIDTH)};
         }
     }
     // A line, or the pending request, matches a foreign write to the same 32-bit word.

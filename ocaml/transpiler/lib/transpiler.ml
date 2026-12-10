@@ -25,39 +25,22 @@ let modules_of (units : Ast.unit_def list) =
       match definition with Ast.Module m -> Some m | Ast.Package _ -> None)
     units
 
-(* Each module and package becomes one "<name>.veryl" file. The clock inference spans all files,
-   because a clock can pass through a module defined in another file. *)
+(* Each module and package becomes one "<name>.veryl" file. The project is checked over all the
+   files: a clock can pass through a module defined in another file, and no two units may share a
+   name. *)
 let to_veryl (sources : (string * string) list) : ((string * string) list, string) result =
   match parse_files sources with
   | Error message -> Error message
   | Ok files -> (
-      let modules = List.concat_map (fun (_, units) -> modules_of units) files in
-      let seen = Hashtbl.create 32 in
-      let duplicate =
-        List.find_map
-          (fun (m : Ast.module_def) ->
-            if Hashtbl.mem seen m.Ast.mname then Some m.Ast.mname
-            else begin
-              Hashtbl.replace seen m.Ast.mname ();
-              None
-            end)
-          modules
-      in
-      match duplicate with
-      | Some name -> Error (Printf.sprintf "module %s is defined more than once" name)
-      | None -> (
-          try
-            let clocks = Emit_veryl.infer_clocks modules in
-            Ok
-              (List.concat_map
-                 (fun (_, units) ->
-                   List.map
-                     (fun definition ->
-                       ( Emit_veryl.unit_name definition ^ ".veryl",
-                         Emit_veryl.unit_text clocks definition ))
-                     units)
-                 files)
-          with Emit_veryl.Error message -> Error message))
+      let units = List.concat_map snd files in
+      try
+        let project = Emit_veryl.project units in
+        Ok
+          (List.map
+             (fun definition ->
+               (Emit_veryl.unit_name definition ^ ".veryl", Emit_veryl.unit_text project definition))
+             units)
+      with Emit_veryl.Error message -> Error message)
 
 (* Each source file that defines modules becomes one "<file>.spade" file, with its modules in
    source order. Packages hold constants only, so they produce no Spade of their own. *)

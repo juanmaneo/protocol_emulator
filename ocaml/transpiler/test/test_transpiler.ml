@@ -102,13 +102,39 @@ let order_expected =
     y: output logic<(7 + 1)>,
     z: output logic<(3 + 1)>,
 ) {
-    const K: i32 = 3;
-    const L: logic<(3 + 1)> = 4'd5;
-    type cast_8 = logic<8>;
     var t: logic<(7 + 1)>;
+    type cast_8 = logic<8>;
     assign t = ((a) as cast_8);
+    const K: i32 = 3;
     assign y = (t + K);
+    const L: logic<(3 + 1)> = 4'd5;
     assign z = L;
+}
+|}
+
+let typedef_const_source =
+  {|module m_tc (input logic a, output logic y);
+  typedef enum logic [1:0] {P, Q} t_e;
+  localparam t_e C = Q;
+  logic [1:0] r;
+  assign r = {1'b0, a};
+  assign y = (r == C);
+endmodule
+|}
+
+let typedef_const_expected =
+  {|module m_tc (
+    a: input logic,
+    y: output logic,
+) {
+    enum t_e: logic<(1 + 1)> {
+        P,
+        Q,
+    }
+    const C: t_e = t_e::Q;
+    var r: logic<(1 + 1)>;
+    assign r = {1'b0, a};
+    assign y = (r == C);
 }
 |}
 
@@ -193,11 +219,11 @@ endpackage
 
 let package_expected =
   {|package p_modes {
-    const NUM: i32 = 4;
     enum t_mode: logic<(1 + 1)> {
         ALPHA,
         BETA = 2,
     }
+    const NUM: i32 = 4;
 }
 |}
 
@@ -238,6 +264,76 @@ let gen_error_source =
     $error("N too large");
   end
 endmodule
+|}
+
+let error_module_source =
+  {|module m_error (input logic a, output logic y);
+  $error("the check is at module level");
+  assign y = a;
+endmodule
+|}
+
+let error_module_expected =
+  {|module m_error (
+    a: input logic,
+    y: output logic,
+) {
+    embed (inline) sv{{{
+        $error("the check is at module level");
+    }}}
+    assign y = a;
+}
+|}
+
+let reserved_source =
+  {|module m_words2 (input logic as, input logic u32, output logic y);
+  wire unsafe = as & u32;
+  assign y = unsafe;
+endmodule
+|}
+
+let reserved_expected =
+  {|module m_words2 (
+    as_v: input logic,
+    u32_v: input logic,
+    y: output logic,
+) {
+    let unsafe_v: logic = (as_v & u32_v);
+    assign y = unsafe_v;
+}
+|}
+
+let svkw_source =
+  {|module m_svkw (input logic event, output logic y);
+  wire cross = event;
+  assign y = cross;
+endmodule
+|}
+
+let svkw_expected =
+  {|module m_svkw (
+    event_v: input logic,
+    y: output logic,
+) {
+    let cross_v: logic = event_v;
+    assign y = cross_v;
+}
+|}
+
+let shift_source =
+  {|module m_shift (input logic signed [7:0] s, output logic signed [7:0] y);
+  assign y = 8'(s) >>> 2;
+endmodule
+|}
+
+let shift_expected =
+  {|module m_shift (
+    s: input signed logic<(7 + 1)>,
+    y: output signed logic<(7 + 1)>,
+) {
+    type cast_signed_8 = signed logic<8>;
+    assign y = (((s) as cast_signed_8) >>> 2);
+}
 |}
 
 let ff_source =
@@ -304,8 +400,220 @@ let widths_expected =
     u: output u32,
     g: output i32,
 ) {
-    const M: i32 = (N * 2);
     var mem: logic<(7 + 1)>[16];
+    const M: i32 = (N * 2);
+}
+|}
+
+let sign_source =
+  {|module m_sign (input logic signed [7:0] s, output logic lt);
+  assign lt = 32'(s) < 32'sd0;
+endmodule
+|}
+
+let sign_expected =
+  {|module m_sign (
+    s: input signed logic<(7 + 1)>,
+    lt: output logic,
+) {
+    type cast_signed_32 = signed logic<32>;
+    assign lt = (((s) as cast_signed_32) <: 32'sd0);
+}
+|}
+
+let unsigned_source =
+  {|module m_ucmp (input logic [7:0] u, output logic lt);
+  assign lt = 32'(u) < 32'd0;
+endmodule
+|}
+
+let unsigned_expected =
+  {|module m_ucmp (
+    u: input logic<(7 + 1)>,
+    lt: output logic,
+) {
+    type cast_32 = logic<32>;
+    assign lt = (((u) as cast_32) <: 32'd0);
+}
+|}
+
+let mixed_source =
+  {|module m_mix (input logic [7:0] a, input logic signed [7:0] s, output logic lt);
+  assign lt = 32'(a + s) < 32'sd0;
+endmodule
+|}
+
+let mixed_expected =
+  {|module m_mix (
+    a: input logic<(7 + 1)>,
+    s: input signed logic<(7 + 1)>,
+    lt: output logic,
+) {
+    type cast_32 = logic<32>;
+    assign lt = ((((a + s)) as cast_32) <: 32'sd0);
+}
+|}
+
+let genvar_source =
+  {|module m_gv (output logic [2:0] y);
+  for (genvar i = 0; i < 3; i++) begin : g_i
+    assign y[i] = 3'(i) < 3'd2;
+  end
+endmodule
+|}
+
+let genvar_expected =
+  {|module m_gv (
+    y: output logic<(2 + 1)>,
+) {
+    type cast_signed_3 = signed logic<3>;
+    for i in 0..3 :g_i {
+        assign y[i] = (((i) as cast_signed_3) <: 3'd2);
+    }
+}
+|}
+
+let package_constant_source =
+  {|package p_k;
+  localparam int K = 4;
+endpackage
+|}
+
+let package_constant_user =
+  {|module m_pk (output logic lt);
+  assign lt = 8'(p_k::K) < 8'd9;
+endmodule
+|}
+
+let package_constant_expected =
+  {|module m_pk (
+    lt: output logic,
+) {
+    type cast_signed_8 = signed logic<8>;
+    assign lt = (((p_k::K) as cast_signed_8) <: 8'd9);
+}
+|}
+
+let typedef_source =
+  {|package p_t;
+  typedef logic signed [7:0] t_s;
+endpackage
+|}
+
+let typedef_user =
+  {|module m_td (input p_t::t_s s, output logic lt);
+  assign lt = 32'(s) < 32'sd0;
+endmodule
+|}
+
+let typedef_expected =
+  {|module m_td (
+    s: input p_t::t_s,
+    lt: output logic,
+) {
+    type cast_signed_32 = signed logic<32>;
+    assign lt = (((s) as cast_signed_32) <: 32'sd0);
+}
+|}
+
+let bit_source =
+  {|module m_bit (input logic signed [7:0] s, output logic lt);
+  assign lt = 32'(s[3]) < 32'd0;
+endmodule
+|}
+
+let bit_expected =
+  {|module m_bit (
+    s: input signed logic<(7 + 1)>,
+    lt: output logic,
+) {
+    type cast_32 = logic<32>;
+    assign lt = (((s[3]) as cast_32) <: 32'd0);
+}
+|}
+
+let array_source =
+  {|module m_arr (output logic lt);
+  logic signed [7:0] arr [4];
+  assign lt = 32'(arr[1]) < 32'sd0;
+endmodule
+|}
+
+let array_expected =
+  {|module m_arr (
+    lt: output logic,
+) {
+    var arr: signed logic<(7 + 1)>[4];
+    type cast_signed_32 = signed logic<32>;
+    assign lt = (((arr[1]) as cast_signed_32) <: 32'sd0);
+}
+|}
+
+let clog2_source =
+  {|module m_clog (output logic lt);
+  assign lt = 8'($clog2(4)) < 8'd1;
+endmodule
+|}
+
+let clog2_expected =
+  {|module m_clog (
+    lt: output logic,
+) {
+    type cast_signed_8 = signed logic<8>;
+    assign lt = ((($clog2(4)) as cast_signed_8) <: 8'd1);
+}
+|}
+
+let both_source =
+  {|module m_both (input logic [7:0] u, input logic signed [7:0] s, output logic lt1, output logic lt2);
+  assign lt1 = 8'(u) < 8'd1;
+  assign lt2 = 8'(s) < 8'sd1;
+endmodule
+|}
+
+let both_expected =
+  {|module m_both (
+    u: input logic<(7 + 1)>,
+    s: input signed logic<(7 + 1)>,
+    lt1: output logic,
+    lt2: output logic,
+) {
+    type cast_8 = logic<8>;
+    assign lt1 = (((u) as cast_8) <: 8'd1);
+    type cast_signed_8 = signed logic<8>;
+    assign lt2 = (((s) as cast_signed_8) <: 8'sd1);
+}
+|}
+
+let package_enum_source =
+  {|package c7_pkg;
+  typedef enum logic [1:0] {ALPHA, BETA = 2} t_mode;
+  localparam int NUM = 4;
+endpackage
+|}
+
+let package_enum_user =
+  {|module m_c7 (output logic [1:0] y, output logic [2:0] n);
+  assign y = c7_pkg::BETA;
+  assign n = c7_pkg::NUM;
+endmodule
+|}
+
+let error_arg_source =
+  {|module m_arg #(parameter int N = 4) (input logic a);
+  $error("N is %0d", N);
+endmodule
+|}
+
+let error_arg_expected =
+  {|module m_arg #(
+    param N: i32 = 4,
+) (
+    a: input logic,
+) {
+    embed (inline) sv{{{
+        $error("N is %0d", N);
+    }}}
 }
 |}
 
@@ -316,8 +624,10 @@ let emitter_checks () =
     (let message = error_of [ ("test", collide_source) ] in
      String.starts_with ~prefix:"module m_collide: cast aliases for " message
      && contains message "A_B" && contains message "(A + B)" && contains message " collide");
-  check_equal "body order: constants, then cast aliases, then the rest" order_expected
+  check_equal "body order: items keep their order, each cast alias before its first use" order_expected
     (unit_text_of order_source);
+  check_equal "a constant of a body typedef comes after the typedef" typedef_const_expected
+    (unit_text_of typedef_const_source);
   check_equal "case becomes an if chain, with the default last" case_expected (unit_text_of case_source);
   check_equal "wire becomes let and assign stays assign" wire_expected (unit_text_of wire_source);
   check_equal "enum members are qualified with their enum" enum_expected (unit_text_of enum_source);
@@ -327,9 +637,24 @@ let emitter_checks () =
   check "generate for keeps its label" (has_line gen "    for i in 0..N :g_bits {");
   check "generate if: the first arm gets a generated label" (has_line_starting gen "    if (N == 4) :gen_");
   check "generate if: the else arm is unlabelled" (has_line gen "    } else {");
-  check "$error in a generate block is kept as a comment"
-    (has_line (unit_text_of gen_error_source)
-       {|        // $error("N too large") is not emitted: Veryl has no error at generate time|});
+  let gen_error = unit_text_of gen_error_source in
+  check "$error in a generate block is embedded as SystemVerilog"
+    (has_line gen_error "        embed (inline) sv{{{"
+    && has_line gen_error {|            $error("N too large");|}
+    && has_line gen_error "        }}}");
+  check_equal "$error outside a generate block is embedded at module level" error_module_expected
+    (unit_text_of error_module_source);
+  check_equal "more reserved words get a _v suffix" reserved_expected (unit_text_of reserved_source);
+  check_equal "SystemVerilog keywords that Veryl also rejects get a _v suffix" svkw_expected
+    (unit_text_of svkw_source);
+  check_equal "Veryl keywords such as with and gen get a _v suffix"
+    "module m_words3 (\n    gen_v: input logic,\n    with_v: input logic,\n    y: output logic,\n) {\n    let union_v: logic = (gen_v | with_v);\n    assign y = union_v;\n}\n"
+    (unit_text_of
+       {|module m_words3 (input logic gen, input logic with, output logic y);
+  wire union = gen | with;
+  assign y = union;
+endmodule
+|});
   check_equal "always_ff on posedge clk, with the clock typed as clock" ff_expected (unit_text_of ff_source);
   let chain = emit [ ("chain", chain_source) ] in
   check "clock inference reaches the top through child clock ports"
@@ -342,6 +667,27 @@ let emitter_checks () =
   check "instance of a module outside the sources is $sv::, and an unconnected output is _"
     (has_line (file_text chain "m_top.veryl") "    inst u_buf: $sv::sky130_fd_sc_hd__buf_1 (A: d, X: _);");
   check_equal "packed and unpacked widths, signed, int types" widths_expected (unit_text_of widths_source);
+  check_equal "a signed operand gets a signed cast alias" sign_expected (unit_text_of sign_source);
+  check_equal "an arithmetic shift of a signed size cast keeps the signed alias" shift_expected
+    (unit_text_of shift_source);
+  check_equal "an unsigned operand keeps the unsigned alias" unsigned_expected (unit_text_of unsigned_source);
+  check_equal "a sum with an unsigned operand is unsigned" mixed_expected (unit_text_of mixed_source);
+  check_equal "a genvar is signed, so a cast of it is signed" genvar_expected (unit_text_of genvar_source);
+  check_equal "a signed constant of a package gives a signed alias" package_constant_expected
+    (file_text (emit [ ("a", package_constant_source); ("b", package_constant_user) ]) "m_pk.veryl");
+  check_equal "a typedef of a package that is signed gives a signed alias" typedef_expected
+    (file_text (emit [ ("a", typedef_source); ("b", typedef_user) ]) "m_td.veryl");
+  check_equal "a bit-select of a signed vector is unsigned" bit_expected (unit_text_of bit_source);
+  check_equal "an element of a signed unpacked array is signed" array_expected (unit_text_of array_source);
+  check_equal "$clog2 is signed" clog2_expected (unit_text_of clog2_source);
+  check_equal "signed and unsigned aliases of one width are both declared, each before its first use" both_expected
+    (unit_text_of both_source);
+  let c7 = emit [ ("a", package_enum_source); ("b", package_enum_user) ] in
+  check "an enum member of a package is qualified with its enum"
+    (has_line (file_text c7 "m_c7.veryl") "    assign y = c7_pkg::t_mode::BETA;"
+    && has_line (file_text c7 "m_c7.veryl") "    assign n = c7_pkg::NUM;");
+  check_equal "a $error argument that is a name is embedded as written" error_arg_expected
+    (unit_text_of error_arg_source);
   let units =
     emit
       [
@@ -411,6 +757,86 @@ endmodule
 endmodule
 |},
         "module e9_m: loop over i must test it with < or <=" );
+      ( "a variable with an initializer is an error",
+        {|module e12_m (input logic a, output logic y);
+  logic r = 1'b0;
+  assign y = a & r;
+endmodule
+|},
+        "module e12_m: variable r has an initializer, and Veryl 0.23 has no variable initializers" );
+      ( "a variable in a block with an initializer is an error",
+        {|module e13_m (input logic a, output logic y);
+  always_comb begin
+    logic t = 1'b1;
+    y = a & t;
+  end
+endmodule
+|},
+        "module e13_m: variable t has an initializer, and Veryl 0.23 has no variable initializers" );
+      ( "an ascending packed range is an error",
+        {|module e14_m (input logic [0:7] x, output logic y);
+  assign y = x[0];
+endmodule
+|},
+        "module e14_m: an ascending packed range [0:7] is not supported; declare it descending" );
+      ( "an ascending packed range with a parameter is an error",
+        {|module e15_m #(parameter int N = 4) (input logic [0:N-1] x, output logic y);
+  assign y = x[0];
+endmodule
+|},
+        "module e15_m: an ascending packed range [0:(N - 1)] is not supported; declare it descending" );
+      ( "a $error text containing }}} is an error",
+        {|module e16_m;
+  $error("a }}} b");
+endmodule
+|},
+        "module e16_m: the text of $error contains }}}, which ends an embed" );
+      ( "a $error argument that is an expression is an error",
+        {|module e17_m #(parameter int N = 4);
+  $error("N is %0d", N + 1);
+endmodule
+|},
+        "module e17_m: a $error argument must be a string, a number or a name" );
+      ( "an unknown name in a size cast is an error",
+        {|module e18_m (output logic lt);
+  assign lt = 8'(z) < 8'd1;
+endmodule
+|},
+        "module e18_m: cannot tell whether z is signed" );
+      ( "a name of a package outside the sources is an error",
+        {|module e19_m (output logic [1:0] y);
+  assign y = ext_pkg::K;
+endmodule
+|},
+        "module e19_m: package ext_pkg is not in the sources, so its names cannot be resolved" );
+      ( "a name that a package in the sources does not declare is an error",
+        {|package e23_p;
+  localparam int NUM = 4;
+endpackage
+
+module e23_m (output logic [1:0] y);
+  assign y = e23_p::BOGUS;
+endmodule
+|},
+        "module e23_m: package e23_p does not declare BOGUS" );
+      ( "a black-box port named like a Veryl keyword is an error",
+        {|module e24_m (input logic rst, output logic y);
+  sky130_fd_sc_hd__dfrtp_1 u (.CLK(rst), .reset(rst), .Q(y));
+endmodule
+|},
+        "module e24_m: instance u of black box sky130_fd_sc_hd__dfrtp_1 has a port or parameter reset, which Veryl 0.23 cannot name" );
+      ( "a size cast in a parameter default is an error",
+        {|module e25_m #(parameter int W = 8'(4)) (input logic a);
+endmodule
+|},
+        "module e25_m: a size cast in a parameter or port is not supported; move it into the body" );
+      ( "a $error argument that is an enum member is an error",
+        {|module e22_m;
+  typedef enum logic [1:0] {A, B} t_e;
+  $error("%0d", B);
+endmodule
+|},
+        "module e22_m: a $error argument cannot be an enum member: B" );
     ];
   check "a clock port connected to an expression is an error"
     (contains
@@ -427,8 +853,12 @@ endmodule
 |} );
           ])
        "clock port clk of e11_leaf must be connected to a plain name");
-  check_equal "a module defined twice is an error" "module d1 is defined more than once"
-    (error_of [ ("a", "module d1; endmodule\n"); ("b", "module d1; endmodule\n") ])
+  check_equal "a module defined twice is an error" "d1 is defined more than once"
+    (error_of [ ("a", "module d1; endmodule\n"); ("b", "module d1; endmodule\n") ]);
+  check_equal "a package defined twice is an error" "p_dup is defined more than once"
+    (error_of [ ("a", "package p_dup; endpackage\n"); ("b", "package p_dup; endpackage\n") ]);
+  check_equal "a module and a package with one name is an error" "m_dup is defined more than once"
+    (error_of [ ("a", "module m_dup; endmodule\n"); ("b", "package m_dup; endpackage\n") ])
 
 let () =
   check "empty module parses"

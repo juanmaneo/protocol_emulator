@@ -35,16 +35,10 @@ module etpu #(
     const OP_LOAD: logic<(1 + 1)> = 2'd1;
     const OP_STREAM: logic<(1 + 1)> = 2'd2;
     const OP_READ: logic<(1 + 1)> = 2'd3;
-    // An INT8 x INT8 product lies between -16256 and 16384, so it fits in 16 bits. An accumulator
-    // narrower than 16 bits keeps only the low ACC_W bits of a product, which is the same modulo
-    // 2^ACC_W, so the products are formed at min(ACC_W, 16) bits and every product bit is used. The
-    // sums are formed at ACC_W bits, which makes the accumulators wrap modulo 2^ACC_W.
-    const PROD_W: i32 = (if (ACC_W <: 16) ? ACC_W : 16);
-    type cast_32 = logic<32>;
-    type cast_ACC_W = logic<ACC_W>;
-    type cast_PROD_W = logic<PROD_W>;
     if ((ACC_W <: 8) || (ACC_W >: 32)) :gen_499 {
-        // $error("ACC_W must be 8 to 32") is not emitted: Veryl has no error at generate time
+        embed (inline) sv{{{
+            $error("ACC_W must be 8 to 32");
+        }}}
     }
     // The input registers start the MAC path. op_data needs no reset: the core reads it only for
     // LOAD and STREAM, and op_reg is reset to NOP.
@@ -75,14 +69,22 @@ module etpu #(
     var relu_out: logic<(31 + 1)>;
     assign act0 = op_data_reg[7:0];
     assign act1 = op_data_reg[15:8];
+    // An INT8 x INT8 product lies between -16256 and 16384, so it fits in 16 bits. An accumulator
+    // narrower than 16 bits keeps only the low ACC_W bits of a product, which is the same modulo
+    // 2^ACC_W, so the products are formed at min(ACC_W, 16) bits and every product bit is used. The
+    // sums are formed at ACC_W bits, which makes the accumulators wrap modulo 2^ACC_W.
+    const PROD_W: i32 = (if (ACC_W <: 16) ? ACC_W : 16);
+    type cast_signed_ACC_W = signed logic<ACC_W>;
+    type cast_signed_PROD_W = signed logic<PROD_W>;
     for r in 0..2 :g_row {
         var prod0: signed logic<PROD_W>;
         var prod1: signed logic<PROD_W>;
-        assign prod0 = ((($signed(weight[r][0])) as cast_PROD_W) * (($signed(act0)) as cast_PROD_W));
-        assign prod1 = ((($signed(weight[r][1])) as cast_PROD_W) * (($signed(act1)) as cast_PROD_W));
-        assign acc_next[r] = ((acc[r] + ((prod0) as cast_ACC_W)) + ((prod1) as cast_ACC_W));
+        assign prod0 = ((($signed(weight[r][0])) as cast_signed_PROD_W) * (($signed(act0)) as cast_signed_PROD_W));
+        assign prod1 = ((($signed(weight[r][1])) as cast_signed_PROD_W) * (($signed(act1)) as cast_signed_PROD_W));
+        assign acc_next[r] = ((acc[r] + ((prod0) as cast_signed_ACC_W)) + ((prod1) as cast_signed_ACC_W));
     }
     assign acc_read = acc[read_row];
+    type cast_32 = logic<32>;
     assign relu_out = (if acc_read[(ACC_W - 1)] ? 32'd0 : ((acc_read) as cast_32));
     always_ff (clk) {
         if !rst_n {

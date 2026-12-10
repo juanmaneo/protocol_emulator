@@ -84,10 +84,10 @@ module protocol_emulator #(
     flag_z_lo_out: output logic,
 ) {
     const W: i32 = (4 * SLICES);
-    type cast_32 = logic<32>;
-    type cast_W = logic<W>;
     if (SLICES <: 2) :gen_971 {
-        // $error("protocol_emulator SLICES must be at least 2: OUT reads bits 7:0") is not emitted: Veryl has no error at generate time
+        embed (inline) sv{{{
+            $error("protocol_emulator SLICES must be at least 2: OUT reads bits 7:0");
+        }}}
     }
     // Architectural state. The register file and Q live in the nibbles; regs and q are views of them,
     // read by the benches through the hierarchy.
@@ -173,6 +173,7 @@ module protocol_emulator #(
     if (SLICES >: 2) :gen_1043 {
         let _unused: logic = ^nib_opc[(SLICES - 1):2];
     }
+    type cast_W = logic<W>;
     // The IN and LDI value, zero-extended, and the load data, both split across the nibbles.
     assign imm_w = (if (sub == pe_pkg::CTL_IN) ? ((pins_in) as cast_W) : ((ldi_imm) as cast_W));
     assign mem_rsp_w = mem_rsp_data[(W - 1):0];
@@ -186,6 +187,7 @@ module protocol_emulator #(
     assign mem_req_valid = (mem_op && !mem_inflight);
     assign mem_req_write = (mem_op && mem_st);
     assign mem_req_addr = (if mem_op ? idex_word[6:0] : '0);
+    type cast_32 = logic<32>;
     assign mem_req_wdata = (if mem_op ? ((op_m) as cast_32) : '0);
     assign mem_done = (mem_inflight && mem_rsp_valid);
     // Datapath. The links between the nibbles follow the header: carry and zero ripple up, SHL

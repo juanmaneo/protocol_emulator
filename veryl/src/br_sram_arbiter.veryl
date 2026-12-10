@@ -35,7 +35,6 @@ module br_sram_arbiter (
     sram_wdata: output logic<(15 + 1)>,
     sram_rdata: input logic<(15 + 1)>,
 ) {
-    type cast_2 = logic<2>;
     var rr_start_q: logic<(1 + 1)>;
     var sram_valid_q: logic;
     var sram_owner_q: logic<(1 + 1)>;
@@ -45,6 +44,7 @@ module br_sram_arbiter (
     var selected_owner: logic<(1 + 1)>;
     var selected_valid: logic;
     var candidate: logic<(1 + 1)>;
+    type cast_signed_2 = signed logic<2>;
     always_comb {
         req_ready = '0;
         sram_ce = 1'b0;
@@ -57,7 +57,7 @@ module br_sram_arbiter (
         if rst_n {
             // The two-bit sum wraps from client 3 back to client 0.
             for offset in 0..4 {
-                candidate = (rr_start_q + ((offset) as cast_2));
+                candidate = (rr_start_q + ((offset) as cast_signed_2));
                 if (!selected_valid && req_valid[candidate]) {
                     selected_valid = 1'b1;
                     selected_owner = candidate;
