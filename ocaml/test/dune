@@ -3,6 +3,18 @@
 ; The test runs the CLI as a subprocess so that bin/main.ml is covered too.
 (test
  (name test_cpu)
+ (modules test_cpu)
+ (libraries protocol_emulator testkit)
+ (deps ../bin/main.exe)
+ (action
+  (setenv
+   PROTOCOL_EMULATOR_CLI
+   %{exe:../bin/main.exe}
+   (run %{test}))))
+
+(test
+ (name test_brick)
+ (modules test_brick)
  (libraries protocol_emulator testkit)
  (deps ../bin/main.exe)
  (action
