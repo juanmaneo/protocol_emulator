@@ -38,6 +38,33 @@
   "SYNTH_HIERARCHY_MODE": "keep",
   "PDN_CFG": "dir::pdn_regions.tcl",
 
+  "//": "The SRAM macro RM_IHPSG13_1P_64x16_c2 (br_sram_macro, one per bridge) is hardened as a macro.",
+  "//": "The vh file is a port-only blackbox for the linter and synthesis; the PDK model is not used.",
+  "MACROS": {
+    "RM_IHPSG13_1P_64x16_c2": {
+      "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_64x16_c2.gds"],
+      "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_64x16_c2.lef"],
+      "vh": ["dir::RM_IHPSG13_1P_64x16_c2.v"],
+      "instances": {
+        "brick/fabric/g_bridge[0].bridge/sram/u_macro": {"location": [741.12, 612.36], "orientation": "N"},
+        "brick/fabric/g_bridge[1].bridge/sram/u_macro": {"location": [1453.92, 321.3], "orientation": "N"},
+        "brick/fabric/g_bridge[2].bridge/sram/u_macro": {"location": [33.12, 321.3], "orientation": "N"},
+        "brick/fabric/g_bridge[3].bridge/sram/u_macro": {"location": [741.12, 34.02], "orientation": "N"}
+      },
+      "lib": {
+        "nom_typ_1p20V_25C": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_64x16_c2_typ_1p20V_25C.lib"],
+        "nom_fast_1p32V_m40C": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_64x16_c2_fast_1p32V_m55C.lib"],
+        "nom_slow_1p08V_125C": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_64x16_c2_slow_1p08V_125C.lib"]
+      }
+    }
+  },
+  "//": "These are provisional SRAM placements, not rotated bridge/eTPU macros. Keep all four SRAMs.",
+  "//": "Connect each macro's supply pins to the grid, for every bridge's SRAM instance.",
+  "PDN_MACRO_CONNECTIONS": [
+    "brick/fabric/g_bridge.*/sram/u_macro VPWR VGND VDD! VSS!",
+    "brick/fabric/g_bridge.*/sram/u_macro VPWR VGND VDDARRAY! VSS!"
+  ],
+
   "//": "Repair fanout to the std-cell liberty limit of 8 that signoff checks (the default target is",
   "//": "10), and repair again after global routing, because timing repair after CTS removes buffers.",
   "MAX_FANOUT_CONSTRAINT": 8,
@@ -77,12 +104,17 @@
 
   "PDN_VPITCH": 50.0,
   "PDN_VWIDTH": 2.1,
+  "//": "Dense horizontal straps give both SRAM supply bands a landing. Check the resulting grid.",
+  "PDN_HPITCH": 20.0,
+  "PDN_HOFFSET": 10.0,
+  "PDN_HWIDTH": 2.0,
 
   "//": "Clock",
   "RUN_CTS": 1,
 
-  "//": "Don't generate power rings",
-  "PDN_MULTILAYER": 0,
+  "//": "SRAM supplies need the multilayer grid. A core power ring is independently disabled.",
+  "PDN_MULTILAYER": 1,
+  "PDN_CORE_RING": 0,
 
   "//": "MAGIC_DEF_LABELS may cause issues with LVS",
   "MAGIC_DEF_LABELS": 0,

@@ -11,7 +11,8 @@ container (see [development.md](development.md)), in the order a change should p
 | Partitioner tests | `cargo test -p partitioner` | placement, cost and search on the grid in [architecture.md](architecture.md) | all pass, clippy clean |
 | OCaml tests | `cd ocaml && dune test --force` | ISA, slices, pipeline, CLI | all pass |
 | OCaml coverage | `scripts/coverage_ocaml.sh` | `src/`, `bin/`, `hardcaml/src/` and `hardcaml/bin/`, except `hardcaml/src/ports.ml` | 100% of every file and the project, no zero-count point |
-| Cross-model traces | `scripts/diff_traces.sh` | Rust, OCaml, Hardcaml and SystemC, for programs without LD or ST | stdout, stderr and exit status identical to Rust |
+| Cross-model traces | `cargo xtask diff-traces [cycles]` (or `scripts/diff_traces.sh`) | Rust, OCaml, Hardcaml and SystemC, for programs without LD or ST | stdout, stderr and exit status identical to Rust |
+| xtask tests | `cargo test -p xtask` | command dispatch, generated files, coverage policy and trace comparisons on scratch repositories | all pass |
 | SystemC format | `make -C systemc format-check` | `systemc/` C++, not `third_party/` | clang-format reports no change |
 | SystemC headers | `make -C systemc header-guards` | project headers | `#pragma once` in every header, no `#ifndef` guards |
 | SystemC lint | `make -C systemc lint` | `systemc/` C++, not `third_party/` | clang-tidy, every warning is an error |
@@ -24,6 +25,10 @@ container (see [development.md](development.md)), in the order a change should p
 | FPGA OLED simulation | `scripts/fpga_test.sh` | full SSD1331 command and pixel stream from the Arty top | Icarus decodes every OLED byte and both refreshes |
 | FPGA synthesis | `scripts/fpga_synth.sh` | SystemVerilog for the Arty A7-35T | Verilator lint and Yosys `check -assert` pass |
 | FPGA implementation | `VIVADO_ROOT=... scripts/fpga_vivado.sh` | hierarchical Yosys netlist for the Arty A7-35T | Vivado: DRC report written, 100 MHz setup timing met, bitstream written only then |
+| HDL compile/lint | `scripts/hdl_check.sh` | generated Veryl and supported Spade modules | warning-free build and lint |
+| Veryl full brick | `scripts/test_veryl_brick.sh` | eight full-brick RTL/Veryl simulation cases with caches, fabric and all eTPU ports | exact four-state traces, independent expected results, 3/3 mutants detected |
+| SRAM flow contract | `python3 -B -m unittest discover -s test -p test_physical_config.py` | production SRAM views, placements, supplies and mutation checks; optional PDK consistency | all core tests pass; optional PDK test explicitly skips if absent |
+| Rotation pin contracts | `python3 -B -m unittest discover -s scripts/librelane/rotatable -p 'test_*.py'` | exact-once pin coverage, rotated side classes, corner connectivity | tests pass; production mapping differences remain explicitly reported |
 | Tiny Tapeout | `scripts/tt_precheck.sh` | `tiny_tapeout/` hardened by LibreLane, then the precheck | harden completes, every precheck check passes |
 | Benchmark | `scripts/bench.sh` | Rust against OCaml speed | results in [benchmark.md](benchmark.md) |
 
@@ -131,11 +136,33 @@ lowering. The memory runner does not touch Veryl output or invoke `hdl_check.sh`
 existing Veryl project separately, from `veryl/`, run `veryl fmt --check`, `veryl check` and
 `veryl build`.
 
+### Veryl full-brick simulation regression
+
+`scripts/test_veryl_brick.sh` builds the checked-in Veryl sources in an isolated scratch project
+and runs the production RTL and generated SV in separate Icarus elaborations with identical
+stimuli. The eight cases cover CPU loads/stores, L1/L2/L3 hits, eFPGA serial configuration and
+routing/LUTs, every eTPU through both operand ports, repeated jobs, snoop invalidation and traps.
+All 37 trace fields, including X/Z, must match across 11,712 paired cycles; both implementations
+must independently satisfy expected-result and activity checks. Mutating a CPU read bit, an
+eFPGA route and MAC arithmetic must each produce a public-output mismatch after successful
+compilation and a complete simulation trace. The regression was rerun successfully on 2026-12-11.
+
+This is directed simulation, not formal equivalence. It uses default standalone parameters and
+a shared functional SRAM model; linked bricks, arbitrary programs, simultaneous-job contention,
+PDK timing and physical signoff are not proven. See [`veryl/test/README.md`](../veryl/test/README.md)
+for scenarios, four-state semantics, timeouts and retained artifacts. Veryl may be selected with
+`VERYL=target/tools/bin/veryl`; the runner also discovers that repository-local compiler itself.
+
 ## Cross-model traces
 
-`scripts/diff_traces.sh` runs the Rust, OCaml, Hardcaml and SystemC CLIs on every
+`cargo xtask diff-traces` runs the Rust, OCaml, Hardcaml and SystemC CLIs on every
 `examples/*.hex` without LD or ST for 200 cycles with the input pins 00, 02, A5 and FF. Rust is
 the reference. The traps in `trap.hex` are included, so the trap message and status are compared too.
+An optional cycle count overrides 200 (`cargo xtask diff-traces 400`). The existing
+`scripts/diff_traces.sh` remains available while real OCaml/Hardcaml parity is verified in an
+environment with their dependencies. The Rust port has scratch-model tests for stdout, stderr,
+exit status, missing executables, pin inputs and skipped memory programs. It fails immediately
+when a model cannot be started; mismatch details are line-based rather than shell `diff` output.
 
 Programs with LD or ST (`mem_rw.hex`) are compared by events, not cycles ([isa.md section 6.1](isa.md#61-events)), and the rule is in [section 8](isa.md#8-not-modelled). The OCaml, Hardcaml and SystemC models do not model memory. They refuse any load or store word with exit status 1, and the message names the word. `scripts/diff_traces.sh` skips them. `scripts/sv_check.sh` compares the events that `tb/tb_pe_mem_run.sv` prints on the 32-bit CPU memory port with `protocol_emulator --slices 8 --events`, and runs the Tiny Tapeout top on them, which must write nothing to stderr.
 
@@ -426,6 +453,12 @@ the accumulator, not a register-to-register path. It runs `op_data`, the multipl
 and the accumulator in one cycle.
 
 ## Tiny Tapeout
+
+The latest production-top partial runs (2026-12-11) and the corrected SRAM macro integration
+are recorded in [physical progress](physical_progress.md). Power-grid and detailed-placement
+checks pass; post-CTS timing repair/legalization does not. No new full-brick routing, DRC/LVS
+or precheck pass is claimed. The new static SRAM and rotation contracts run in CI independently
+of the heavyweight flow.
 
 The `br_efpga` and eTPU hardening runs and the CMOS5L result used LibreLane 3.1.0.dev4 and PDK
 `89d42ee6`. They were not yet rerun with the current image pins (LibreLane 3.1.0.dev8 and PDK

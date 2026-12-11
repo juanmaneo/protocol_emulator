@@ -101,6 +101,10 @@ conforms physically.
 | Centred CPU (requirement 3) | `tiny_tapeout/src/pdn_regions.tcl:70-83` centres the CPU region on the core. | One rectangle. The full-brick runs in [Evidence and limits](#evidence-and-limits) do not reach a routed result. |
 | Flat top-level routing (requirement 4) | Not stated in the RTL. The flow keeps the synthesis hierarchy (`SYNTH_HIERARCHY_MODE: keep`, `tiny_tapeout/src/config.json:38`). That is a synthesis setting, not a routing result. | Not defined and not checked. |
 
+The opt-in [rotation pin contracts](../scripts/librelane/rotatable/README.md) now check one
+bridge and one corner pin placement under all rotations. They expose production endpoint-order
+differences; they do not change that wiring or establish hardened macros, fit or routability.
+
 The bridge and eTPU shapes that satisfy requirements 1 and 2 are not fixed yet. The
 [Floorplan check](#floorplan-check) tests one layout, and the physical check has found one bridge
 outline that rules out some corner slots.
@@ -119,6 +123,14 @@ regions. Its CPU region is rectangular, not U-shaped, and its standard-cell regi
 rotated hardened macros. These results do not establish the required compass layout, timing,
 routed fit, DRC, or LVS. See [the run evidence and limits](../scripts/librelane/staged/RESULTS.md).
 No general impossibility or SRAM-reduction requirement follows from the earlier corner rectangles.
+
+On 2026-12-11, separate saved-state replays on the **production submission top** also passed
+power-grid checks and detailed placement after correcting missing SRAM views, placement and PDN
+settings. CTS only passed with an experimental diamond-legalizer wrapper; post-CTS timing repair
+still failed legalization after inserting 7,472 hold buffers. These are provisional SRAM placements
+and a rectangular CPU fence, not rotated bridge/eTPU macros or the required U. A new standalone
+bridge attempt with rotation-aware pins also failed post-CTS legalization. See
+[physical progress](physical_progress.md) for exact run evidence and limits.
 
 Keep 256 bridge SRAM words per brick while improving block shape, pin access, placement and routing.
 The installed PDK's smallest shipped SRAM footprint is the existing `RM_IHPSG13_1P_64x16_c2`;

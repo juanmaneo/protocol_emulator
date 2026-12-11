@@ -1,0 +1,123 @@
+# Full-brick physical progress — 2026-12-11
+
+**Not signoff:** the full brick still has no routed DRC/LVS or Tiny Tapeout precheck pass.
+No SRAM capacity, bridge/eTPU count, clock target, die size or checker was reduced to obtain
+these results. The U-shaped CPU and four rotated reusable bridge/eTPU macros remain unbuilt.
+
+## Production submission integration
+
+Fresh `scripts/tt_precheck.sh build` attempts exposed two integration gaps before placement:
+
+1. `target/tt-build-cur`: Verilator `MODMISSING` for `RM_IHPSG13_1P_64x16_c2`.
+   The submission config had no SRAM `MACROS` declaration, although the RTL instantiated it.
+2. `target/tt-build-cur2`: after adding the macro views, lint and synthesis passed, but
+   `OpenROAD.GeneratePDN` failed with `PDN-0235`: all four SRAMs were unplaced.
+
+`tiny_tapeout/src/config.json` now declares portable PDK GDS/LEF/liberty views, a local
+port-only lint/synthesis blackbox, all four explicit SRAM placements, both SRAM power-pin
+connections, and a multilayer grid with 20 µm horizontal pitch. Core rings remain disabled;
+multilayer connectivity and ring generation are separate controls. The four 64×16 SRAMs
+still provide **256 words per brick**. Their placements are provisional SRAM locations,
+not hardened bridge outlines or evidence of the required rotations.
+
+The local build wrapper's default venv was broken. These attempts used:
+
+```sh
+TT_VENV_DIR=target/tt-venv-retry-2 TT_BUILD_DIR=target/tt-build-cur scripts/tt_precheck.sh build
+TT_VENV_DIR=target/tt-venv-retry-2 TT_BUILD_DIR=target/tt-build-cur2 scripts/tt_precheck.sh build
+```
+
+Both are failed historical attempts, not commands that now reproduce their earlier errors.
+Build directories are preserved; use a fresh `TT_BUILD_DIR` for another complete build.
+
+## Production-top state replays
+
+To avoid repeating unchanged synthesis, the final config was merged with TT's generated
+8×4 die and pin-template config and replayed from the completed
+`target/tt-build-cur2/runs/wokwi/16-odb-setpowerconnections/state_out.json`.
+All 22 production `.sv` sources were compared byte-for-byte against that build's copies:
+unchanged. This is the production `tt_um_protocol_emulator`, **not** diagnostic `br_stage`.
+The existing uncommitted `pdn_regions.tcl` CPU rectangle is also used; it is not a U.
+
+Resolved config: `target/tmp/tt-production-check/config.json`.
+LibreLane image: `ghcr.io/librelane/librelane:3.1.0.dev8`; PDK:
+`e73adb4045731ddec21634146d536380057f6a26`, `ihp-sg13cmos5l`.
+Each invocation was limited to four CPUs, 16 GiB and 1,200 seconds, with no concurrent heavy
+EDA job. No invocation below timed out.
+
+Paths below are under `target/tmp/tt-production-check/runs/`:
+
+| Run | Range / result | Reported evidence |
+| --- | --- | --- |
+| `PDN_1` | `Odb.ManualMacroPlacement` → `Checker.PowerGridViolations`: **passed** | 4 SRAM macros; grid violations = 0, including VPWR = 0 and VGND = 0 |
+| `PLACE_1` | `OpenROAD.STAMidPNR` → `OpenROAD.DetailedPlacement`: **passed** | `design__violations=0`; inherited grid count = 0; instance area 896,137 µm² |
+| `CTS_1` | Stock CTS: **failed** | DPL-0033; 25 overlaps and 25 padding violations |
+| `CTS_DIAMOND_1` | Diamond CTS: **passed**; following timing repair: **failed** | CTS placement violations = 0; post-CTS repair inserts 7,472 hold buffers, then DPL-0036 on 1,091 instances |
+
+The diamond replay changes only the detailed-placement algorithm at DPL-capable Tcl steps:
+`detailed_placement` is forwarded with `-use_diamond_legalizer`. It does not disable
+`check_placement`, suppress violations, alter RTL, or invent new timing exceptions. The
+experimental runner is retained at `target/tmp/tt-production-check/diamond.py`; it is **not**
+selected by the production TT flow or committed as its solution.
+
+After diamond CTS, the **recomputed nominal-corner** estimated setup worst slack was
++0.108185 ns and hold worst slack was −0.424454 ns. This is pre-routing timing, **not timing
+closure**. Some fast/slow values in the same state are inherited from earlier steps and must
+not be presented as fresh post-CTS corner results. Failed post-CTS repair reports 86.4319%
+pre-DPL utilization after its buffer insertion; no successful repaired placement exists.
+
+Artifact SHA-256 (artifacts are gitignored and local):
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Resolved config | `2269e2a104db1e68f7d7450e527b078639e499d64c9e735b1fb6b1ad91490ae2` |
+| `PDN_1/14-checker-powergridviolations/state_out.json` | `9fb7af96efa5825c22a5cfeeaa8845348fb0d368d6e79aa4108ccb8462095eaa` |
+| `PLACE_1/04-openroad-detailedplacement/state_out.json` | `24ff9c0e6e647f99f1f01d1f5718448db57beeeff77c63691f0adc8b426d6b1b` |
+| `CTS_DIAMOND_1/02-openroad-stamidpnr-1/state_out.json` | `29a222a97838c40e9f00f34a58df100644e321d8244f49f36aa5a3948249c28f` |
+
+`flow.log`, per-step logs/configs/states and top-level run logs are retained beside these
+artifacts. These partial replays do not create a submission or allow running precheck.
+
+## Reusable block pin planning
+
+[`scripts/librelane/rotatable/`](../scripts/librelane/rotatable/README.md) adds opt-in bridge
+and `etpu_dual` pin configs, exact-once coverage checks and rotation tables. It covers 125
+bridge and 114 eTPU non-power pins. The checks report, rather than change, six labelled
+endpoint differences between current production wiring and the selected rotation convention.
+Changing those connections affects operand-port selection/client identity and needs coordinated
+RTL/model/test updates; the new configs are not silently enabled in production.
+
+A fresh standalone bridge run used the existing 290×401.4 µm outline and 64×16 SRAM with only
+its IO pin-order config changed to `rotatable/bridge_pins.cfg`. Scratch is under
+`target/tmp/rotatable-bridge/`; the resolved config SHA-256 is
+`438a61e0197060f7a30d2f7788224f3a14d5ae074f20516b1339de494cc389ef`.
+Both jobs were limited to four CPUs, 12 GiB and 1,200 seconds; neither timed out.
+
+- `BRIDGE_ROT_1`: lint, synthesis, PDN, placement and CTS completed, but post-CTS timing repair
+  failed DPL-0033 (six overlaps and six padding violations).
+- `BRIDGE_ROT_DIAMOND_1`: replay from the first run's post-CTS timing state, with diamond
+  legalization. Repair inserted 637 hold buffers; legalization failed DPL-0036 on 78 instances.
+
+**The changed-pin bridge has not passed routing, DRC or LVS.** This result does not establish
+whether four rotated bridge/eTPU macros fit. It is not a reason to reduce SRAM capacity or
+withdraw the rotation requirement.
+
+## Regressions and next physical work
+
+CI now runs the lightweight contracts:
+
+```sh
+python3 -B -m unittest discover -s test -p test_physical_config.py -v
+python3 -B -m unittest discover -s scripts/librelane/rotatable -p 'test_*.py' -v
+```
+
+Locally: 34 SRAM-config tests and 29 rotation tests pass, including mutation checks.
+Without a local PDK or old macro LEFs, only the explicitly optional inventory checks skip.
+These are static/configuration guards, not replacements for PDN, placement or signoff.
+
+The immediate physical blocker is legalizing the repaired clocked design, including the
+thousands of inserted hold buffers—not the already-corrected missing SRAM declaration or
+placement. Rework reusable block placement/clocking and legalizer capacity from the saved
+states before another full-chip routing attempt. Preserve all four bridges/eTPUs and 256
+SRAM words. Rotated macro integration, the centred U-shaped CPU, timing closure, routing,
+DRC/LVS and precheck still require actual passing runs.

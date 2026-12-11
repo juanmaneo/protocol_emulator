@@ -64,7 +64,7 @@ it passes the flow checks at 85% placement density is not yet established; see [
 | Software model | Rust | Reference model for the tests and scripts | Yes (`protocol_emulator --brick`) |
 | Transaction-level model | SystemC | C++23 model and testbench on SystemC | Yes (`--brick`) |
 | Production RTL | SystemVerilog | Target for the ASIC flow | Yes (`rtl/br_brick.sv`) |
-| Alternate RTL | Veryl | Generated translation of the brick; functional equivalence not established | Yes (`veryl/src/br_brick.veryl`) |
+| Alternate RTL | Veryl | Generated brick; directed cycle-accurate comparison with SystemVerilog | Yes (`veryl/src/br_brick.veryl`) |
 | Alternate RTL | Spade | Generated ALU slice, SRAM and instruction memory bank; incomplete | No |
 | Verification / experiments | Hardcaml (OCaml) | Typed hardware description, fun and extra checks | Yes (`hardcaml_emulator --brick`) |
 
@@ -73,8 +73,11 @@ The Rust, OCaml, Hardcaml and SystemC models and the SystemVerilog core implemen
 lists the checks.
 
 Veryl and Spade are HDLs written in Rust. The OCaml transpiler (`ocaml/transpiler`) emits them
-from a bounded SystemVerilog subset. The Veryl sources cover the full brick. Compiling and linting
-it do not establish functional equivalence to the SystemVerilog brick. Spade is incomplete: it
+from a bounded SystemVerilog subset. The Veryl sources cover the full brick.
+`scripts/test_veryl_brick.sh` compares eight directed full-brick cases with SystemVerilog,
+including caches, eFPGA configuration and every eTPU operand port: 11,712 paired cycles, with
+three injected mutations detected. This is simulation regression, not formal equivalence or
+physical signoff; see [the limits](veryl/test/README.md#limits). Spade is incomplete: it
 covers the ALU slice and two leaf memories, not the full core or brick. The verification write-up
 reports an exhaustive 4,096-input comparison of the Spade ALU with SystemVerilog, and directed and
 randomized simulations of the memories with known controls and addresses.
@@ -118,6 +121,8 @@ and every check is listed in [docs/verification.md](docs/verification.md).
   and four eFPGA bridges) and how bricks join.
   - [docs/brick_model.md](docs/brick_model.md): the Rust model of the full brick, and its differences from the RTL (section 9).
 - [docs/development.md](docs/development.md): dev image, pinned tool versions and the Tiny Tapeout flow.
+- [docs/physical_progress.md](docs/physical_progress.md): current production-top PDN/placement evidence,
+  failed CTS/repair trials and remaining signoff blockers.
 - [tiny_tapeout/docs/info.md](tiny_tapeout/docs/info.md): the Tiny Tapeout datasheet.
 
 ## Status

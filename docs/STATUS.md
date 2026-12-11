@@ -34,6 +34,14 @@ Labels used below:
   non-compass standard-cell fences, not rotated reusable macros, and has not run CTS/routing or
   signoff. It does not replace the submission or prove the required U-shaped/rotated floorplan.
   See [staged results](../scripts/librelane/staged/RESULTS.md).
+- **Production-top integration (2026-12-11):** fresh Tiny Tapeout builds exposed a missing SRAM
+  macro declaration, then four unplaced SRAMs. The config now supplies the macro views, four
+  placements and multilayer PDN. Saved-state replays on the unchanged production RTL pass
+  power-grid checks (both supplies zero) and detailed placement (zero violations). Stock CTS
+  still fails DPL-0033; diamond CTS passes placement but post-CTS repair inserts 7,472 hold buffers
+  and fails DPL-0036. A changed-pin standalone bridge also fails post-CTS legalization. Neither
+  new path reaches routing, DRC, LVS or precheck. See [physical progress](physical_progress.md)
+  for run paths, hashes, timing qualifications and limits.
 - Only the bridge (`br_bridge_A7`) and the CPU and eTPU runs have place-and-route figures; see
   [architecture.md](architecture.md#area).
 
@@ -76,14 +84,14 @@ Labels used below:
   calculations are not predictions; details are in [architecture.md](architecture.md#area) and
   [verification.md](verification.md#fabric-with-the-sram-macro).
 - **USB.** Stops at the USB 1.1 low-speed ACK waveform, with logic levels only. See [protocols.md](protocols.md#usb-11-low-speed-ack).
-- **Alternate RTL.** Generated Veryl covers the full brick. Its compile and lint gate
-  (`scripts/hdl_check.sh`) was not run in this checkout, and compiling or linting does not establish
-  functional equivalence to the SystemVerilog brick. Spade covers only the ALU slice, the SRAM and
-  the instruction memory bank, not the full core or brick. The verification write-up reports an
-  exhaustive 4,096-input Spade-ALU comparison with SystemVerilog and directed and randomized memory
-  simulations with known controls and addresses; neither was re-run here. The OCaml transpiler lowers
-  a bounded subset; see [verification.md](verification.md#ocaml-systemverilog-transpiler) for checks
-  and limits.
+- **Alternate RTL.** Generated Veryl covers the full brick. Compile/lint and parameter checks
+  passed on 2026-12-11. The new `scripts/test_veryl_brick.sh` also passes eight directed full-brick
+  cases (11,712 paired cycles), exact four-state traces and independent expected-result checks;
+  three injected CPU/eFPGA/eTPU mutations are detected. This is simulation regression, not formal
+  equivalence or physical signoff; see [its limits](../veryl/test/README.md#limits). Veryl formatter
+  drift remains. Spade is still not a full core or brick: it covers the ALU and two leaf memories.
+  The 4,096-input ALU comparison and 21 seeded memory runs were rerun successfully. The OCaml
+  transpiler lowers a bounded subset; see [verification.md](verification.md#ocaml-systemverilog-transpiler).
 - **Open design work.** The Matriochki join between bricks is not designed. Remaining integration
   work includes the brick-level eFPGA pin/bus mapping, closing place and route of the full brick (see
   Summary), and the physical floorplan requirement above.
@@ -138,8 +146,9 @@ The items below are open choices; fixed constraints are noted where relevant. Th
 - **Snoop wires.** How they are routed from the bridges to the CPUs.
 - **eTPU throughput.** The unpipelined port sustains at most one STREAM every four cycles without
   contention. Whether that is enough or the port needs further pipelining remains open.
-- **Bridge count and density.** The current target is 85% placement density; whether to reduce
-  `N_LUT` or the number of bridges is open.
+- **Bridge count and density.** Four bridges, four eTPUs and 256 SRAM words are fixed requirements.
+  The current placement-density target is 85%; improve block shape, clocking, placement and routing
+  rather than silently reducing those resources.
 - **Bridge and corner shape.** The bridge outline and rotations that let an eTPU fit each corner. The
   old 290 × 401.4 µm outline makes landscape corners incompatible with an eTPU rotated 90 or 270
   degrees. An alternative shape is under investigation.
