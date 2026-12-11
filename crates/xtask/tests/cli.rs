@@ -8,6 +8,7 @@
 
 use std::process::{Command, Output};
 
+use xtask::diff_traces::DEFAULT_CYCLES;
 use xtask::{Task, USAGE};
 
 /// Turns the string slices of a test into the owned arguments that `Task::parse` takes.
@@ -32,6 +33,18 @@ fn each_command_name_selects_its_task() {
         Task::parse(&words(&["examples"])),
         Some(Task::Examples(Vec::new()))
     );
+    assert_eq!(
+        Task::parse(&words(&["diff-traces"])),
+        Some(Task::DiffTraces(DEFAULT_CYCLES.to_owned()))
+    );
+}
+
+#[test]
+fn diff_traces_takes_one_optional_cycle_count() {
+    assert_eq!(
+        Task::parse(&words(&["diff-traces", "5000"])),
+        Some(Task::DiffTraces("5000".to_owned()))
+    );
 }
 
 #[test]
@@ -50,11 +63,18 @@ fn unknown_names_and_extra_arguments_select_no_task() {
     assert_eq!(Task::parse(&words(&["coverage", "now"])), None);
     assert_eq!(Task::parse(&words(&["fpga", "spi_master"])), None);
     assert_eq!(Task::parse(&words(&["cleanup", "--force"])), None);
+    assert_eq!(Task::parse(&words(&["diff-traces", "1", "2"])), None);
 }
 
 #[test]
 fn usage_lists_every_command() {
-    for name in ["coverage", "examples [name...]", "fpga", "cleanup"] {
+    for name in [
+        "coverage",
+        "examples [name...]",
+        "fpga",
+        "cleanup",
+        "diff-traces [cycles]",
+    ] {
         assert!(USAGE.contains(name), "usage lacks {name}");
     }
 }

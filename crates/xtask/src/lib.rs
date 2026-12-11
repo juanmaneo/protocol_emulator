@@ -17,6 +17,10 @@
 //! The `cleanup` task deletes the `bisect*.coverage` files that bisect_ppx leaves behind when
 //! an instrumented OCaml binary runs. It searches the whole repository except `.git`, because
 //! `scripts/coverage_ocaml.sh` writes those files under `target/`.
+//!
+//! The `diff-traces [cycles]` task rebuilds the Rust, OCaml, Hardcaml and SystemC models and checks
+//! that the other three agree with the Rust model on every example without LD or ST. Its logic is
+//! in `diff_traces.rs`.
 
 use std::env;
 use std::fmt::Write as _;
@@ -29,12 +33,15 @@ use anyhow::{Context, Result, bail};
 use protocol_emulator::asm::{Assembled, assemble};
 use protocol_emulator::isa::{IMEM_WORDS, NOP_WORD};
 
+pub mod diff_traces;
+
 /// Lists every task on its own line, so a mistyped command shows what can be run.
 pub const USAGE: &str = "usage: cargo xtask <command>
   coverage             100% line, region and function coverage of the Rust crate
   examples [name...]   assemble examples/<name>.asm into examples/<name>.hex
   fpga                 assemble examples/spi_master.asm into target/fpga/spi_master_rom.sv
-  cleanup              delete the bisect*.coverage files left by OCaml runs";
+  cleanup              delete the bisect*.coverage files left by OCaml runs
+  diff-traces [cycles] compare the four models on examples/*.hex (default 200 cycles)";
 /// Names the crate whose coverage is measured. xtask is tooling, so it is left out.
 const COVERED_PACKAGE: &str = "protocol_emulator";
 /// Holds the sources of the measured crate, relative to the repository root. The coverage gate
@@ -60,17 +67,26 @@ pub enum Task {
     Fpga,
     /// Deletes the bisect coverage files that instrumented OCaml runs leave behind.
     Cleanup,
+    /// Compares the software models on every example program for the given cycle count.
+    DiffTraces(String),
 }
 
 impl Task {
     /// Reads the task from the arguments after the program name. Returns `None` when the arguments
-    /// name no task, so the caller prints the usage. Only `examples` takes arguments.
+    /// name no task, so the caller prints the usage. `examples` takes any number of names, and
+    /// `diff-traces` takes one optional cycle count.
     pub fn parse(args: &[String]) -> Option<Self> {
         match args.split_first() {
             Some((task, [])) if task == "coverage" => Some(Self::Coverage),
             Some((task, names)) if task == "examples" => Some(Self::Examples(names.to_vec())),
             Some((task, [])) if task == "fpga" => Some(Self::Fpga),
             Some((task, [])) if task == "cleanup" => Some(Self::Cleanup),
+            Some((task, [])) if task == "diff-traces" => {
+                Some(Self::DiffTraces(diff_traces::DEFAULT_CYCLES.to_owned()))
+            }
+            Some((task, [cycles])) if task == "diff-traces" => {
+                Some(Self::DiffTraces(cycles.clone()))
+            }
             _ => None,
         }
     }
@@ -82,6 +98,7 @@ impl Task {
             Self::Examples(names) => examples(root, names),
             Self::Fpga => fpga(root),
             Self::Cleanup => cleanup(root),
+            Self::DiffTraces(cycles) => diff_traces::run(root, cycles),
         }
     }
 }
