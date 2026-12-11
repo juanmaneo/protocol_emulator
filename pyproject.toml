@@ -14,6 +14,7 @@ convention = "pep257"
 
 [tool.ruff.lint.per-file-ignores]
 "test/**" = ["S101", "D", "PLR2004"]
+"scripts/librelane/rotatable/test_validate.py" = ["S101", "D", "PLR2004"]
 
 [tool.mypy]
 strict = true
