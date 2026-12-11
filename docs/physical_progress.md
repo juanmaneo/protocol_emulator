@@ -80,6 +80,15 @@ artifacts. These partial replays do not create a submission or allow running pre
 
 ## Reusable block pin planning
 
+A fresh production-configuration bridge hardening run `BRIDGE_PROD_1` (2026-12-12) completed the
+full flow at 10.4 ns on the committed 500 x 510 µm outline with one real 64 x 16 SRAM macro and
+the production `br_bridge_pins.cfg` pin order: slow-corner setup +0.388 ns and hold +0.677 ns
+with zero setup and hold violations, 0 routing DRC, 0 Magic DRC, 0 KLayout DRC, 0 LVS
+differences and 0 antenna violations, 74,733.3 µm² stdcell area. Together with `ETPU_DUAL_S1_1`
+this gives the first measured timing-clean, signoff-clean bridge and eTPU macro records in this
+checkout. Neither is the rotation-pin variant: the changed-pin rotation mapping still needs the
+coordinated RTL/model/test validation described below.
+
 [`scripts/librelane/rotatable/`](../scripts/librelane/rotatable/README.md) adds opt-in bridge
 and `etpu_dual` pin configs, exact-once coverage checks and rotation tables. It covers 125
 bridge and 114 eTPU non-power pins. The checks report, rather than change, six labelled
