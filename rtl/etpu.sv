@@ -73,15 +73,25 @@ module etpu #(
   // An INT8 x INT8 product lies between -16256 and 16384, so it fits in 16 bits. An accumulator
   // narrower than 16 bits keeps only the low ACC_W bits of a product, which is the same modulo
   // 2^ACC_W, so the products are formed at min(ACC_W, 16) bits and every product bit is used. The
-  // sums are formed at ACC_W bits, which makes the accumulators wrap modulo 2^ACC_W.
+  // two products and the accumulator are carry-save compressed before one ACC_W-bit addition. This
+  // avoids serial carry-propagate additions and keeps the accumulator modulo 2^ACC_W.
   localparam int PROD_W = ACC_W < 16 ? ACC_W : 16;
 
   for (genvar r = 0; r < 2; r++) begin : g_row
     logic signed [PROD_W-1:0] prod0;
     logic signed [PROD_W-1:0] prod1;
+    logic [ACC_W-1:0]         prod0_ext;
+    logic [ACC_W-1:0]         prod1_ext;
+    logic [ACC_W-1:0]         csa_sum;
+    logic [ACC_W-1:0]         csa_carry;
     assign prod0 = PROD_W'(signed'(weight[r][0])) * PROD_W'(signed'(act0));
     assign prod1 = PROD_W'(signed'(weight[r][1])) * PROD_W'(signed'(act1));
-    assign acc_next[r] = acc[r] + ACC_W'(prod0) + ACC_W'(prod1);
+    assign prod0_ext = ACC_W'(prod0);
+    assign prod1_ext = ACC_W'(prod1);
+    assign csa_sum = acc[r] ^ prod0_ext ^ prod1_ext;
+    assign csa_carry =
+        ((acc[r] & prod0_ext) | (acc[r] & prod1_ext) | (prod0_ext & prod1_ext)) << 1;
+    assign acc_next[r] = csa_sum + csa_carry;
   end
 
   assign acc_read = acc[read_row];

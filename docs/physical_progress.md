@@ -102,6 +102,24 @@ Both jobs were limited to four CPUs, 12 GiB and 1,200 seconds; neither timed out
 whether four rotated bridge/eTPU macros fit. It is not a reason to reduce SRAM capacity or
 withdraw the rotation requirement.
 
+## eTPU MAC timing iterations
+
+Three complete `etpu_dual` hardening runs used the same 10.4 ns SDC, pin-order configuration,
+65% core utilization target and PDK. All completed antenna, LVS and DRC checks; all still fail
+slow-corner setup, so none is a timing-clean macro.
+
+| Run | MAC implementation | Slow-corner setup WNS | Stdcell area |
+| --- | --- | ---: | ---: |
+| `ETPU_DUAL_UTIL65_SDC1` | Original serial `acc + prod0 + prod1` | −1.192352 ns | 90,560.3 µm² |
+| `ETPU_DUAL_DOT17_1` | 17-bit product sum, then accumulator add | −1.665329 ns | 87,720.8 µm² |
+| `ETPU_DUAL_CSA_1` | Carry-save compression, then one accumulator add | −0.989927 ns | 89,012.6 µm² |
+
+The carry-save form is the best measured version so far and preserves the cycle-level arithmetic, but
+still misses setup by about 0.99 ns. The worst path remains from the registered activation `act1`
+through the MAC into an accumulator. Rust model tests, Verilator lint, Yosys synthesis/check, and
+Icarus traces at 24- and 32-bit accumulator widths pass for this RTL. Full-chip timing is not
+established by these standalone macro runs.
+
 ## Regressions and next physical work
 
 CI now runs the lightweight contracts:
@@ -115,9 +133,8 @@ Locally: 34 SRAM-config tests and 29 rotation tests pass, including mutation che
 Without a local PDK or old macro LEFs, only the explicitly optional inventory checks skip.
 These are static/configuration guards, not replacements for PDN, placement or signoff.
 
-The immediate physical blocker is legalizing the repaired clocked design, including the
-thousands of inserted hold buffers—not the already-corrected missing SRAM declaration or
-placement. Rework reusable block placement/clocking and legalizer capacity from the saved
-states before another full-chip routing attempt. Preserve all four bridges/eTPUs and 256
-SRAM words. Rotated macro integration, the centred U-shaped CPU, timing closure, routing,
-DRC/LVS and precheck still require actual passing runs.
+Physical closure has multiple blockers: the full top's repaired clock placement still cannot be
+legalized after thousands of inserted hold buffers, and the standalone eTPU still misses slow-corner
+setup. Rework the eTPU MAC critical path and the full-top clock/placement flow before another full-chip
+routing attempt. Preserve all four bridges/eTPUs and 256 SRAM words. Rotated macro integration, the
+centred U-shaped CPU, timing closure, routing, DRC/LVS and precheck still require actual passing runs.
