@@ -106,8 +106,18 @@ withdraw the rotation requirement.
 
 Six complete `etpu_dual` hardening runs used the same 10.4 ns SDC, pin-order configuration,
 PDK and 65% core utilization target. The `PL80` run changed only global-placement target density
-from 85% to 80%. All completed antenna, LVS and DRC checks; all still fail slow-corner setup, so none
-is a timing-clean macro.
+from 85% to 80%. All completed antenna, LVS and DRC checks; the first five still fail slow-corner
+setup, so none of those is a timing-clean macro.
+
+The seventh run, `ETPU_DUAL_S1_1`, used the two-stage MAC now committed in `rtl/etpu.sv`: the
+STREAM clock registers the four products and the next clock adds them into the accumulators, so
+no clock carries both the multipliers and the accumulator adder. A READ that lands on the
+completing clock returns the completing value through one registered mux on `out_data`, so the
+cycle behavior is unchanged and the port needs no extra wait state. It closed slow-corner setup
+at +1.672 ns with zero setup and hold violations, routed with 0 routing DRC, 0 Magic DRC, 0
+KLayout DRC, 0 LVS differences and 0 antenna violations. It is the first timing-clean,
+DRC/LVS-clean `etpu_dual` macro at the 10.4 ns target, and the Rust, OCaml and SystemC models
+mirror it cycle for cycle.
 
 | Run | MAC implementation/configuration | Slow-corner setup WNS | Stdcell area |
 | --- | --- | ---: | ---: |
@@ -117,6 +127,7 @@ is a timing-clean macro.
 | `ETPU_DUAL_ACT1LANE_1` | Duplicated activation-high registers per row | −1.632508 ns | 91,035.7 µm² |
 | `ETPU_DUAL_PL80_1` | Carry-save RTL, placement target density 80% | −1.104926 ns | 88,994.5 µm² |
 | `ETPU_DUAL_BOOTH_1` | Explicit radix-4 Booth recoding plus carry-save tree (reverted) | −1.668898 ns | 101,383 µm² |
+| `ETPU_DUAL_S1_1` | Two-stage MAC: products registered one clock after STREAM, added next clock | **+1.672 ns** | 92,888.2 µm² |
 
 The Booth recoding experiment was reverted from `rtl/etpu.sv` after its run: it was both slower
 (WNS −1.668898 ns, worst path registered `act1`/`act0` rows into an accumulator) and ~12 µm² larger
@@ -138,8 +149,10 @@ Locally: 34 SRAM-config tests and 29 rotation tests pass, including mutation che
 Without a local PDK or old macro LEFs, only the explicitly optional inventory checks skip.
 These are static/configuration guards, not replacements for PDN, placement or signoff.
 
-Physical closure has multiple blockers: the full top's repaired clock placement still cannot be
-legalized after thousands of inserted hold buffers, and the standalone eTPU still misses slow-corner
-setup. Rework the eTPU MAC critical path and the full-top clock/placement flow before another full-chip
-routing attempt. Preserve all four bridges/eTPUs and 256 SRAM words. Rotated macro integration, the
-centred U-shaped CPU, timing closure, routing, DRC/LVS and precheck still require actual passing runs.
+Physical closure has two remaining blockers: the full top's repaired clock placement still cannot
+be legalized after thousands of inserted hold buffers, and the rotated reusable bridge macro has
+no routing or signoff pass. The standalone eTPU setup blocker is closed: `ETPU_DUAL_S1_1` closed
+slow-corner setup at the 10.4 ns target with clean DRC, LVS and antenna. Rework the full-top
+clock/placement flow and harden the bridge macro before another full-chip routing attempt.
+Preserve all four bridges/eTPUs and 256 SRAM words. Rotated macro integration, the centred
+U-shaped CPU, full-top routing, DRC/LVS and precheck still require actual passing runs.
