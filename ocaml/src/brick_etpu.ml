@@ -19,6 +19,10 @@ type matrix = {
   mutable pending : op;
   weights : int array array;
   acc : int array;
+  (* Registered products of the stream in flight, one per row, low operand first. The MAC
+     completes on the step after the stream, as the RTL's stage-1 registers do. *)
+  s1 : int array array;
+  mutable s1_valid : bool;
   mutable load_row : int;
   mutable read_row : int;
   mutable out : output;
@@ -29,6 +33,8 @@ let new_matrix () =
     pending = Nop;
     weights = Array.make_matrix dim dim 0;
     acc = Array.make dim 0;
+    s1 = Array.make_matrix dim dim 0;
+    s1_valid = false;
     load_row = 0;
     read_row = 0;
     out = { valid = false; data = 0 };
@@ -40,26 +46,40 @@ let signed8 byte = if byte >= 128 then byte - 256 else byte
 let wrap32 value = ((value + 0x80000000) land 0xFFFFFFFF) - 0x80000000
 
 (* Applies the operation presented on the last clock, and presents [op] for the next one. The
-   output reflects the operation of the clock before, so a READ is visible two clocks later. *)
+   output reflects the operation of the clock before, so a READ is visible two clocks later. The
+   MAC is two-stage, as in rtl/etpu.sv: a STREAM registers its products on the step it applies and
+   adds them into the accumulators on the next step, and a READ that lands on that completing step
+   returns the completing value. *)
 let matrix_step m op =
   let applied = m.pending in
   m.pending <- op;
   m.out <- { m.out with valid = false };
+  let mac_busy = m.s1_valid in
+  (* Stage 2 value: the sums the completing step stores into the accumulators. Computed before any
+     write so a READ on this step sees the value that the step itself stores. *)
+  let mac_value = Array.init dim (fun r -> wrap32 (m.acc.(r) + m.s1.(r).(0) + m.s1.(r).(1))) in
+  if mac_busy then m.acc <- mac_value;
   match applied with
   | Nop -> ()
   | Load word ->
       m.weights.(m.load_row) <- [| signed8 (word land 0xFF); signed8 (word lsr 8) |];
       m.load_row <- (m.load_row + 1) mod dim
   | Stream word ->
+      (* Stage 1: register the products; the MAC completes on the next step. *)
       let a0 = signed8 (word land 0xFF) and a1 = signed8 (word lsr 8) in
       Array.iteri
         (fun r row ->
-          m.acc.(r) <- wrap32 (m.acc.(r) + (row.(0) * a0) + (row.(1) * a1)))
+          m.s1.(r).(0) <- wrap32 (row.(0) * a0);
+          m.s1.(r).(1) <- wrap32 (row.(1) * a1))
         m.weights
   | Read ->
-      m.out <- { valid = true; data = max 0 m.acc.(m.read_row) };
+      let value = if mac_busy then mac_value.(m.read_row) else m.acc.(m.read_row) in
+      m.out <- { valid = true; data = max 0 value };
       m.read_row <- (m.read_row + 1) mod dim;
-      if m.read_row = 0 then Array.fill m.acc 0 dim 0
+      if m.read_row = 0 then Array.fill m.acc 0 dim 0;
+  (* The MAC is busy only on the step after the STREAM that registered its products, exactly as the
+     RTL clears its stage-1 valid every clock without a STREAM. *)
+  m.s1_valid <- (match applied with Stream _ -> true | _ -> false)
 
 type state =
   | Idle

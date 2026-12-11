@@ -452,6 +452,16 @@ The fallback SDC gives every input a 4 ns delay, so the worst setup path is an i
 the accumulator, not a register-to-register path. It runs `op_data`, the multiplier, the adder
 and the accumulator in one cycle.
 
+Since that run, the MAC in `rtl/etpu.sv` changed twice with complete `etpu_dual` hardening runs
+recorded in [physical progress](physical_progress.md): the carry-save compression (six runs,
+best slow-corner setup −0.989927 ns, all DRC/LVS/antenna clean, one also fully routed with 0
+routing DRC and 0 LVS differences) and a two-stage form that registers the products and adds
+them into the accumulators on the next clock. The two-stage form exists so no clock carries both
+the multipliers and the accumulator adder; the models in `crates/etpu`, `ocaml/src/brick_etpu.ml`
+and `systemc/include/pe/etpu.h` mirror it cycle for cycle, and a READ that lands on the
+completing clock returns the completing value through one mux on `out_data`. The two-stage form
+has no hardening run yet.
+
 ## Tiny Tapeout
 
 The latest production-top partial runs (2026-12-11) and the corrected SRAM macro integration

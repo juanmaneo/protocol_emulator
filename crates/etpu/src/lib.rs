@@ -65,15 +65,20 @@ pub struct Output {
     pub data: u32,
 }
 
-/// Holds the state of the unit: the weights, the accumulators, the operation waiting on the port
-/// and the output registers. `Default` is the power-on state at `DEFAULT_ACC_W`, with every weight
-/// and accumulator at zero.
+/// Holds the state of the unit: the weights, the accumulators, the operation waiting on the port,
+/// the products of a STREAM whose MAC completes on the next step, and the output registers.
+/// `Default` is the power-on state at `DEFAULT_ACC_W`, with every weight and accumulator at zero.
 #[derive(Clone, Debug)]
 pub struct Etpu {
     acc_w: u32,
     pending: Op,
     weights: [[i8; DIM]; DIM],
     acc: [i32; DIM],
+    /// Registered products of the stream in flight: one per row, low operand word first. The MAC
+    /// completes on the step after the stream, which is what the RTL's stage-1 registers hold.
+    s1: [[i32; DIM]; DIM],
+    /// Whether `s1` holds the products of the previous step's STREAM.
+    s1_valid: bool,
     load_row: usize,
     read_row: usize,
     out: Output,
@@ -86,6 +91,8 @@ impl Default for Etpu {
             pending: Op::Nop,
             weights: [[0; DIM]; DIM],
             acc: [0; DIM],
+            s1: [[0; DIM]; DIM],
+            s1_valid: false,
             load_row: 0,
             read_row: 0,
             out: Output::default(),
@@ -124,10 +131,26 @@ impl Etpu {
     /// Advances the unit by one clock with `op` on the port, and returns the output registers after
     /// that edge. The operation takes effect on the following clock, so the output returned here
     /// reflects the operation presented on the clock before. Accumulator arithmetic wraps modulo
-    /// 2^acc_w.
+    /// 2^acc_w. The MAC is two-stage, as in `rtl/etpu.sv`: a STREAM registers its products on the
+    /// step it applies and adds them into the accumulators on the next step, and a READ that lands
+    /// on that completing step returns the completing value.
     pub fn step(&mut self, op: Op) -> Output {
         let applied = std::mem::replace(&mut self.pending, op);
         self.out.valid = false;
+        let mac_busy = self.s1_valid;
+        // Stage 2 value: the sums the completing step adds into the accumulators. Computed before
+        // any write so a READ on this step sees the value that the step itself stores.
+        let mac_value: [i32; DIM] = std::array::from_fn(|row| {
+            wrap(
+                self.acc[row]
+                    .wrapping_add(self.s1[row][0])
+                    .wrapping_add(self.s1[row][1]),
+                self.acc_w,
+            )
+        });
+        if mac_busy {
+            self.acc = mac_value;
+        }
         match applied {
             Op::Nop => {}
             Op::Load(word) => {
@@ -136,17 +159,23 @@ impl Etpu {
                 self.load_row = (self.load_row + 1) % DIM;
             }
             Op::Stream(word) => {
+                // Stage 1: register the products; the MAC completes on the next step.
                 let [a0, a1] = word.to_le_bytes().map(|byte| i32::from(byte as i8));
-                for (acc, row) in self.acc.iter_mut().zip(self.weights) {
+                for (prod, row) in self.s1.iter_mut().zip(self.weights) {
                     let [w0, w1] = row.map(i32::from);
-                    let sum = acc.wrapping_add(w0 * a0).wrapping_add(w1 * a1);
-                    *acc = wrap(sum, self.acc_w);
+                    prod[0] = wrap(w0 * a0, self.acc_w);
+                    prod[1] = wrap(w1 * a1, self.acc_w);
                 }
             }
             Op::Read => {
+                let value = if mac_busy {
+                    mac_value[self.read_row]
+                } else {
+                    self.acc[self.read_row]
+                };
                 self.out = Output {
                     valid: true,
-                    data: relu(self.acc[self.read_row]),
+                    data: relu(value),
                 };
                 self.read_row = (self.read_row + 1) % DIM;
                 if self.read_row == 0 {
@@ -154,6 +183,9 @@ impl Etpu {
                 }
             }
         }
+        // The MAC is busy only on the step after the STREAM that registered its products, exactly
+        // as the RTL clears its stage-1 valid every clock without a STREAM.
+        self.s1_valid = matches!(applied, Op::Stream(_));
         self.out
     }
 }

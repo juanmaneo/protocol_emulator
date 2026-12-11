@@ -104,7 +104,7 @@ withdraw the rotation requirement.
 
 ## eTPU MAC timing iterations
 
-Five complete `etpu_dual` hardening runs used the same 10.4 ns SDC, pin-order configuration,
+Six complete `etpu_dual` hardening runs used the same 10.4 ns SDC, pin-order configuration,
 PDK and 65% core utilization target. The `PL80` run changed only global-placement target density
 from 85% to 80%. All completed antenna, LVS and DRC checks; all still fail slow-corner setup, so none
 is a timing-clean macro.
@@ -116,13 +116,14 @@ is a timing-clean macro.
 | `ETPU_DUAL_CSA_1` | Carry-save compression, then one accumulator add | −0.989927 ns | 89,012.6 µm² |
 | `ETPU_DUAL_ACT1LANE_1` | Duplicated activation-high registers per row | −1.632508 ns | 91,035.7 µm² |
 | `ETPU_DUAL_PL80_1` | Carry-save RTL, placement target density 80% | −1.104926 ns | 88,994.5 µm² |
+| `ETPU_DUAL_BOOTH_1` | Explicit radix-4 Booth recoding plus carry-save tree (reverted) | −1.668898 ns | 101,383 µm² |
 
-The carry-save form is the best measured version so far and preserves the cycle-level arithmetic, but
-still misses setup by about 0.99 ns. Duplicating activation registers moved the critical path to
-`act0[0]` and worsened timing; lowering global-placement density also worsened WNS. The carry-save
-run's worst path starts at registered activation `act1` and ends in an accumulator. Rust model tests,
-Verilator lint, Yosys synthesis/check, and Icarus traces at 24- and 32-bit accumulator widths pass for
-that RTL. Full-chip timing is not established by these standalone macro runs.
+The Booth recoding experiment was reverted from `rtl/etpu.sv` after its run: it was both slower
+(WNS −1.668898 ns, worst path registered `act1`/`act0` rows into an accumulator) and ~12 µm² larger
+than the carry-save form. Verilator lint, Yosys synthesis/check, Rust model tests and Icarus traces
+at 24- and 32-bit accumulator widths pass for the committed carry-save RTL. The carry-save run's
+worst path starts at registered activation `act1` and ends in an accumulator. Full-chip timing is not
+established by these standalone macro runs.
 
 ## Regressions and next physical work
 

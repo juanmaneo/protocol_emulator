@@ -87,9 +87,12 @@ constexpr std::uint32_t relu(std::uint32_t acc) {
 
 }  // namespace detail
 
-// Models the matrix unit: the weights, the accumulators and the output registers. An operation on
-// the port takes effect on the next clock, because the RTL registers the port on entry. The
-// accumulators wrap modulo 2^32.
+// Models the matrix unit: the weights, the accumulators, the products of a stream whose MAC
+// completes on the next clock, and the output registers. An operation on the port takes effect on
+// the next clock, because the RTL registers the port on entry. The MAC is two-stage, as in
+// rtl/etpu.sv: a STREAM registers its products on the step it applies and adds them into the
+// accumulators on the next step, and a READ that lands on that completing step returns the
+// completing value. The accumulators wrap modulo 2^32.
 class MatrixUnit {
 public:
     // Advances the unit by one clock with `op` on the port, and returns the output registers after
@@ -98,6 +101,16 @@ public:
         const Op applied = pending_;
         pending_ = op;
         out_.valid = false;
+        const bool mac_busy = s1_valid_;
+        // Stage 2 value: the sums the completing step stores into the accumulators. Computed before
+        // any write so a READ on this step sees the value that the step itself stores.
+        std::array<std::uint32_t, kMatrixDim> mac_value{};
+        for (std::size_t row = 0; row < kMatrixDim; ++row) {
+            mac_value.at(row) = acc_.at(row) + s1_.at(row).at(0) + s1_.at(row).at(1);
+        }
+        if (mac_busy) {
+            acc_ = mac_value;
+        }
         switch (applied.kind) {
         case OpKind::Nop:
             break;
@@ -109,32 +122,40 @@ public:
             load_row_ = (load_row_ + 1) % kMatrixDim;
             break;
         case OpKind::Stream:
+            // Stage 1: register the products; the MAC completes on the next clock.
             stream(detail::byte_at(applied.data, 0), detail::byte_at(applied.data, 1));
             break;
         case OpKind::Read:
-            out_ = MatrixOutput{.valid = true, .data = detail::relu(acc_.at(read_row_))};
+            out_ = MatrixOutput{
+                .valid = true,
+                .data = detail::relu(mac_busy ? mac_value.at(read_row_) : acc_.at(read_row_))};
             read_row_ = (read_row_ + 1) % kMatrixDim;
             if (0 == read_row_) {
                 acc_ = {};
             }
             break;
         }
+        // The MAC is busy only on the clock after the STREAM that registered its products, exactly
+        // as the RTL clears its stage-1 valid every clock without a STREAM.
+        s1_valid_ = OpKind::Stream == applied.kind;
         return out_;
     }
 
 private:
-    // Adds one step of both dot products, with the activations `a0` and `a1`, to each accumulator.
+    // Registers one step of products for both rows, with the activations `a0` and `a1`. The
+    // products are signed and held as unsigned words, so the completing add wraps modulo 2^32.
     constexpr void stream(std::int8_t a0, std::int8_t a1) {
         for (std::size_t row = 0; row < kMatrixDim; ++row) {
             const auto& weights = weights_.at(row);
-            // The products are signed and added as unsigned words, so the sum wraps modulo 2^32.
-            acc_.at(row) += static_cast<std::uint32_t>(weights.at(0) * a0) +
-                            static_cast<std::uint32_t>(weights.at(1) * a1);
+            s1_.at(row).at(0) = static_cast<std::uint32_t>(weights.at(0) * a0);
+            s1_.at(row).at(1) = static_cast<std::uint32_t>(weights.at(1) * a1);
         }
     }
 
     std::array<std::array<std::int8_t, kMatrixDim>, kMatrixDim> weights_{};
     std::array<std::uint32_t, kMatrixDim> acc_{};
+    std::array<std::array<std::uint32_t, kMatrixDim>, kMatrixDim> s1_{};
+    bool s1_valid_ = false;
     std::size_t load_row_ = 0;
     std::size_t read_row_ = 0;
     Op pending_{};

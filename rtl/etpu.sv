@@ -15,6 +15,12 @@
 // A READ sampled on edge n shows on out_valid and out_data after edge n+1. op_data must be zero
 // for NOP and READ. The model rejects other words, so the testbench never sends them.
 //
+// The MAC is two-stage so no cycle carries both the multipliers and the accumulator adder: the
+// clock after a STREAM registers the four products, and the next clock adds them into the
+// accumulators. A READ that lands on the completing clock returns the completing value through
+// one extra mux on out_data, so its result is the same word the older one-cycle MAC would have
+// given, and the port needs no extra wait state.
+//
 // The accumulators wrap modulo 2^ACC_W, and the ReLU reads bit ACC_W-1 as the sign. A STREAM adds
 // at most 2^15 in magnitude to a row (two products of -128 x -128). With worst-case operands,
 // 2^(ACC_W-16)-1 STREAMs after a clear cannot wrap, and the next one can: 255 at 24 bits, 65,535
@@ -63,8 +69,14 @@ module etpu #(
 
   logic signed [7:0]     act0;
   logic signed [7:0]     act1;
+  // Stage 1 products, extended to accumulator width, and their registered copy. prod_q holds one
+  // clock of MAC work so no clock carries both the multipliers and the accumulator adder.
+  logic [1:0][1:0][ACC_W-1:0] prod_d;
+  logic [1:0][1:0][ACC_W-1:0] prod_q;
+  logic                        s1_valid;
   logic [1:0][ACC_W-1:0] acc_next;
   logic [ACC_W-1:0]      acc_read;
+  logic [ACC_W-1:0]      read_val;
   logic [31:0]           relu_out;
 
   assign act0 = op_data_reg[7:0];
@@ -80,22 +92,27 @@ module etpu #(
   for (genvar r = 0; r < 2; r++) begin : g_row
     logic signed [PROD_W-1:0] prod0;
     logic signed [PROD_W-1:0] prod1;
-    logic [ACC_W-1:0]         prod0_ext;
-    logic [ACC_W-1:0]         prod1_ext;
     logic [ACC_W-1:0]         csa_sum;
     logic [ACC_W-1:0]         csa_carry;
     assign prod0 = PROD_W'(signed'(weight[r][0])) * PROD_W'(signed'(act0));
     assign prod1 = PROD_W'(signed'(weight[r][1])) * PROD_W'(signed'(act1));
-    assign prod0_ext = ACC_W'(prod0);
-    assign prod1_ext = ACC_W'(prod1);
-    assign csa_sum = acc[r] ^ prod0_ext ^ prod1_ext;
+    assign prod_d[r][0] = ACC_W'(prod0);
+    assign prod_d[r][1] = ACC_W'(prod1);
+    // Stage 2: the carry-save compression reads the registered products, so the clock that adds
+    // them into the accumulator carries no multiplier delay.
+    assign csa_sum = acc[r] ^ prod_q[r][0] ^ prod_q[r][1];
     assign csa_carry =
-        ((acc[r] & prod0_ext) | (acc[r] & prod1_ext) | (prod0_ext & prod1_ext)) << 1;
+        ((acc[r] & prod_q[r][0]) | (acc[r] & prod_q[r][1]) | (prod_q[r][0] & prod_q[r][1])) << 1;
     assign acc_next[r] = csa_sum + csa_carry;
   end
 
+  // A READ on the completing clock returns the stage-2 value instead of the old accumulator. The
+  // select is registered, so the extra mux adds one level after the adder, not a new path.
+  logic read_mac;
+  assign read_mac = (op_reg == OP_READ) && s1_valid;
   assign acc_read = acc[read_row];
-  assign relu_out = acc_read[ACC_W-1] ? 32'd0 : 32'(acc_read);
+  assign read_val = read_mac ? acc_next[read_row] : acc_read;
+  assign relu_out = read_val[ACC_W-1] ? 32'd0 : 32'(read_val);
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -105,24 +122,35 @@ module etpu #(
       read_row <= 1'b0;
       out_valid <= 1'b0;
       out_data <= '0;
+      s1_valid <= 1'b0;
+      prod_q <= '0;
     end else begin
       out_valid <= 1'b0;
+      // Stage 2: one clock after the STREAM registered its products, add them into the
+      // accumulators. This runs every clock s1_valid is high, regardless of the case below.
+      if (s1_valid) acc <= acc_next;
       case (op_reg)
         OP_LOAD: begin
           weight[load_row] <= op_data_reg;
           load_row <= ~load_row;
         end
-        OP_STREAM: begin
-          acc <= acc_next;
-        end
         OP_READ: begin
           out_valid <= 1'b1;
           out_data <= relu_out;
           read_row <= ~read_row;
+          // A third READ one clock after the second would clear over the stage-2 write; the port
+          // never issues one, because it waits for out_valid between READs.
           if (read_row) acc <= '0;
         end
         default: ;
       endcase
+      // Stage 1: register the products on the STREAM clock itself.
+      if (op_reg == OP_STREAM) begin
+        prod_q <= prod_d;
+        s1_valid <= 1'b1;
+      end else begin
+        s1_valid <= 1'b0;
+      end
     end
   end
 endmodule

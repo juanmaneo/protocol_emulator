@@ -65,7 +65,11 @@ Labels used below:
   90 or 270 degrees, per the physical check. It does not rule out all layouts. See
   [architecture.md](architecture.md#physical-floorplan-requirement).
 - **Hardened eTPU.** The standalone `etpu` hardening result predates the current input-register and
-  configurable-accumulator RTL. See [verification.md](verification.md#etpu-hardening).
+  configurable-accumulator RTL. Five `etpu_dual` hardening runs at 10.4 ns passed DRC/LVS/antenna
+  but still miss slow-corner setup by about 0.99 ns with the best MAC (see
+  [physical progress](physical_progress.md)); a two-stage MAC RTL that splits the multiplier from
+  the accumulator adder is implemented in `rtl/etpu.sv` and all four models, but has no hardening
+  run yet. See [verification.md](verification.md#etpu-hardening).
 - **Separate 4-bit CPU module.** There is none in RTL. The split exists only in the datapath of
   `rtl/protocol_emulator.sv`. See [architecture.md](architecture.md#tiny-cpu-as-two-4-bit-cpus).
 - **Carry, zero and flag path.** Its timing in the combined EX cycle is not measured.

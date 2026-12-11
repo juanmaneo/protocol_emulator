@@ -334,8 +334,8 @@ def check_mutations(
         (
             "etpu-mac",
             "etpu.sv",
-            r"(acc_next\[r\]\s*=\s*\(*acc\[r\]\s*)\+",
-            r"\1-",
+            r"always_comb prod_d\[r\]\[1\] = \(cast_signed_ACC_W'\(\(prod1\)\)\);",
+            r"always_comb prod_d[r][1] = (cast_signed_ACC_W'((prod0)));",
         ),
     )
     for mutation in mutations:
