@@ -104,21 +104,25 @@ withdraw the rotation requirement.
 
 ## eTPU MAC timing iterations
 
-Three complete `etpu_dual` hardening runs used the same 10.4 ns SDC, pin-order configuration,
-65% core utilization target and PDK. All completed antenna, LVS and DRC checks; all still fail
-slow-corner setup, so none is a timing-clean macro.
+Five complete `etpu_dual` hardening runs used the same 10.4 ns SDC, pin-order configuration,
+PDK and 65% core utilization target. The `PL80` run changed only global-placement target density
+from 85% to 80%. All completed antenna, LVS and DRC checks; all still fail slow-corner setup, so none
+is a timing-clean macro.
 
-| Run | MAC implementation | Slow-corner setup WNS | Stdcell area |
+| Run | MAC implementation/configuration | Slow-corner setup WNS | Stdcell area |
 | --- | --- | ---: | ---: |
 | `ETPU_DUAL_UTIL65_SDC1` | Original serial `acc + prod0 + prod1` | −1.192352 ns | 90,560.3 µm² |
 | `ETPU_DUAL_DOT17_1` | 17-bit product sum, then accumulator add | −1.665329 ns | 87,720.8 µm² |
 | `ETPU_DUAL_CSA_1` | Carry-save compression, then one accumulator add | −0.989927 ns | 89,012.6 µm² |
+| `ETPU_DUAL_ACT1LANE_1` | Duplicated activation-high registers per row | −1.632508 ns | 91,035.7 µm² |
+| `ETPU_DUAL_PL80_1` | Carry-save RTL, placement target density 80% | −1.104926 ns | 88,994.5 µm² |
 
 The carry-save form is the best measured version so far and preserves the cycle-level arithmetic, but
-still misses setup by about 0.99 ns. The worst path remains from the registered activation `act1`
-through the MAC into an accumulator. Rust model tests, Verilator lint, Yosys synthesis/check, and
-Icarus traces at 24- and 32-bit accumulator widths pass for this RTL. Full-chip timing is not
-established by these standalone macro runs.
+still misses setup by about 0.99 ns. Duplicating activation registers moved the critical path to
+`act0[0]` and worsened timing; lowering global-placement density also worsened WNS. The carry-save
+run's worst path starts at registered activation `act1` and ends in an accumulator. Rust model tests,
+Verilator lint, Yosys synthesis/check, and Icarus traces at 24- and 32-bit accumulator widths pass for
+that RTL. Full-chip timing is not established by these standalone macro runs.
 
 ## Regressions and next physical work
 
