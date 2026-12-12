@@ -242,7 +242,7 @@ let cli_events () =
         [ "--brick"; "--events"; path; "10" ]);
   with_temp_file ".hex" mem_rw_source (fun path ->
       let mem_rw_events =
-        "st 03 0000005A\nst 45 000000C3\nld 03 0000005A\nout 5A\nld 45 000000C3\nout C3\n"
+        "st 03 0000005A\nst 45 000000C3\nld 03 0000005A\nout 5A\nld 45 00000000\nout 00\n"
       in
       expect_cli "mem_rw events" ~status:0 ~stdout:mem_rw_events ~stderr:""
         [ "--brick"; "--events"; path; "100" ];

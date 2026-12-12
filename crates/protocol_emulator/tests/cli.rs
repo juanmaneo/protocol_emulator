@@ -277,8 +277,9 @@ fn full_stdout_is_reported_in_events_mode() {
 
 #[test]
 fn events_list_memory_accesses_and_pin_writes_in_program_order() {
-    // mem_rw stores to bridge 0 and bridge 2, loads both back and outputs the loaded bytes. A pin
-    // write is reported in the cycle it reaches MEM, one cycle after its OUT is in EX.
+    // This bare-CPU test uses ideal memory, so both addresses are readable. The brick-specific
+    // test verifies that address 0x45 is out of range. A pin write is reported in MEM, one cycle
+    // after its OUT is in EX.
     let mem = example("mem_rw");
     let expected =
         "st 03 0000005A\nst 45 000000C3\nld 03 0000005A\nout 5A\nld 45 000000C3\nout C3\n";

@@ -514,16 +514,16 @@ void check_uart_loopback(Report& report, const Context& ctx) {
                  "echo of 'H'");
 }
 
-// Runs examples/mem_rw.asm on the brick. Two stores reach two bridges, and the loads read them back
-// and drive them out. The events are the ones the Rust model prints with `--brick --events`.
+// Runs examples/mem_rw.asm on the brick. Address 3 maps to shared SRAM; address 0x45 is out of
+// range for CPU accesses, so its write is discarded and its read returns zero.
 void check_mem_rw(Report& report, const Context& ctx) {
     constexpr std::uint64_t kCycles = 100;
     constexpr std::string_view kEvents = "st 03 0000005A\n"
                                          "st 45 000000C3\n"
                                          "ld 03 0000005A\n"
                                          "out 5A\n"
-                                         "ld 45 000000C3\n"
-                                         "out C3\n";
+                                         "ld 45 00000000\n"
+                                         "out 00\n";
     const std::optional<pe::Program> program = load(report, ctx, "mem_rw.hex");
     if (!program) {
         return;
