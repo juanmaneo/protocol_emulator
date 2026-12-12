@@ -92,6 +92,17 @@ def check_top(top, message, side_effects, dut_files, srcs, work):
 
 
 def main():
+    if sys.argv[1:] == ["--self-test"]:
+        message = "pe_cache_hier needs L1_LINES < L2_LINES < L3_LINES"
+        diagnostic = "ERROR: pe_cache_hier.sv:1: " + message + "\n"
+        ordinary = "pe_cache_hier.sv:2: error: unknown module\n"
+        for text in (ordinary, diagnostic + ordinary):
+            reason = check_bad(message, (), {"pe_cache_hier.sv"}, 1, text)
+            if reason is None or not reason.startswith("ordinary compiler error:"):
+                raise RuntimeError("checker accepted an ordinary compiler failure")
+        print("PASS: ordinary compiler failures rejected")
+        return 0
+
     parser = argparse.ArgumentParser(description="Check SystemVerilog parameter errors")
     parser.add_argument("dut_dir")
     parser.add_argument("tb")

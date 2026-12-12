@@ -39,6 +39,7 @@ mod compiler_matrix;
 pub mod diff_traces;
 mod fpga;
 mod hdl_check;
+mod hdl_tests;
 mod lint_stubs;
 mod ocaml_coverage;
 mod sv_check;
@@ -57,12 +58,17 @@ pub const USAGE: &str = "usage: cargo xtask <command>
   fpga-vivado          build the Arty A7 bitstream with Vivado
   fpga-program         program the Arty A7 with Vivado
   benchmark [cycles]   benchmark the Rust and OCaml models (default 5000000 cycles)
+  librelane [--dry-run] <config-name> <run-tag> [LibreLane options...]
   lint-stubs           generate lint-only PDK stubs under target/lint_stubs
   hdl-check            compile and warning-fatal lint the Veryl and Spade designs
+  test-spade-alu       regenerate and simulate the Spade ALU
+  test-spade-memory    regenerate and co-simulate the Spade leaf memories
+  test-veryl-brick [--keep] compare four-state Veryl and RTL brick traces
+  test-veryl-checks    verify parameter diagnostics and mutation sensitivity
   compiler-matrix [row...] qualify SystemC compiler-version gates in containers
-  sv-check [cycles]    lint, synthesize and simulate RTL against the Rust model
-  compiler-matrix-row <row> <cxx> <package> internal container row runner
-  build-libstdcxx-backtrace <gcc-source-root> <output-dir> build stacktrace support";
+  sv-check [cycles]      lint, synthesize and simulate RTL against the Rust model
+  build-libstdcxx-backtrace <gcc-source-root> <output-dir> build stacktrace support
+  compiler-matrix-row <row> <cxx> <package> internal container row runner";
 /// Names the crate whose coverage is measured. xtask is tooling, so it is left out.
 const COVERED_PACKAGE: &str = "protocol_emulator";
 /// Holds the sources of the measured crate, relative to the repository root. The coverage gate
@@ -97,13 +103,25 @@ pub enum Task {
     FpgaProgram,
     /// Benchmarks the Rust and OCaml software models and writes the markdown report.
     Benchmark(String),
-    CompilerMatrix(Vec<String>),
-    SvCheck(String),
-    CompilerMatrixRow { name: String, cxx: String, prep: String },
+    /// Launches or previews a containerized LibreLane run.
+    LibreLane(Vec<String>),
     /// Generates the tracked lint-only macro stubs under target/.
     LintStubs,
     /// Compiles and warning-fatal lints the Veryl and Spade designs.
     HdlCheck,
+    TestSpadeAlu,
+    TestSpadeMemory,
+    TestVerylBrick {
+        keep: bool,
+    },
+    TestVerylChecks,
+    CompilerMatrix(Vec<String>),
+    SvCheck(String),
+    CompilerMatrixRow {
+        name: String,
+        cxx: String,
+        prep: String,
+    },
     BuildLibstdcxxBacktrace {
         source: PathBuf,
         output: PathBuf,
@@ -128,12 +146,30 @@ impl Task {
             Some((task, [])) if task == "benchmark" => {
                 Some(Self::Benchmark(benchmark::default_cycles().to_owned()))
             }
+            Some((task, options)) if task == "librelane" => Some(Self::LibreLane(options.to_vec())),
             Some((task, [])) if task == "lint-stubs" => Some(Self::LintStubs),
             Some((task, [])) if task == "hdl-check" => Some(Self::HdlCheck),
-            Some((task, rows)) if task == "compiler-matrix" => Some(Self::CompilerMatrix(rows.to_vec())),
+            Some((task, [])) if task == "test-spade-alu" => Some(Self::TestSpadeAlu),
+            Some((task, [])) if task == "test-spade-memory" => Some(Self::TestSpadeMemory),
+            Some((task, [])) if task == "test-veryl-brick" => {
+                Some(Self::TestVerylBrick { keep: false })
+            }
+            Some((task, [flag])) if task == "test-veryl-brick" && flag == "--keep" => {
+                Some(Self::TestVerylBrick { keep: true })
+            }
+            Some((task, [])) if task == "test-veryl-checks" => Some(Self::TestVerylChecks),
+            Some((task, rows)) if task == "compiler-matrix" => {
+                Some(Self::CompilerMatrix(rows.to_vec()))
+            }
             Some((task, [])) if task == "sv-check" => Some(Self::SvCheck("200".to_owned())),
             Some((task, [cycles])) if task == "sv-check" => Some(Self::SvCheck(cycles.clone())),
-            Some((task, [name, cxx, prep])) if task == "compiler-matrix-row" => Some(Self::CompilerMatrixRow { name: name.clone(), cxx: cxx.clone(), prep: prep.clone() }),
+            Some((task, [name, cxx, prep])) if task == "compiler-matrix-row" => {
+                Some(Self::CompilerMatrixRow {
+                    name: name.clone(),
+                    cxx: cxx.clone(),
+                    prep: prep.clone(),
+                })
+            }
             Some((task, [source, output])) if task == "build-libstdcxx-backtrace" => {
                 Some(Self::BuildLibstdcxxBacktrace {
                     source: PathBuf::from(source),
@@ -165,8 +201,13 @@ impl Task {
             Self::FpgaVivado => fpga::vivado(root, false),
             Self::FpgaProgram => fpga::vivado(root, true),
             Self::Benchmark(cycles) => benchmark::run_benchmark(root, cycles),
+            Self::LibreLane(options) => librelane_bot::Request::parse(options)?.run(root),
             Self::LintStubs => lint_stubs::generate(root),
             Self::HdlCheck => hdl_check::run(root),
+            Self::TestSpadeAlu => hdl_tests::spade_alu(root),
+            Self::TestSpadeMemory => hdl_tests::spade_memory(root),
+            Self::TestVerylBrick { keep } => hdl_tests::veryl_brick(root, *keep),
+            Self::TestVerylChecks => hdl_tests::veryl_checks(root),
             Self::CompilerMatrix(rows) => compiler_matrix::matrix(root, rows),
             Self::SvCheck(cycles) => sv_check::run(root, cycles),
             Self::CompilerMatrixRow { name, cxx, prep } => compiler_matrix::row(name, cxx, prep),

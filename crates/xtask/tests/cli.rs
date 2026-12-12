@@ -57,9 +57,18 @@ fn each_command_name_selects_its_task() {
     );
     assert_eq!(Task::parse(&words(&["lint-stubs"])), Some(Task::LintStubs));
     assert_eq!(Task::parse(&words(&["hdl-check"])), Some(Task::HdlCheck));
-    assert_eq!(Task::parse(&words(&["sv-check"])), Some(Task::SvCheck("200".to_owned())));
-    assert_eq!(Task::parse(&words(&["sv-check", "42"])), Some(Task::SvCheck("42".to_owned())));
-    assert_eq!(Task::parse(&words(&["compiler-matrix", "gcc14"])), Some(Task::CompilerMatrix(words(&["gcc14"]))));
+    assert_eq!(
+        Task::parse(&words(&["sv-check"])),
+        Some(Task::SvCheck("200".to_owned()))
+    );
+    assert_eq!(
+        Task::parse(&words(&["sv-check", "42"])),
+        Some(Task::SvCheck("42".to_owned()))
+    );
+    assert_eq!(
+        Task::parse(&words(&["compiler-matrix", "gcc14", "clang18"])),
+        Some(Task::CompilerMatrix(words(&["gcc14", "clang18"])))
+    );
     assert_eq!(
         Task::parse(&words(&[
             "build-libstdcxx-backtrace",
@@ -103,11 +112,11 @@ fn unknown_names_and_extra_arguments_select_no_task() {
     assert_eq!(Task::parse(&words(&["help"])), None);
     assert_eq!(Task::parse(&words(&["FPGA"])), None);
     assert_eq!(Task::parse(&words(&["coverage", "now"])), None);
-    assert_eq!(Task::parse(&words(&["sv-check", "1", "2"])), None);
     assert_eq!(Task::parse(&words(&["fpga", "spi_master"])), None);
     assert_eq!(Task::parse(&words(&["cleanup", "--force"])), None);
     assert_eq!(Task::parse(&words(&["diff-traces", "1", "2"])), None);
     assert_eq!(Task::parse(&words(&["benchmark", "1", "2"])), None);
+    assert_eq!(Task::parse(&words(&["sv-check", "1", "2"])), None);
 }
 
 #[test]
