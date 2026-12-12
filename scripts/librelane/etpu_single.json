@@ -1,0 +1,24 @@
+{
+  "DESIGN_NAME": "etpu_single",
+  "VERILOG_FILES": [
+    "dir::../../rtl/etpu.sv",
+    "dir::../../rtl/etpu_port.sv",
+    "dir::../../rtl/etpu_single.sv"
+  ],
+  "PDK": "ihp-sg13cmos5l",
+  "STD_CELL_LIBRARY": "sg13cmos5l_stdcell",
+  "CLOCK_PORT": "clk",
+  "CLOCK_PERIOD": 10.4,
+  "PNR_SDC_FILE": "dir::etpu_dual.sdc",
+  "SIGNOFF_SDC_FILE": "dir::etpu_dual.sdc",
+  "FP_SIZING": "absolute",
+  "DIE_AREA": "0 0 500 450",
+  "CORE_AREA": "5.76 15.12 494.24 434.88",
+  "PL_TARGET_DENSITY_PCT": 65,
+  "SYNTH_STRATEGY": "AREA 2",
+  "RUN_LINTER": 1,
+  "RUN_KLAYOUT_XOR": 0,
+  "RUN_MAGIC_DRC": 1,
+  "RUN_KLAYOUT_DRC": 1,
+  "KLAYOUT_DRC_RUNSET": "pdk_dir::libs.tech/klayout/tech/drc/ihp-sg13cmos5l.drc"
+}

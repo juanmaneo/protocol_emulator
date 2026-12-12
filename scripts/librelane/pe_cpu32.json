@@ -1,0 +1,41 @@
+{
+  "DESIGN_NAME": "pe_cpu32",
+  "VERILOG_FILES": [
+    "dir::../../rtl/pe_pkg.sv",
+    "dir::../../rtl/pe_alu_slice.sv",
+    "dir::../../rtl/pe_nibble.sv",
+    "dir::../../rtl/pe_instruction_memory_bank.sv",
+    "dir::../../rtl/pe_instruction_memory.sv",
+    "dir::../../rtl/protocol_emulator.sv",
+    "dir::../../rtl/pe_cpu32.sv"
+  ],
+  "PDK": "ihp-sg13cmos5l",
+  "STD_CELL_LIBRARY": "sg13cmos5l_stdcell",
+  "CLOCK_PORT": "clk",
+  "CLOCK_PERIOD": 10.4,
+  "PNR_SDC_FILE": "dir::pe_cpu32.sdc",
+  "SIGNOFF_SDC_FILE": "dir::pe_cpu32.sdc",
+  "FP_SIZING": "absolute",
+  "DIE_AREA": "0 0 800 450",
+  "CORE_AREA": "5.76 15.12 794.24 434.88",
+  "PL_TARGET_DENSITY_PCT": 85,
+  "SYNTH_STRATEGY": "AREA 0",
+  "PDN_MULTILAYER": false,
+  "PDN_CFG": "dir::etpu_dual_pdn.tcl",
+  "PDN_EXTEND_TO": "boundary",
+  "PDN_VERTICAL_LAYER": "Metal4",
+  "PDN_VPITCH": 50,
+  "PDN_VWIDTH": 1,
+  "PDN_VOFFSET": 10,
+  "VSRC_LOC_FILES": {
+    "VPWR": "dir::pe_cpu32_vpwr.vsrc",
+    "VGND": "dir::pe_cpu32_vgnd.vsrc"
+  },
+  "WIRE_LENGTH_THRESHOLD": 1000,
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0.05,
+  "RUN_LINTER": 1,
+  "RUN_KLAYOUT_XOR": 0,
+  "RUN_MAGIC_DRC": 1,
+  "RUN_KLAYOUT_DRC": 1,
+  "KLAYOUT_DRC_RUNSET": "pdk_dir::libs.tech/klayout/tech/drc/ihp-sg13cmos5l.drc"
+}

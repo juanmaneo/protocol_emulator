@@ -30,7 +30,7 @@ this target.
 | Role | Language | Purpose | Target brick |
 | --- | --- | --- | --- |
 | Software prototype | OCaml | First model. The Rust model is based on it | Yes (`main.exe --brick`) |
-| Software model | Rust | Reference model for the tests and scripts | Yes (`protocol_emulator --brick`) |
+| Software prototype | Rust | Reference model for the tests and scripts | Yes (`protocol_emulator --brick`) |
 | Transaction-level model | SystemC | C++23 model and testbench on SystemC | Yes (`--brick`) |
 | Production RTL | SystemVerilog | Target for the ASIC flow | Integration pending |
 | Alternate RTL | Veryl | Generated brick; directed cycle-accurate comparison with SystemVerilog | Target translation pending |
