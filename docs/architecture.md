@@ -37,26 +37,32 @@ Level 0 is a datapath slice; control is shared at level 1 (see
 
 ## Target
 
-One Tiny Tapeout ASIC is one Matriochki brick: a centered 32-bit CPU, one eFPGA and one data SRAM
-block to its west, and one eTPU to its east. There are no Bridge blocks, corner accelerators, north
-or south blocks, or mirrored side assemblies.
+One Tiny Tapeout ASIC is one Matriochki brick: two separate west-side blocks (one eFPGA and one
+hard data SRAM macro), a centered 32-bit CPU, and one east-side eTPU. There are no Bridge blocks,
+corner accelerators, north or south blocks, or mirrored side assemblies.
 
 ```text
           West                      Center                     East
-  +------------------+       +------------------+       +------------------+
-  | 1 eFPGA          |       |                  |       |                  |
-  | 1 data SRAM      |       |   32-bit CPU     |       |     1 eTPU       |
-  +------------------+       +------------------+       +------------------+
+  +------------------+
+  |      eFPGA       |       +------------------+       +------------------+
+  +------------------+       |    32-bit CPU    |       |       eTPU       |
+                             +------------------+       +------------------+
+  +------------------+
+  |    data SRAM     |
+  +------------------+
 ```
+
+The diagram shows block boundaries, not a fixed vertical order for the two west-side blocks.
 
 - **CPU:** Reuse `rtl/pe_cpu32.sv`: four 8-bit datapath lanes, each made up of two 4-bit slices,
   with one shared PC, decoder and instruction memory. The recorded 8-bit result is a starting
   point, not 32-bit timing signoff. Do not add independent fetch units or require separately
   hardened lanes or the earlier U shape for this floorplan.
-- **West:** Place `br_efpga` directly beside a single data SRAM macro, not inside `br_bridge`.
-  Use the existing `RM_IHPSG13_1P_64x16_c2` (64 × 16) as the baseline macro for the first fit
-  check. The previous four-bank, 256-word data memory is not a requirement for this revision.
-  This SRAM is separate from the CPU instruction memory.
+- **West eFPGA:** Instantiate `br_efpga` as a standalone block in the brick RTL, with its own
+  placement region. It does not contain the data SRAM.
+- **West data SRAM:** Instantiate one independent hard macro, `RM_IHPSG13_1P_64x16_c2` (64 × 16),
+  as the baseline for the first fit check. It is separate from the CPU instruction memory. The
+  previous four-bank, 256-word data memory is not a requirement for this revision.
 - **East:** Place one eTPU containing one matrix unit. Use a single SRAM client for its sequencer;
   the former dual-port selector and the four-corner grid are not required.
 - **Clock and die:** Keep the 10.4 ns clock period and fixed Tiny Tapeout 8 × 4 die
@@ -74,8 +80,9 @@ for any eFPGA or eTPU write. Do not silently alias the old four-bank address map
 
 ## Physical floorplan requirement
 
-Keep the 32-bit CPU at the center, both west components entirely to its left, and the single eTPU
-entirely to its right. No north/south placements, rotations or mirroring are required. Route the
+Keep the 32-bit CPU at the center and the single eTPU entirely to its right. Give the eFPGA and
+SRAM separate, non-overlapping footprints entirely to the CPU's left; do not place or harden
+both as one assembly. No north/south blocks, rotations or mirroring are required. Route the
 integrated top flat, with the SRAM retained as a hard macro. Measure actual placed outlines,
 SRAM halos, pin access, power connectivity and routing channels before claiming fit.
 
@@ -726,10 +733,10 @@ post-CTS growth. The previous four-Bridge/four-eTPU budget and corner-packing bo
 
 ### Floorplan check
 
-Start with the routed CPU footprint and reserve the center. Measure the west eFPGA and SRAM
-outlines, including the SRAM halo and its pin-access channel. Measure the single-client eTPU in
-its east slot. Verify that all three regions and the interconnect channels fit the fixed die,
-then check actual placement, PDN, post-CTS legalization and detailed routing. An area-only
+Start with the routed CPU footprint and reserve the center. Measure the eFPGA and SRAM outlines
+separately, reserving the SRAM halo and its pin-access channel. Measure the single-client eTPU in
+its east slot. Verify that all four block footprints and the interconnect channels fit the fixed
+die, then check actual placement, PDN, post-CTS legalization and detailed routing. An area-only
 estimate cannot establish fit or signoff.
 
 ## Placement rules
