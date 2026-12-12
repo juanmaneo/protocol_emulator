@@ -84,30 +84,35 @@ This section states the physical layout one brick must meet. It keeps three thin
 No physical implementation in this repository meets it, and nothing here says that the source
 conforms physically.
 
-**Requirement** (the user's floorplan rule, stated as the target):
+**Requirement** (the user's current floorplan rule, which supersedes the earlier four-compass layout):
 
-1. One reusable bridge rectangle, hardened once as a macro and placed four times by rotation: W is
-   the base orientation, N is rotated 90 degrees, E is rotated 180 degrees and S is rotated 270 degrees.
-2. One reusable `etpu_dual` corner macro, hardened once and placed at the four corners with rotations.
-3. A centred U-shaped CPU, built as a hierarchy: a nibble is a 4-bit CPU, a tiny CPU is two nibbles,
-   and the 32-bit CPU is a U of four tiny CPUs. The whole CPU is centred in the brick.
-4. Top-level routing is flat.
+1. Place the 32-bit CPU at the center of the fixed die and route the integrated top flat.
+2. Place one composite side block west of the CPU and one east of it. The east block is the mirrored
+   counterpart of the west block; do not add north or south bridges.
+3. Each side block contains one Bridge/eFPGA and two eTPUs, one above and one below that Bridge.
+   First harden the eTPU and eFPGA independently, and harden the Bridge independently, before
+   composing a side block. The eTPUs are not four corner placements around the CPU.
+4. Preserve 256 × 16-bit SRAM words per brick. The current `br_bridge` has one 64 × 16 SRAM, so the
+   two-side-block implementation must provide four such macros (or an equivalent capacity) and
+   define how each side's eTPUs and CPU address the banks. Do not reduce the capacity to make the
+   floorplan fit.
 
 | Element | Current RTL | Physical implementation |
 | --- | --- | --- |
-| Bridge (requirement 1) | `br_bridge` is instantiated four times as plain instances in `br_etpu_grid` (`rtl/br_etpu_grid.sv:82-146`). There is no macro and no rotation. | None. The bridge figures in [Area](#area) come from a block run, not from a rotated macro in the brick. |
-| eTPU (requirement 2) | `etpu_dual` is instantiated four times as plain instances in `br_etpu_grid` (`rtl/br_etpu_grid.sv:70-146`). There is no macro and no rotation. | None. |
-| Nibble, tiny CPU, U (requirement 3) | One shared-control core: eight 4-bit datapath slices (`rtl/pe_nibble.sv`) grouped as four tiny CPUs (`rtl/pe_cpu32.sv:85-86`). Control is shared, so a nibble is not a standalone 4-bit CPU. | None. The U is not built. `tiny_tapeout/src/pdn_regions.tcl` defines one centred rectangle for the CPU, not a U. |
-| Centred CPU (requirement 3) | `tiny_tapeout/src/pdn_regions.tcl:70-83` centres the CPU region on the core. | One rectangle. The full-brick runs in [Evidence and limits](#evidence-and-limits) do not reach a routed result. |
-| Flat top-level routing (requirement 4) | Not stated in the RTL. The flow keeps the synthesis hierarchy (`SYNTH_HIERARCHY_MODE: keep`, `tiny_tapeout/src/config.json:38`). That is a synthesis setting, not a routing result. | Not defined and not checked. |
+| Center CPU | `br_brick` instantiates one `pe_cpu32` (`rtl/br_brick.sv`); the core does not have the proposed nibble/tiny-CPU/U hierarchy. | Earlier runs use a rectangular region, not the proposed U. No full-brick routed signoff result exists. |
+| West/east side blocks | `br_etpu_grid` still instantiates four standalone `br_bridge`s and four `etpu_dual`s (`rtl/br_etpu_grid.sv:70-146`). There is no composite side-block RTL or west/east mirror mapping. | None. The old north/east/west/south placement experiments are superseded and do not establish fit for this topology. |
+| Bridge and eFPGA | Each `br_bridge` includes one `br_efpga`, arbiter and one 64 × 16 SRAM (`rtl/br_bridge.sv`). | `br_bridge` and `br_efpga` have standalone hardening configurations, but their signoff receipts must be checked against the current flow and warnings before reuse. |
+| eTPU | `etpu_dual` is instantiated four times as plain instances; no side block wraps a top/bottom pair. | A standalone `etpu_dual` hardening pass is recorded in [physical progress](physical_progress.md); integration into the revised side block is not done. |
+| SRAM banks | Four logical 64 × 16 bridge memories currently provide the 256 words. A two-side composite mapping is not implemented. | Prior placements are provisional SRAM placements, not placed side-block macros. |
+| Flat top-level routing | The RTL does not define a routing strategy. The flow keeps synthesis hierarchy (`SYNTH_HIERARCHY_MODE: keep`, `tiny_tapeout/src/config.json:38`); that is not evidence of flat routing. | Not defined or checked for the revised topology. |
 
-The opt-in [rotation pin contracts](../scripts/librelane/rotatable/README.md) now check one
-bridge and one corner pin placement under all rotations. They expose production endpoint-order
-differences; they do not change that wiring or establish hardened macros, fit or routability.
+The opt-in [rotation pin contracts](../scripts/librelane/rotatable/README.md) apply to the superseded
+four-compass experiment; they are not the west/east mirror contract. The side-block pin mapping and
+SRAM-bank arbitration must be specified and tested before enabling mirrored macro placement.
 
-The bridge and eTPU shapes that satisfy requirements 1 and 2 are not fixed yet. The
-[Floorplan check](#floorplan-check) tests one layout, and the physical check has found one bridge
-outline that rules out some corner slots.
+The new side-block shape, macro outlines and SRAM placement plan still need to be measured against
+the fixed die. The [Floorplan check](#floorplan-check) and earlier compass-layout experiments are
+not substitutes for a two-side-block placement, timing, routing, DRC and LVS pass.
 
 ### CPU-first placement experiment
 
