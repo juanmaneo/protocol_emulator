@@ -56,13 +56,15 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      gcc-14 g++-14 binutils libc6-dev gcc-14-source xz-utils \
+      gcc-14 g++-14 binutils libc6-dev gcc-14-source rustc xz-utils \
  && rm -rf /var/lib/apt/lists/*
 
-COPY scripts/build_libstdcxx_backtrace.sh /tmp/
-RUN tar -xJf /usr/src/gcc-14/gcc-14.2.0-dfsg.tar.xz -C /tmp \
- && CC=gcc-14 CXX=g++-14 /tmp/build_libstdcxx_backtrace.sh /tmp/gcc-14.2.0 /opt/libbacktrace \
- && rm -rf /tmp/gcc-14.2.0
+COPY crates/xtask/bootstrap/backtrace.rs /tmp/xtask/bootstrap/
+COPY crates/xtask/src/backtrace_archive.rs /tmp/xtask/src/
+RUN rustc --edition=2021 /tmp/xtask/bootstrap/backtrace.rs -o /tmp/build-backtrace \
+ && tar -xJf /usr/src/gcc-14/gcc-14.2.0-dfsg.tar.xz -C /tmp \
+ && CC=gcc-14 CXX=g++-14 /tmp/build-backtrace /tmp/gcc-14.2.0 /opt/libbacktrace \
+ && rm -rf /tmp/gcc-14.2.0 /tmp/build-backtrace
 
 # ---------------------------------------------------------------------------
 # Stage 4: system packages and the user

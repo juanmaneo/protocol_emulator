@@ -48,6 +48,15 @@ docker run --rm -it -v "$PWD":/work protocol-emulator-dev
 podman run --rm -it --userns=keep-id -v "$PWD":/work protocol-emulator-dev
 ```
 
+## Build `std::stacktrace` support
+
+The development image builds `libstdc++_libbacktrace.a` automatically. To build
+it separately, use a GCC source tree matching the selected GCC compilers:
+
+```sh
+CC=gcc-14 CXX=g++-14 cargo xtask build-libstdcxx-backtrace /path/to/gcc-source target/libbacktrace
+```
+
 ## Tiny Tapeout flow
 
 Tiny Tapeout hardening and precheck launch pinned containers through the Docker CLI. To run

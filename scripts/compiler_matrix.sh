@@ -70,10 +70,24 @@ gcc_archive() {
     mv "$tarball.partial" "$tarball"
   fi
   mkdir -p "$archive_dir"
-  "$engine" run --rm --user "$(id -u):$(id -g)" \
-    -v "$tarball:/src/gcc.tar.xz:ro" -v "$root/scripts:/scripts:ro" -v "$archive_dir:/out" \
-    "$image" sh -c "tar -xJf /src/gcc.tar.xz -C /tmp && /scripts/build_libstdcxx_backtrace.sh /tmp/gcc-$version /out"
+  build_gcc_archive
 }
+
+build_gcc_archive() (
+  # Compile in the dev image, but run with the GCC from the row image. A static
+  # helper avoids depending on the row image's glibc version.
+  helper_dir=$(mktemp -d "$out/backtrace-helper.XXXXXX")
+  trap 'rm -rf "$helper_dir"' EXIT
+  uid_gid=$(id -u):$(id -g)
+  "$engine" run --rm --user "$uid_gid" \
+    -e RUSTUP_HOME=/home/dev/.rustup --entrypoint /home/dev/.cargo/bin/rustc \
+    -v "$root/crates/xtask:/xtask:ro" -v "$helper_dir:/helper" "$dev_image" \
+    --edition=2021 --target x86_64-unknown-linux-musl /xtask/bootstrap/backtrace.rs -o /helper/build-backtrace
+  "$engine" run --rm --user "$uid_gid" \
+    -v "$tarball:/src/gcc.tar.xz:ro" -v "$helper_dir:/helper:ro" -v "$archive_dir:/out" \
+    "$image" sh -c 'tar -xJf /src/gcc.tar.xz -C /tmp && exec /helper/build-backtrace "$1" /out' \
+    sh "/tmp/gcc-$version"
+)
 
 # Returns the value of the key in a result line such as "gate=pass built=fail tested=fail".
 field() {

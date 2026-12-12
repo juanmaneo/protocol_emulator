@@ -57,6 +57,17 @@ fn each_command_name_selects_its_task() {
     );
     assert_eq!(Task::parse(&words(&["lint-stubs"])), Some(Task::LintStubs));
     assert_eq!(Task::parse(&words(&["hdl-check"])), Some(Task::HdlCheck));
+    assert_eq!(
+        Task::parse(&words(&[
+            "build-libstdcxx-backtrace",
+            "gcc-source",
+            "target/libbacktrace",
+        ])),
+        Some(Task::BuildLibstdcxxBacktrace {
+            source: "gcc-source".into(),
+            output: "target/libbacktrace".into(),
+        })
+    );
 }
 
 #[test]
@@ -111,6 +122,7 @@ fn usage_lists_every_command() {
         "benchmark [cycles]",
         "lint-stubs",
         "hdl-check",
+        "build-libstdcxx-backtrace <gcc-source-root> <output-dir>",
     ] {
         assert!(USAGE.contains(name), "usage lacks {name}");
     }
