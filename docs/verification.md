@@ -182,8 +182,9 @@ and `A_REN`, `we` to `A_WEN` and ties `A_DLY` high. The pinned CMOS5L LEF measur
 236.8 × 64.36 µm. The arbiter returns the tagged response two clocks after the grant.
 
 `tb/tb_br_sram_macro.sv` compares the wrapper using the PDK functional model against the
-behavioral memory on randomized reads and writes. Verilator uses the port-only stub at
-`scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv`; the stub is not a functional or timing model.
+behavioral memory on randomized reads and writes. `cargo xtask lint-stubs` copies the tracked,
+port-only template to `target/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv`; HDL checks invoke this task
+before using it. The stub is not a functional or timing model.
 
 ## Tiny Tapeout
 

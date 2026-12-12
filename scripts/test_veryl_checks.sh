@@ -32,6 +32,7 @@ def run(command, cwd=root):
 
 
 try:
+    run(["cargo", "xtask", "lint-stubs"], root)
     tmp_root = root / "target/tmp"
     tmp_root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="veryl-checks.", dir=tmp_root) as directory:
@@ -49,7 +50,7 @@ try:
         for label, design in (("generated", project / "sv"), ("rtl", root / "rtl")):
             print("Checking " + label, flush=True)
             run([sys.executable, checker, design, tb, work / label,
-                 "--lib", root / "scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv"])
+                 "--lib", root / "target/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv"])
 
         # Exercise the checker itself: an ordinary compile error is never a parameter error,
         # even when it accompanies the exact expected $error message.

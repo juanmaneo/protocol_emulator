@@ -40,13 +40,14 @@ cycles=${1:-200}
 build="$root/target/sv"
 etpu_build="$root/target/etpu"
 mkdir -p "$build" "$etpu_build" "$root/target/tmp"
+(cd "$root" && cargo xtask lint-stubs)
 tmp=$(mktemp -d "$root/target/tmp/sv_check.XXXXXX")
 
 rtl="$root/rtl"
 tb="$root/tb"
 tt_src="$root/tiny_tapeout/src/tt_um_protocol_emulator.sv"
 tt_tb="$root/tiny_tapeout/test/tb_tt_um_protocol_emulator.sv"
-sram_stub="$root/scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv"
+sram_stub="$root/target/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv"
 # The macro's behavioural core is the PDK's own model. It needs target/pdk (scripts/tt_precheck.sh).
 pdk="$root/target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog"
 timescale="$root/scripts/timescale.f"

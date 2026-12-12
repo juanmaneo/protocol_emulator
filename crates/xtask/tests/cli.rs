@@ -55,6 +55,7 @@ fn each_command_name_selects_its_task() {
         Task::parse(&words(&["benchmark"])),
         Some(Task::Benchmark("5000000".to_owned()))
     );
+    assert_eq!(Task::parse(&words(&["lint-stubs"])), Some(Task::LintStubs));
 }
 
 #[test]
@@ -107,6 +108,7 @@ fn usage_lists_every_command() {
         "fpga-vivado",
         "fpga-program",
         "benchmark [cycles]",
+        "lint-stubs",
     ] {
         assert!(USAGE.contains(name), "usage lacks {name}");
     }

@@ -20,6 +20,8 @@
 set -eu
 
 root=$(cd "$(dirname "$0")/.." && pwd)
+(cd "$root" && cargo xtask lint-stubs)
+pdk_stub="$root/target/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv"
 mkdir -p "$root/target/tmp"
 tmp=$(mktemp -d "$root/target/tmp/hdl_check.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
@@ -52,8 +54,7 @@ if ls "$root"/veryl/src/*.veryl >/dev/null 2>&1; then
   done <"$filelist"
   no_negedge Veryl "$@"
   # The PDK macro is the one module outside the sources (Veryl's $sv:: instance), so it is linted
-  # against the lint stub that sv_check.sh uses.
-  pdk_stub="$root/scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv"
+  # against the generated lint stub.
   for file in "$@"; do
     if grep -q '^module ' "$file"; then
       clean verilator --lint-only -Wall --top-module "$(basename "$file" .sv)" "$@" "$pdk_stub"
