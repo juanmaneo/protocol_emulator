@@ -93,6 +93,30 @@ fn etpu_runs_one_job_through_its_single_sram_client() {
 }
 
 #[test]
+fn cpu_observes_etpu_writeback_through_the_shared_sram() {
+    let mut brick = brick_with("ld r1, 2\nloop: jmp 0");
+    brick.set_sram(0, 0xFE03);
+    brick.set_sram(1, 0x0401);
+    brick.set_sram(2, 0xFF05);
+    brick.set_sram(3, 0x02FD);
+    brick.load_config(&start_config()).expect("no trap");
+
+    brick.set_ext_in(1);
+    for _ in 0..128 {
+        brick.step().expect("no trap");
+        if brick.etpu_done() {
+            break;
+        }
+    }
+    assert!(brick.etpu_done(), "eTPU result writes completed");
+    assert_eq!(brick.sram(4), 4);
+    assert_eq!(brick.sram(5), 0);
+
+    run(&mut brick, 32);
+    assert_eq!(brick.cpu().reg(1), 4);
+}
+
+#[test]
 fn serial_efpga_client_shares_the_sram_and_returns_written_data() {
     let mut config = FabricConfig::default();
     config.route_int(0, 1); // bit_in from ext_in[0]
