@@ -5,10 +5,29 @@
   "STD_CELL_LIBRARY": "sg13cmos5l_stdcell",
   "CLOCK_PORT": "clk",
   "CLOCK_PERIOD": 10.4,
+  "PNR_SDC_FILE": "dir::br_efpga.sdc",
+  "SIGNOFF_SDC_FILE": "dir::br_efpga.sdc",
   "FP_SIZING": "relative",
   "FP_CORE_UTIL": 40,
   "PL_TARGET_DENSITY_PCT": 85,
-  "RUN_LINTER": 0,
+  "PDN_CFG": "dir::etpu_dual_pdn.tcl",
+  "PDN_MULTILAYER": false,
+  "PDN_EXTEND_TO": "boundary",
+  "PDN_VERTICAL_LAYER": "Metal4",
+  "PDN_VPITCH": 50,
+  "PDN_VWIDTH": 1,
+  "PDN_VOFFSET": 10,
+  "PDN_CONNECT_MACROS_TO_GRID": false,
+  "VSRC_LOC_FILES": {
+    "VPWR": "dir::br_efpga_vpwr.vsrc",
+    "VGND": "dir::br_efpga_vgnd.vsrc"
+  },
+  "WIRE_LENGTH_THRESHOLD": 1000,
+  "CTS_APPLY_NDR": "none",
+  "MAX_FANOUT_CONSTRAINT": 8,
+  "RUN_LINTER": 1,
   "RUN_KLAYOUT_XOR": 0,
-  "RUN_KLAYOUT_DRC": 0
+  "RUN_MAGIC_DRC": 1,
+  "RUN_KLAYOUT_DRC": 1,
+  "KLAYOUT_DRC_RUNSET": "pdk_dir::libs.tech/klayout/tech/drc/ihp-sg13cmos5l.drc"
 }
