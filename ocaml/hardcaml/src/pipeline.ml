@@ -5,9 +5,10 @@
    cycle by cycle. Every register updates on the rising clock edge.
 
    With [memory] set, the same netlist runs LD and ST through a data-memory port, as the 32-bit
-   CPU of rtl/pe_cpu32.sv does. The port serves each 32-bit access as two 16-bit bridge accesses,
-   and EX stalls until the high half responds, as crates/protocol_emulator/src/brick/port.rs
-   does. The bridges are outside this netlist, so the port's grant and response are inputs. *)
+   CPU of rtl/pe_cpu32.sv does. The port serves each 32-bit access as two 16-bit shared-SRAM
+   accesses, and EX stalls until the high half responds, as
+   crates/protocol_emulator/src/brick/port.rs does. The arbiter is outside this netlist, so the
+   port's grant and response are inputs. *)
 
 open Hardcaml
 open Signal
@@ -29,8 +30,8 @@ let phase_wait_low = 1
 let phase_issue_high = 2
 let phase_wait_high = 3
 
-(* The inputs of the CPU netlist. The clock and the pipeline clear are shared with the rest of the
-   brick. The memory inputs come from the bridge that serves the access. *)
+(* The inputs of the CPU netlist. The clock and pipeline clear are shared with the rest of the
+   brick; the memory inputs come from the shared-SRAM arbiter. *)
 type core_in = {
   clock : Signal.t;
   clear : Signal.t;
@@ -38,7 +39,7 @@ type core_in = {
   load_en : Signal.t;
   load_addr : Signal.t;
   load_data : Signal.t;
-  (* The bridge granted the request that the CPU presents in this clock. *)
+  (* The arbiter granted the CPU's request in this clock. *)
   mem_grant : Signal.t;
   (* The response to the CPU's last granted request, and its 16-bit data. *)
   mem_rsp_valid : Signal.t;
@@ -56,7 +57,7 @@ type core_out = {
   trap_word : Signal.t;
   mem_req : Signal.t;
   mem_write : Signal.t;
-  mem_bridge : Signal.t;
+
   mem_sram_addr : Signal.t;
   mem_wdata : Signal.t;
   ev_out_v : Signal.t;
@@ -153,13 +154,15 @@ let core ~slices ~memory (i : core_in) : core_out =
      requests the high half in the clock that the low response arrives. The access completes in
      the clock of the high response, so every other clock of the access stalls. *)
   let in_phase p = mem_phase ==:. p in
+  let mem_oob = mem_addr >=:. 32 in
   let mem_high = in_phase phase_issue_high |: in_phase phase_wait_low in
   let mem_req =
     mx
+    &: ~:mem_oob
     &: (in_phase phase_idle |: in_phase phase_issue_high
        |: (in_phase phase_wait_low &: i.mem_rsp_valid))
   in
-  let mem_done = mx &: in_phase phase_wait_high &: i.mem_rsp_valid in
+  let mem_done = mx &: (mem_oob |: (in_phase phase_wait_high &: i.mem_rsp_valid)) in
   let mem_stall = mx &: ~:mem_done in
   let stall = wait_stall |: dly_stall |: mem_stall in
   (* A stall or trap does not move the pipeline. A taken jump moves it but completes nothing,
@@ -176,9 +179,10 @@ let core ~slices ~memory (i : core_in) : core_out =
   (* The loaded word is the high response with the low half latched in the first response. *)
   let mem_word = uresize op_m 32 in
   let mem_loaded = concat_msb [ i.mem_rsp_data; mem_low ] in
+  let mem_read_value = mux2 mem_oob (zero width) (uresize mem_loaded width) in
   let wb_val =
     mux2 is_ctrl
-      (mux2 is_mem (uresize mem_loaded width) (mux2 (sub ==:. Isa.sub_in) in_val ldi_val))
+      (mux2 is_mem mem_read_value (mux2 (sub ==:. Isa.sub_in) in_val ldi_val))
       alu_val
   in
   let out_v = ex_is Isa.sub_out in
@@ -231,8 +235,8 @@ let core ~slices ~memory (i : core_in) : core_out =
   halted <== reg spec (halted |: trap_now);
   trap_pc <== reg spec ~enable:trap_now idex_pc;
   trap_word <== reg spec ~enable:trap_now idex_word;
-  mem_phase <== reg spec ~enable:mx phase_n;
-  mem_low <== reg spec ~enable:(mx &: in_phase phase_wait_low &: i.mem_rsp_valid) i.mem_rsp_data;
+  mem_phase <== reg spec ~enable:(mx &: ~:mem_oob) phase_n;
+  mem_low <== reg spec ~enable:(mx &: ~:mem_oob &: in_phase phase_wait_low &: i.mem_rsp_valid) i.mem_rsp_data;
   let mem_half = mux2 mem_high (select mem_word 31 16) (select mem_word 15 0) in
   (* Each event is registered, so after a clock it shows what that clock did. A read after a step
      therefore sees the events of the clock that ran, and settling the outputs cannot change
@@ -245,7 +249,7 @@ let core ~slices ~memory (i : core_in) : core_out =
     trap_word;
     mem_req;
     mem_write = mem_st;
-    mem_bridge = field 6 5;
+
     mem_sram_addr = concat_msb [ select mem_addr 4 0; mem_high ];
     mem_wdata = mem_half;
     ev_out_v = reg spec ev_out_v;
@@ -253,7 +257,8 @@ let core ~slices ~memory (i : core_in) : core_out =
     ev_mem_v = reg spec mem_done;
     ev_mem_st = reg spec mem_st;
     ev_mem_addr = reg spec mem_addr;
-    ev_mem_value = reg spec (mux2 mem_st mem_word mem_loaded);
+    ev_mem_value =
+      reg spec (mux2 mem_oob (zero 32) (mux2 mem_st mem_word mem_loaded));
   }
 
 (* Builds the 8-bit netlist of [Ports], with the memory port unused. The command line runs it

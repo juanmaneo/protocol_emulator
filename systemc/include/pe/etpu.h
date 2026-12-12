@@ -1,9 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-// One eTPU of a brick, the counterpart of src/brick/dual.rs and crates/etpu: a 2 x 2 INT8 matrix
-// unit with two operand ports, as rtl/etpu_dual.sv and rtl/etpu_port.sv build them. A job runs on
-// one port. The port reads its operands from the bridge SRAM, streams them through the matrix unit
-// and writes the four result halves back. This header has no SystemC dependency.
+// The brick's single-client eTPU model: a 2 x 2 INT8 matrix unit, one sequencer and one SRAM port.
+// A job reads its operands from shared SRAM, streams them through the matrix unit and writes the
+// four result halves back. This header has no SystemC dependency.
 #pragma once
 
 #include <array>
@@ -19,8 +18,7 @@ namespace pe {
 
 // Holds the rows and columns of the matrix unit.
 inline constexpr std::size_t kMatrixDim = 2;
-// Holds the operand ports of an eTPU: port a is index 0 and port b is index 1.
-inline constexpr std::size_t kPorts = 2;
+
 // Holds the LOAD words of a job, one for each weight row.
 inline constexpr std::size_t kLoadWords = 2;
 // Holds the 16-bit words that one matrix output is written as: two per accumulator row.
@@ -34,7 +32,7 @@ inline constexpr std::uint8_t kDefaultStreamCount = 2;
 inline constexpr std::uint8_t kDefaultResultAddr = 4;
 
 // Holds the addresses and count of a job, which the brick's ETPU_* parameters set. The addresses
-// are SRAM word addresses on the bridge that runs the job, and they wrap modulo the SRAM size.
+// are shared-SRAM word addresses and wrap modulo the SRAM size.
 struct EtpuJob {
     // Holds the address of the first LOAD word. The second LOAD word is the next address.
     std::uint8_t base = 0;
@@ -183,8 +181,8 @@ enum class PortState : std::uint8_t {
     WaitWrite,
 };
 
-// Holds one operand port: the sequencer of a job on one bridge. It reads two LOAD words, streams
-// the stream words, reads both accumulator rows and writes their four halves back.
+// Holds the eTPU's single operand port. It reads two LOAD words, streams the stream words, reads
+// both accumulator rows and writes their four halves back.
 class EtpuPort {
 public:
     // Returns whether a job runs on this port.
@@ -376,60 +374,29 @@ private:
     std::size_t write_index_ = 0;
 };
 
-// Holds the two control inputs of an eTPU, which the fabric of its bridge drives.
-struct EtpuControl {
-    // Is true in the clock that starts a job. A start takes effect only on a rising edge.
-    bool start = false;
-    // Picks port b when true, and port a when false.
-    bool sel = false;
-};
-
-// Holds one eTPU: a matrix unit and two operand ports. Port a is index 0 and port b is index 1.
-class EtpuDual {
+// Holds one eTPU: a matrix unit, one sequencer and one SRAM port.
+class EtpuSingle {
 public:
-    // Returns whether a job runs on either port.
-    [[nodiscard]] constexpr bool busy() const { return ports_.at(0).busy() || ports_.at(1).busy(); }
-
-    // Returns whether the done pulse is high in this clock.
+    [[nodiscard]] constexpr bool busy() const { return port_.busy(); }
     [[nodiscard]] constexpr bool done() const { return done_; }
+    [[nodiscard]] constexpr std::optional<Request> request() const { return port_.request(); }
 
-    // Returns the SRAM request of port `port` in this clock, if any.
-    [[nodiscard]] constexpr std::optional<Request> port_request(std::size_t port) const {
-        return ports_.at(port).request();
-    }
-
-    // Advances the eTPU by one clock. A rising start while both ports are idle starts a job on the
-    // port that `sel` picks. A start that comes while either port is busy is ignored. `granted`
-    // and `responses` are given per port.
-    constexpr void clock(const EtpuControl& control, const EtpuJob& job,
-                         const std::array<bool, kPorts>& granted,
-                         const std::array<std::optional<std::uint16_t>, kPorts>& responses) {
-        const bool accept = control.start && !start_q_ && !busy();
-        const Op op = combine({ports_.at(0).op(), ports_.at(1).op()});
+    // A rising start while the port is idle starts a job. Starts while busy are ignored.
+    constexpr void clock(bool start, const EtpuJob& job, bool granted,
+                         std::optional<std::uint16_t> response) {
+        const bool accept = start && !start_q_ && !busy();
+        const Op op = port_.op();
         const MatrixOutput out = out_;
-        const auto picked = static_cast<std::size_t>(control.sel);
-        bool any_done = false;
-        for (std::size_t index = 0; index < kPorts; ++index) {
-            const bool finished = ports_.at(index).clock(
-                accept && index == picked, job, granted.at(index), responses.at(index), out);
-            any_done = any_done || finished;
-        }
+        done_ = port_.clock(accept, job, granted, response, out);
         out_ = matrix_.step(op);
-        done_ = any_done;
-        start_q_ = control.start;
+        start_q_ = start;
     }
 
 private:
-    // Returns the operation that the matrix unit sees. The RTL ORs the two ports' codes, and only
-    // one port is busy at a time, so the operation of the busy port is the one that counts.
-    static constexpr Op combine(const std::array<Op, kPorts>& ops) {
-        return OpKind::Nop == ops.at(0).kind ? ops.at(1) : ops.at(0);
-    }
-
     MatrixUnit matrix_;
     MatrixOutput out_{};
     bool start_q_ = false;
-    std::array<EtpuPort, kPorts> ports_{};
+    EtpuPort port_;
     bool done_ = false;
 };
 

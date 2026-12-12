@@ -1,9 +1,9 @@
 (* SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email> *)
 (* SPDX-License-Identifier: Apache-2.0 *)
-(* Models one bridge's eFPGA, as rtl/br_efpga.sv and rtl/br_efpga_client.sv do: four LUT4 cells,
-   each with an optional output register, a switch matrix over a 16-line bus, a 176-bit scan
-   chain, and the serial client that turns two fabric outputs into requests on arbiter client 3.
-   The bit layout is in docs/brick_model.md section 4.1. *)
+(* Models the brick's eFPGA: four LUT4 cells, each with an optional output register, a switch
+   matrix over a 16-line bus, a 176-bit scan chain, and a serial client that turns two fabric
+   outputs into requests on shared-SRAM arbiter client 2. The bit layout is in
+   docs/brick_model.md section 4.1. *)
 
 let luts = 4
 let lut_bits = 33

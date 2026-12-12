@@ -31,8 +31,8 @@ module O = struct
   [@@deriving hardcaml]
 end
 
-(* The ports of one brick (brick.ml). The four bridges are North, East, West and South, and bridge
-   b owns external pins 8b to 8b + 7. The configuration pins have one bit per fabric. *)
+(* The ports of one brick (brick.ml): one eFPGA, one shared SRAM, and one eTPU. The perimeter I/O
+   ring is physical-only; this interface exposes the eFPGA's eight external lines. *)
 module Brick = struct
   module I = struct
     type 'a t = {
@@ -42,10 +42,10 @@ module Brick = struct
       load_en : 'a;
       load_addr : 'a [@bits 6];
       load_data : 'a [@bits 16];
-      ext_in : 'a [@bits 32];
-      cfg_shift : 'a [@bits 4];
-      cfg_in : 'a [@bits 4];
-      cfg_update : 'a [@bits 4];
+      ext_in : 'a [@bits 8];
+      cfg_shift : 'a;
+      cfg_in : 'a;
+      cfg_update : 'a;
     }
     [@@deriving hardcaml]
   end
@@ -63,9 +63,9 @@ module Brick = struct
       ev_mem_st : 'a;
       ev_mem_addr : 'a [@bits 7];
       ev_mem_value : 'a [@bits 32];
-      ext_out : 'a [@bits 32];
-      etpu_busy : 'a [@bits 4];
-      etpu_done : 'a [@bits 4];
+      ext_out : 'a [@bits 8];
+      etpu_busy : 'a;
+      etpu_done : 'a;
     }
     [@@deriving hardcaml]
   end

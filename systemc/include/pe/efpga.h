@@ -1,11 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-// One bridge's eFPGA, the counterpart of src/brick/efpga.rs, as rtl/br_efpga.sv and
-// rtl/br_efpga_client.sv build it. The fabric is four LUT4 cells, each with an optional output
-// register, and a switch matrix over a 16-line bus. Its configuration is a 176-bit scan chain, laid
-// out as docs/brick_model.md section 4 describes. The serial client turns two fabric outputs into
-// requests on arbiter client 3, so the fabric can reach the bridge SRAM. This header has no
-// SystemC dependency.
+// The brick's eFPGA, the counterpart of src/brick/efpga.rs. The fabric is four LUT4 cells, each
+// with an optional output register, and a switch matrix over a 16-line bus. Its configuration is a
+// 176-bit scan chain, laid out as docs/brick_model.md section 4 describes. The serial client turns
+// two fabric outputs into requests on shared-SRAM arbiter client 2. This header has no SystemC
+// dependency.
 #pragma once
 
 #include <array>
@@ -153,7 +152,7 @@ struct ConfigPins {
     bool update = false;
 };
 
-// Holds one bridge's fabric: the scan chain, the active configuration and the LUT registers. It
+// Holds the brick's fabric: the scan chain, the active configuration and the LUT registers. It
 // starts in the all-zero state, which drives zero everywhere.
 class Fabric {
 public:
@@ -278,7 +277,7 @@ enum class SerialPhase : std::uint8_t {
     Wait,
 };
 
-// Models br_efpga_client, the serial link from the fabric to arbiter client 3. While idle, each
+// Models the serial link from the fabric to shared-SRAM arbiter client 2. While idle, each
 // shift takes one bit into the command and moves the response out by one bit. A rising `go` on an
 // idle client sends the command, and the client is busy until it has the response.
 class SerialClient {
@@ -312,7 +311,7 @@ public:
     }
 
     // Advances the client by one clock. `fabric` holds the fabric's internal outputs, which are
-    // bit_in, shift and go. `granted` says whether arbiter client 3 was granted in this clock, and
+    // bit_in, shift and go. `granted` says whether arbiter client 2 was granted in this clock, and
     // `response` is its response, if any.
     constexpr void clock(const std::array<bool, kInternalOutputs>& fabric, bool granted,
                          std::optional<std::uint16_t> response) {

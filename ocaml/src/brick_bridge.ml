@@ -1,14 +1,13 @@
 (* SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email> *)
 (* SPDX-License-Identifier: Apache-2.0 *)
-(* Models one bridge's 64 x 16 SRAM and its four-client round-robin arbiter, as
-   rtl/br_sram_arbiter.sv does. A grant in cycle g performs the access on the clock that ends
-   it, and the response is visible in cycle g + 2. The model has no cache, so a response is the
-   SRAM word itself. *)
+(* Models the brick's shared 64 x 16 SRAM and its three-client round-robin arbiter: CPU, eTPU and
+   eFPGA serial client. A grant in cycle g performs the access on the clock that ends it, and the
+   response is visible in cycle g + 2. The model has no cache, so a response is the SRAM word itself. *)
 
 let sram_words = 64
-let clients = 4
+let clients = 3
 
-(* The arbiter clients of a bridge are the CPU, two eTPU ports and the eFPGA client. *)
+(* The arbiter clients are the CPU, the eTPU and the eFPGA serial client. *)
 type request = { write : bool; addr : int; wdata : int }
 
 type t = {

@@ -1,8 +1,7 @@
 (* SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email> *)
 (* SPDX-License-Identifier: Apache-2.0 *)
-(* Models one eTPU, as rtl/etpu_dual.sv and rtl/etpu_port.sv do: a 2 x 2 matrix unit and two
-   operand ports. A job runs from the port that [sel] picks, and each port steps through it one
-   SRAM request at a time. The matrix unit follows crates/etpu/src/lib.rs. *)
+(* Models the brick's single-client eTPU: a 2 x 2 matrix unit, one sequencer and one SRAM port.
+   The matrix unit follows crates/etpu/src/lib.rs. *)
 
 let dim = 2
 
@@ -227,35 +226,20 @@ let port_clock p ~start (job : job) ~granted ~response out =
 type etpu = {
   matrix : matrix;
   mutable start_q : bool;
-  ports : port array;
+  port : port;
   mutable finished : bool;
 }
 
-let new_etpu () =
-  { matrix = new_matrix (); start_q = false; ports = [| new_port (); new_port () |]; finished = false }
+let new_etpu () = { matrix = new_matrix (); start_q = false; port = new_port (); finished = false }
 
-let etpu_busy e = port_busy e.ports.(0) || port_busy e.ports.(1)
-let etpu_port_request e port = port_request e.ports.(port)
+let etpu_busy e = port_busy e.port
+let etpu_port_request e = port_request e.port
 
-(* The RTL ORs the two ports' codes, and only one port is busy at a time. *)
-let combine a b = if a = Nop then b else a
-
-(* Advances the eTPU by one clock. A rising [start] while both ports are idle starts a job on the
-   port that [sel] picks. *)
-let etpu_clock e ~start ~sel (job : job) ~(granted : bool array) ~(responses : int option array) =
-  let accept = start && (not e.start_q) && not (etpu_busy e) in
-  let op = combine (port_op e.ports.(0)) (port_op e.ports.(1)) in
-  let out = e.matrix.out in
-  let picked = if sel then 1 else 0 in
-  let finished = ref false in
-  Array.iteri
-    (fun index port ->
-      let start_port = accept && index = picked in
-      if
-        port_clock port ~start:start_port job ~granted:granted.(index)
-          ~response:responses.(index) out
-      then finished := true)
-    e.ports;
+(* Advances the eTPU by one clock. A rising [start] while its sole port is idle starts the job. *)
+let etpu_clock e ~start (job : job) ~granted ~response =
+  let accept = start && not e.start_q && not (etpu_busy e) in
+  let op = port_op e.port in
+  let finished = port_clock e.port ~start:accept job ~granted ~response e.matrix.out in
   matrix_step e.matrix op;
-  e.finished <- !finished;
+  e.finished <- finished;
   e.start_q <- start

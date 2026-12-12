@@ -1,7 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-// One bridge of a brick: its 64 x 16 SRAM and the four-client arbiter in front of it, as
-// rtl/br_sram_arbiter.sv builds them. The cache is not modelled. A grant performs its access on the
+// The brick's 64 x 16 shared SRAM and three-client arbiter. A grant performs its access on the
 // clock edge that ends the grant clock, and its response is visible two clocks later. This header
 // has no SystemC dependency, so the tests can run it without the SystemC library.
 #pragma once
@@ -13,15 +12,12 @@
 
 namespace pe {
 
-// Holds the bridges of a brick, in the order North, East, West and South.
-inline constexpr std::size_t kBridges = 4;
-// Holds the words of one bridge SRAM.
+// Holds the words of the brick's shared SRAM.
 inline constexpr std::size_t kSramWords = 64;
 // Holds the bits of one SRAM word. A 32-bit CPU word is two of them, low half first.
 inline constexpr unsigned kHalfBits = 16;
-// Holds the arbiter clients of one bridge: the CPU (client 0), the two eTPU ports (clients 1 and 2)
-// and the eFPGA serial client (client 3).
-inline constexpr std::size_t kClients = 4;
+// Holds the arbiter clients of the shared SRAM: CPU, eTPU and eFPGA serial.
+inline constexpr std::size_t kClients = 3;
 
 // Holds one client's request for one clock.
 struct Request {
@@ -34,7 +30,7 @@ struct Request {
     friend constexpr bool operator==(const Request&, const Request&) = default;
 };
 
-// Holds the requests of the clients of one bridge in one clock. A client that does not ask holds
+// Holds the requests of the shared-SRAM clients in one clock. A client that does not ask holds
 // nothing.
 using ClientRequests = std::array<std::optional<Request>, kClients>;
 
@@ -44,31 +40,13 @@ struct Grant {
     Request request{};
 };
 
-// Holds the bridge and the SRAM word of the low half of a CPU word.
-struct Location {
-    std::size_t bridge = 0;
-    std::uint8_t word = 0;
-};
-
-// Returns where the 32-bit word at CPU address `addr` lives (docs/brick_model.md section 3). Bits
-// 6:5 of the address pick the bridge, and bits 4:0 pick the word pair. The low half is at SRAM word
-// 2 * a[4:0] and the high half at the next word.
-constexpr Location locate(std::uint8_t addr) {
-    constexpr unsigned kBridgeShift = 5;
-    constexpr unsigned kPairMask = 31;
-    return Location{
-        .bridge = static_cast<std::size_t>(addr >> kBridgeShift),
-        .word = static_cast<std::uint8_t>((addr & kPairMask) << 1U),
-    };
-}
-
-// Returns the SRAM word that eTPU and bridge addresses name. They are 6-bit word addresses that
-// wrap modulo the SRAM size.
+// Returns the SRAM word that eTPU job addresses name. They are 6-bit word addresses that wrap
+// modulo the SRAM size.
 constexpr std::uint8_t wrap_sram(std::size_t addr) {
     return static_cast<std::uint8_t>(addr % kSramWords);
 }
 
-// Models one bridge: its SRAM and the arbiter registers that pick the next grant.
+// Models the brick's shared SRAM and the arbiter registers that pick the next grant.
 class Bridge {
 public:
     // Returns the word at `addr`, without an access.
@@ -97,8 +75,8 @@ public:
         return std::nullopt;
     }
 
-    // Advances the bridge by one clock. `grant` is the request that the arbiter granted in this
-    // clock. A write commits on this edge, and a read returns the word as it is now.
+    // Advances the shared SRAM by one clock. `grant` is the request that the arbiter granted in
+    // this clock. A write commits on this edge, and a read returns the word as it is now.
     constexpr void clock(const std::optional<Grant>& grant) {
         rdata_ = sram_out_;
         responding_ = granted_;

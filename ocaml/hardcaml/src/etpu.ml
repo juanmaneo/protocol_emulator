@@ -1,8 +1,7 @@
 (* SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email> *)
 (* SPDX-License-Identifier: Apache-2.0 *)
-(* Builds one eTPU as rtl/etpu_dual.sv does: a matrix unit and two operand ports, port a and port
-   b. A job runs from one port, which the select input picks when a rising start is accepted while
-   both ports are idle. Each port follows rtl/etpu_port.sv, with one SRAM request at a time. *)
+(* Builds one single-client eTPU: a matrix unit, one sequencer and one SRAM port. The sequencer
+   follows rtl/etpu_port.sv and presents at most one SRAM request at a time. *)
 
 open Hardcaml
 open Signal
@@ -33,7 +32,7 @@ type job = {
   result_addr : Signal.t;
 }
 
-(* Holds what a port sees from its bridge: its grant, its response and the response data. *)
+(* Holds what the eTPU's SRAM port sees: its grant, response-valid and response data. *)
 type port_in = { granted : Signal.t; rsp_valid : Signal.t; rsp_data : Signal.t }
 
 (* Holds what one port drives: its SRAM request, its matrix operation, and whether it is busy. Its
@@ -46,8 +45,8 @@ type port_out = {
   port_done : Signal.t;
 }
 
-(* Holds what the eTPU drives: its busy flag, its done pulse and the SRAM request of each port. *)
-type t = { busy : Signal.t; finished : Signal.t; requests : Bridge.request array }
+(* Holds what the eTPU drives: busy, done and its single SRAM request. *)
+type t = { busy : Signal.t; finished : Signal.t; request : Bridge.request }
 
 (* Returns the value of the first case whose condition is high, or [default] if none is. *)
 let select_by cases ~default =
@@ -142,29 +141,16 @@ let port ~clock ~clear ~start ~(job : job) ~(input : port_in) ~out_valid ~out_da
     port_done = reg spec (written &: last_write);
   }
 
-(* Builds one eTPU. [start] and [sel] are the fabric's outputs, and [a] and [b] are the two ports'
-   views of their bridges. *)
-let create ~clock ~clear ~start ~sel ~job ~(a : port_in) ~(b : port_in) : t =
+(* A rising [start] starts the single sequencer while it is idle. *)
+let create ~clock ~clear ~start ~job ~(input : port_in) : t =
   let spec = Reg_spec.create ~clear () ~clock in
-  let start_a = wire 1 and start_b = wire 1 in
+  let start_port = wire 1 in
   let out_valid = wire 1 and out_data = wire 32 in
-  let port_a = port ~clock ~clear ~start:start_a ~job ~input:a ~out_valid ~out_data in
-  let port_b = port ~clock ~clear ~start:start_b ~job ~input:b ~out_valid ~out_data in
-  (* A start is accepted on a rising edge while both ports are idle, and sel picks the port. *)
+  let sequencer = port ~clock ~clear ~start:start_port ~job ~input ~out_valid ~out_data in
   let start_q = reg spec start in
-  let accept = start &: ~:start_q &: ~:(port_a.port_busy) &: ~:(port_b.port_busy) in
-  start_a <== (accept &: ~:sel);
-  start_b <== (accept &: sel);
-  (* Only one port is busy at a time, and an idle port drives NOP with zero data, so the two
-     ports' codes can be ORed into the matrix unit. *)
-  let matrix =
-    Matrix.create ~clock ~clear ~op:(port_a.op |: port_b.op)
-      ~op_data:(port_a.op_data |: port_b.op_data)
-  in
+  let accept = start &: ~:start_q &: ~:sequencer.port_busy in
+  start_port <== accept;
+  let matrix = Matrix.create ~clock ~clear ~op:sequencer.op ~op_data:sequencer.op_data in
   out_valid <== matrix.Matrix.out_valid;
   out_data <== matrix.Matrix.out_data;
-  {
-    busy = port_a.port_busy |: port_b.port_busy;
-    finished = port_a.port_done |: port_b.port_done;
-    requests = [| port_a.request; port_b.request |];
-  }
+  { busy = sequencer.port_busy; finished = sequencer.port_done; request = sequencer.request }

@@ -1,9 +1,7 @@
 (* SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email> *)
 (* SPDX-License-Identifier: Apache-2.0 *)
-(* Tests one brick. The command-line cases run the built executable with --brick and compare its
-   output with the Rust command line's. The netlist cases drive the brick through its own ports and
-   check its bridges, eTPUs and eFPGA against the values that crates/protocol_emulator/tests/
-   brick.rs expects. Each test states the wiring it relies on, as those tests do. *)
+(* Tests the full single-SRAM brick. Command-line cases compare its CPU with the Rust model; netlist
+   cases cover the shared SRAM, one eFPGA and one eTPU. *)
 
 open Testkit
 
@@ -32,8 +30,6 @@ let prefix_source = "# in, out, loop\n\n0xA200  # in r1\n9200    # out r1\n0x800
 let trap_source = "C605\n9600\nE000\nE000\n8E00\n"
 let mem_rw_source = "C25A\nF903\nC4C3\nFA45\nC611\nF303\n9600\nF445\n9800\n8009\n"
 
-let all_bridges_source =
-  "C401\n2682\nFA03\nFA23\nC25A\nF945\nF962\nF303\n9600\nF423\n9800\nF562\n9A00\nF645\n9C00\n800F\n"
 
 let trap_text = "illegal instruction 0x8E00 at pc 0x04"
 let toggle_trace =
@@ -79,24 +75,20 @@ let clocks brick n =
     Machine.step brick
   done
 
-(* Returns the bridge and first SRAM word of CPU address [addr]: the bridge is the top two bits of
-   the address, and the 32-bit word takes two 16-bit words, the low half first. *)
-let locate addr = (addr lsr 5, 2 * (addr land 31))
+(* The 32-bit CPU word at [addr] is stored low half first in the shared 16-bit SRAM. *)
+let locate addr = 2 * addr
 
-(* Writes the 32-bit word at CPU address [addr] into the SRAM. *)
 let set_cpu_word brick addr value =
-  let bridge, word = locate addr in
-  Machine.set_sram brick ~bridge ~word (value land 0xFFFF);
-  Machine.set_sram brick ~bridge ~word:(word + 1) (value lsr 16)
+  let word = locate addr in
+  Machine.set_sram brick ~word (value land 0xFFFF);
+  Machine.set_sram brick ~word:(word + 1) (value lsr 16)
 
-(* Returns the 32-bit word at CPU address [addr], read from the SRAM. *)
 let cpu_word brick addr =
-  let bridge, word = locate addr in
-  (Machine.sram brick ~bridge ~word:(word + 1) lsl 16) lor Machine.sram brick ~bridge ~word
+  let word = locate addr in
+  (Machine.sram brick ~word:(word + 1) lsl 16) lor Machine.sram brick ~word
 
-(* Writes [values] into the SRAM of bridge [bridge] from word 0. *)
-let preload brick ~bridge values =
-  Array.iteri (fun word value -> Machine.set_sram brick ~bridge ~word value) values
+let preload brick values =
+  Array.iteri (fun word value -> Machine.set_sram brick ~word value) values
 
 (* Returns the events of the clock that just ran, in the order that the command line prints them. *)
 let clock_events brick =
@@ -125,28 +117,16 @@ let events brick n =
 (* Records a failure named [name] when [actual] does not give the [expected] lines. *)
 let check_lines name ~expected actual = check_string name ~expected:(trace expected) (trace actual)
 
-(* Checks every SRAM word of the brick. [expected] lists (bridge, word, value), and a word that it
-   does not name must be zero. *)
+(* Checks every word of the shared SRAM. [expected] lists (word, value); unnamed words are zero. *)
 let check_sram name brick expected =
-  for bridge = 0 to Brick.bridges - 1 do
-    for word = 0 to Pe_hardcaml.Bridge.sram_words - 1 do
-      let want =
-        List.fold_left
-          (fun acc (b, w, value) -> if b = bridge && w = word then value else acc)
-          0 expected
-      in
-      check_int
-        (Printf.sprintf "%s: bridge %d word %d" name bridge word)
-        ~expected:want
-        (Machine.sram brick ~bridge ~word)
-    done
+  for word = 0 to Pe_hardcaml.Bridge.sram_words - 1 do
+    let want = List.fold_left (fun acc (w, value) -> if w = word then value else acc) 0 expected in
+    check_int (Printf.sprintf "%s: SRAM word %d" name word) ~expected:want (Machine.sram brick ~word)
   done
 
-(* Returns the SRAM words of bridge 0 after a matmul job that wrote [results]: the operands, then
-   the four result words. *)
 let matmul_sram results =
-  List.init 4 (fun word -> (0, word, operands.(word)))
-  @ List.init 4 (fun offset -> (0, 4 + offset, results.(offset)))
+  List.init 4 (fun word -> (word, operands.(word)))
+  @ List.init 4 (fun offset -> (4 + offset, results.(offset)))
 
 (* Checks that [f] refuses its arguments with Invalid_argument [message]. *)
 let check_refused name ~message f =
@@ -176,22 +156,19 @@ let serial_config () =
 (* Returns the 23-bit serial command {write, addr[5:0], data[15:0]}. *)
 let command ~write ~addr ~data = (Bool.to_int write lsl 22) lor (addr lsl 16) lor data
 
-(* Shifts [cmd] into the serial client of bridge [bridge], write bit first, then raises go for one
-   clock, as the rest of the test drives it. *)
-let send_command brick ~bridge cmd =
+(* Shifts [cmd] into the brick's serial client, write bit first, then raises go for one clock. *)
+let send_command brick cmd =
   for bit = 22 downto 0 do
-    Machine.set_ext_in brick ~bridge (shift_in lor ((cmd lsr bit) land 1));
+    Machine.set_ext_in brick (shift_in lor ((cmd lsr bit) land 1));
     Machine.step brick
   done;
-  Machine.set_ext_in brick ~bridge go_in;
+  Machine.set_ext_in brick go_in;
   Machine.step brick;
-  Machine.set_ext_in brick ~bridge 0
+  Machine.set_ext_in brick 0
 
-(* Clocks the serial client of bridge [bridge] until it is idle, and returns the clocks it was busy
-   for. *)
-let wait_idle brick ~bridge =
+let wait_idle brick =
   let rec go busy =
-    if Machine.ext_out brick ~bridge land 1 = 0 then busy
+    if Machine.ext_out brick land 1 = 0 then busy
     else if busy = 100 then begin
       fail "serial client stays busy" "100 clocks";
       busy
@@ -203,30 +180,27 @@ let wait_idle brick ~bridge =
   in
   go 0
 
-(* Shifts the 16-bit response of the serial client of bridge [bridge] out, most significant bit
-   first, and returns it. *)
-let read_response brick ~bridge =
+let read_response brick =
   let value = ref 0 in
   for _i = 1 to 16 do
-    value := (!value lsl 1) lor ((Machine.ext_out brick ~bridge lsr 1) land 1);
-    Machine.set_ext_in brick ~bridge shift_in;
+    value := (!value lsl 1) lor ((Machine.ext_out brick lsr 1) land 1);
+    Machine.set_ext_in brick shift_in;
     Machine.step brick
   done;
-  Machine.set_ext_in brick ~bridge 0;
+  Machine.set_ext_in brick 0;
   !value
 
-(* Clocks the brick until eTPU [k] is done, and returns the clocks that it was busy for. The busy
-   clocks are counted before each step, as the Rust tests count them. *)
-let run_job brick k =
+(* Counts the eTPU's busy clocks before each step, matching the Rust test model. *)
+let run_job brick =
   let rec go busy clock =
     if clock = 1000 then begin
-      fail (Printf.sprintf "eTPU %d finishes" k) "still busy after 1000 clocks";
+      fail "eTPU finishes" "still busy after 1000 clocks";
       busy
     end
     else begin
-      let busy = if Machine.etpu_busy brick k then busy + 1 else busy in
+      let busy = if Machine.etpu_busy brick then busy + 1 else busy in
       Machine.step brick;
-      if Machine.etpu_done brick k then busy else go busy (clock + 1)
+      if Machine.etpu_done brick then busy else go busy (clock + 1)
     end
   in
   go 0 0
@@ -274,22 +248,7 @@ let cli_events () =
         [ "--brick"; "--events"; path; "100" ];
       expect_cli "mem_rw events, flags in the other order" ~status:0 ~stdout:mem_rw_events
         ~stderr:"" [ "--events"; path; "100"; "--brick" ]);
-  with_temp_file ".hex" all_bridges_source (fun path ->
-      expect_cli "all four bridges, events" ~status:0
-        ~stdout:
-          "st 03 FFFFFFFF\n\
-           st 23 FFFFFFFF\n\
-           st 45 0000005A\n\
-           st 62 0000005A\n\
-           ld 03 FFFFFFFF\n\
-           out FF\n\
-           ld 23 FFFFFFFF\n\
-           out FF\n\
-           ld 62 0000005A\n\
-           out 5A\n\
-           ld 45 0000005A\n\
-           out 5A\n"
-        ~stderr:"" [ "--brick"; "--events"; path; "100" ]);
+
   with_temp_file ".hex" trap_source (fun path ->
       expect_cli "trap events" ~status:1 ~stdout:"out 05\ntrap 04 8E00\n"
         ~stderr:("protocol_emulator: " ^ trap_text ^ "\n")
@@ -396,29 +355,34 @@ let cli_listing_refusals () =
 (* Holds the netlist cases. The brick is built and loaded through its own ports, as the command
    line and the Rust tests use it. *)
 
-let loads_read_the_word_of_each_bridge () =
-  let brick = brick_with [| ld 1 0; ld 2 32; ld 3 64; ld 4 96; jmp 4 |] in
+let loads_read_the_shared_sram () =
+  let brick = brick_with [| ld 1 0; ld 2 1; ld 3 31; ld 4 32; jmp 4 |] in
   set_cpu_word brick 0 0x0001_0002;
-  set_cpu_word brick 32 0x0003_0004;
-  set_cpu_word brick 64 0x0005_0006;
-  set_cpu_word brick 96 0x0007_0008;
-  check_lines "loads of bridges 0 to 3" ~expected:[ "ld 00 00010002"; "ld 20 00030004";
-    "ld 40 00050006"; "ld 60 00070008" ] (events brick 40)
+  set_cpu_word brick 1 0x0003_0004;
+  set_cpu_word brick 31 0x0005_0006;
+  check_lines "shared SRAM and out-of-range load" ~expected:
+    [ "ld 00 00010002"; "ld 01 00030004"; "ld 1F 00050006"; "ld 20 00000000" ]
+    (events brick 50)
 
-let stores_land_in_the_bridge_words () =
+let stores_land_in_the_shared_sram () =
   let brick =
     brick_with
-      [| ld 1 1; st 1 98; ldi 2 90; st 2 35; ldi 3 195; st 3 69; ld 4 69; ld 5 98; jmp 8 |]
+      [| ld 1 1; st 1 2; ldi 2 90; st 2 3; ldi 3 195; st 3 4; ld 4 4; ld 5 2; jmp 8 |]
   in
   set_cpu_word brick 1 0xCAFE_F00D;
   check_lines "stores and loads, in order"
     ~expected:
-      [ "ld 01 CAFEF00D"; "st 62 CAFEF00D"; "st 23 0000005A"; "st 45 000000C3";
-        "ld 45 000000C3"; "ld 62 CAFEF00D" ]
+      [ "ld 01 CAFEF00D"; "st 02 CAFEF00D"; "st 03 0000005A"; "st 04 000000C3";
+        "ld 04 000000C3"; "ld 02 CAFEF00D" ]
     (events brick 120);
   check_sram "stores" brick
-    [ (0, 2, 0xF00D); (0, 3, 0xCAFE); (3, 4, 0xF00D); (3, 5, 0xCAFE); (1, 6, 0x005A);
-      (2, 10, 0x00C3) ]
+    [ (2, 0xF00D); (3, 0xCAFE); (4, 0xF00D); (5, 0xCAFE); (6, 0x005A); (8, 0x00C3) ]
+
+let cpu_out_of_range_accesses_are_ignored () =
+  let brick = brick_with [| ldi 1 0x5A; st 1 32; ld 2 32; out 2; jmp 4 |] in
+  check_lines "out-of-range accesses return zero and do not write" ~expected:
+    [ "st 20 00000000"; "ld 20 00000000"; "out 00" ] (events brick 40);
+  check_sram "out-of-range store" brick []
 
 let an_access_holds_ex_for_five_clocks () =
   let brick = brick_with [| st 1 0; ld 2 0; st 1 1; jmp 3 |] in
@@ -450,23 +414,16 @@ let configuration_loads_after_a_trap () =
   let brick = brick_with [| 0x8E00 |] in
   let config = Efpga.empty_config () in
   Efpga.route_ext config ~output:0 ~line:1;
-  Machine.load_config brick ~bridge:0 config;
+  Machine.load_config brick config;
   check "halted by the trap" (Machine.halted brick);
-  Machine.set_ext_in brick ~bridge:0 1;
-  check_int "the configuration still drives its output" ~expected:1
-    (Machine.ext_out brick ~bridge:0)
+  Machine.set_ext_in brick 1;
+  check "the configuration still drives its output" ~expected:1 (Machine.ext_out brick)
 
 let brick_without_a_configuration_drives_nothing () =
   let brick = brick_with [||] in
-  Machine.set_ext_in brick ~bridge:0 0xFF;
-  Machine.set_ext_in brick ~bridge:3 0xFF;
+  Machine.set_ext_in brick 0xFF;
   clocks brick 3;
-  for bridge = 0 to 3 do
-    check_int
-      (Printf.sprintf "ext_out of bridge %d" bridge)
-      ~expected:0
-      (Machine.ext_out brick ~bridge)
-  done
+  check_int "unconfigured eFPGA output" ~expected:0 (Machine.ext_out brick)
 
 let settling_keeps_the_events_of_the_clock () =
   let brick = brick_with [| ldi 1 5; out 1; jmp 2 |] in
@@ -479,7 +436,7 @@ let settling_keeps_the_events_of_the_clock () =
     end
   in
   check "an OUT event is seen" (until_out 20);
-  Machine.set_ext_in brick ~bridge:0 0xFF;
+  Machine.set_ext_in brick 0xFF;
   check_string "the event survives a settle" ~expected:"out 05" (show_out brick)
 
 (* Draws one random instruction. LD and ST are left out, because the plain netlist has no data
@@ -543,10 +500,10 @@ let cpu_matches_the_plain_netlist () =
 
 let etpu_default_job () =
   let brick = brick_with [||] in
-  Machine.load_config brick ~bridge:0 (start_config ());
-  preload brick ~bridge:0 operands;
-  Machine.set_ext_in brick ~bridge:0 start_in;
-  check_int "busy clocks of the default job" ~expected:34 (run_job brick 0);
+  Machine.load_config brick (start_config ());
+  preload brick operands;
+  Machine.set_ext_in brick start_in;
+  check_int "busy clocks of the default job" ~expected:34 (run_job brick);
   check_sram "default job" brick (matmul_sram matmul_results);
   check_int "CPU word 2 reads row 0" ~expected:4 (cpu_word brick 2)
 
@@ -555,11 +512,11 @@ let etpu_stream_counts () =
     (fun (stream_count, busy, results) ->
       let job = { Brick.default_job with Brick.stream_count = stream_count } in
       let brick = brick_with ~job [||] in
-      Machine.load_config brick ~bridge:0 (start_config ());
-      preload brick ~bridge:0 operands;
-      Machine.set_ext_in brick ~bridge:0 start_in;
+      Machine.load_config brick (start_config ());
+      preload brick operands;
+      Machine.set_ext_in brick start_in;
       let name = Printf.sprintf "stream count %d" stream_count in
-      check_int (name ^ " busy clocks") ~expected:busy (run_job brick 0);
+      check_int (name ^ " busy clocks") ~expected:busy (run_job brick);
       check_sram name brick (matmul_sram results))
     [
       (0, 26, [| 0; 0; 0; 0 |]);
@@ -568,69 +525,38 @@ let etpu_stream_counts () =
       (3, 38, [| 4; 0; 6; 0 |]);
     ]
 
-let etpu_ports_run_on_the_bridges_the_grid_wires () =
-  (* Per eTPU: its control bridge with the start and sel bits, and the bridges of ports a and b. *)
-  let control = [| (0, 0, 1); (0, 2, 3); (3, 0, 1); (3, 2, 3) |] in
-  let ports = [| [| 0; 1 |]; [| 0; 2 |]; [| 3; 1 |]; [| 3; 2 |] |] in
-  Array.iteri
-    (fun k (bridge, start_bit, sel_bit) ->
-      for port = 0 to 1 do
-        let job_bridge = ports.(k).(port) and other_bridge = ports.(k).(1 - port) in
-        let config = Efpga.empty_config () in
-        Efpga.route_ext config ~output:start_bit ~line:1;
-        Efpga.route_ext config ~output:sel_bit ~line:2;
-        let brick = brick_with [||] in
-        Machine.load_config brick ~bridge config;
-        preload brick ~bridge:job_bridge operands;
-        Machine.set_ext_in brick ~bridge (start_in lor (port lsl 1));
-        let name = Printf.sprintf "eTPU %d port %d" k port in
-        check_int (name ^ " busy clocks") ~expected:34 (run_job brick k);
-        Array.iteri
-          (fun offset value ->
-            let word = 4 + offset in
-            check_int
-              (Printf.sprintf "%s result %d" name offset)
-              ~expected:value
-              (Machine.sram brick ~bridge:job_bridge ~word);
-            check_int
-              (Printf.sprintf "%s other bridge, result %d" name offset)
-              ~expected:0
-              (Machine.sram brick ~bridge:other_bridge ~word))
-          matmul_results
-      done)
-    control
 
 let etpu_job_addresses_wrap_modulo_64 () =
   let job = { Brick.base = 63; stream_addr = 2; stream_count = 2; result_addr = 62 } in
   let brick = brick_with ~job [||] in
-  Machine.load_config brick ~bridge:0 (start_config ());
-  Machine.set_sram brick ~bridge:0 ~word:63 operands.(0);
-  Machine.set_sram brick ~bridge:0 ~word:0 operands.(1);
-  Machine.set_sram brick ~bridge:0 ~word:2 operands.(2);
-  Machine.set_sram brick ~bridge:0 ~word:3 operands.(3);
-  Machine.set_ext_in brick ~bridge:0 start_in;
-  check_int "busy clocks" ~expected:34 (run_job brick 0);
+  Machine.load_config brick (start_config ());
+  Machine.set_sram brick ~word:63 operands.(0);
+  Machine.set_sram brick ~word:0 operands.(1);
+  Machine.set_sram brick ~word:2 operands.(2);
+  Machine.set_sram brick ~word:3 operands.(3);
+  Machine.set_ext_in brick start_in;
+  check_int "busy clocks" ~expected:34 (run_job brick);
   check_sram "wrapped job" brick
-    [ (0, 62, 4); (0, 63, 0); (0, 0, 6); (0, 1, 0); (0, 2, operands.(2)); (0, 3, operands.(3)) ]
+    [ (62, 4); (63, 0); (0, 6); (1, 0); (2, operands.(2)); (3, operands.(3)) ]
 
 let etpu_start_is_edge_triggered () =
   let brick = brick_with [||] in
-  Machine.load_config brick ~bridge:0 (start_config ());
-  preload brick ~bridge:0 operands;
+  Machine.load_config brick (start_config ());
+  preload brick operands;
   (* Start rises at clock 0 and falls at clock 10. It rises again at clock 11, while the job is
      still busy, and that rising edge must not start a second job. *)
   let busy = ref 0 in
   for clock = 0 to 119 do
     let start = clock = 0 || clock >= 11 in
-    Machine.set_ext_in brick ~bridge:0 (if start then start_in else 0);
-    if Machine.etpu_busy brick 0 then incr busy;
+    Machine.set_ext_in brick (if start then start_in else 0);
+    if Machine.etpu_busy brick then incr busy;
     Machine.step brick
   done;
   check_int "one job in 120 clocks" ~expected:34 !busy;
-  Machine.set_ext_in brick ~bridge:0 0;
+  Machine.set_ext_in brick 0;
   Machine.step brick;
-  Machine.set_ext_in brick ~bridge:0 start_in;
-  check_int "a new rising edge starts a job" ~expected:34 (run_job brick 0)
+  Machine.set_ext_in brick start_in;
+  check_int "a new rising edge starts a job" ~expected:34 (run_job brick)
 
 let a_fabric_lut_output_starts_an_etpu_job () =
   let config = Efpga.empty_config () in
@@ -638,44 +564,40 @@ let a_fabric_lut_output_starts_an_etpu_job () =
   Efpga.route_ext config ~output:0 ~line:9;
   Efpga.route_ext config ~output:1 ~line:2;
   let brick = brick_with [||] in
-  Machine.load_config brick ~bridge:0 config;
-  preload brick ~bridge:0 operands;
-  check "eTPU 0 is idle before the start" (not (Machine.etpu_busy brick 0));
-  Machine.set_ext_in brick ~bridge:0 start_in;
+  Machine.load_config brick config;
+  preload brick operands;
+  check "eTPU is idle before the start" (not (Machine.etpu_busy brick));
+  Machine.set_ext_in brick start_in;
   check_int "the LUT copies ext_in bit 0 to ext_out bit 0" ~expected:1
-    (Machine.ext_out brick ~bridge:0 land 1);
-  check_int "busy clocks" ~expected:34 (run_job brick 0);
-  check_int "result of row 0" ~expected:4 (Machine.sram brick ~bridge:0 ~word:4)
+    (Machine.ext_out brick land 1);
+  check_int "busy clocks" ~expected:34 (run_job brick);
+  check_int "result of row 0" ~expected:4 (Machine.sram brick ~word:4)
 
-let etpu_jobs_need_their_control_bits () =
+let etpu_job_needs_a_start_edge () =
   let brick = brick_with [||] in
-  Machine.load_config brick ~bridge:0 (start_config ());
-  Machine.set_ext_in brick ~bridge:0 sel_b_in;
+  Machine.load_config brick (start_config ());
+  Machine.set_ext_in brick sel_b_in;
   clocks brick 5;
-  for k = 0 to 3 do
-    check
-      (Printf.sprintf "eTPU %d started without a start edge" k)
-      (not (Machine.etpu_busy brick k))
-  done
+  check "eTPU did not start without a start edge" (not (Machine.etpu_busy brick))
 
-let cpu_and_job_share_bridge_zero () =
+let cpu_and_job_share_the_sram () =
   let brick = brick_with [| ld 1 0; ld 2 0; jmp 2 |] in
-  Machine.load_config brick ~bridge:0 (start_config ());
-  preload brick ~bridge:0 operands;
-  Machine.set_ext_in brick ~bridge:0 start_in;
-  check_int "busy clocks with the CPU loading" ~expected:34 (run_job brick 0);
-  check_sram "shared bridge" brick (matmul_sram matmul_results)
+  Machine.load_config brick (start_config ());
+  preload brick operands;
+  Machine.set_ext_in brick start_in;
+  check_int "busy clocks with the CPU loading" ~expected:34 (run_job brick);
+  check_sram "shared SRAM" brick (matmul_sram matmul_results)
 
 let cpu_runs_the_job_testbench () =
   let brick =
     brick_with
       [| ldi 1 2; st 1 0; ldi 2 3; st 2 1; ldi 6 77; out 6; wait_high 0; ld 7 2; out 7; jmp 9 |]
   in
-  Machine.load_config brick ~bridge:0 (start_config ());
-  Machine.set_ext_in brick ~bridge:0 start_in;
-  check_int "busy clocks" ~expected:34 (run_job brick 0);
-  check_int "result of row 0" ~expected:6 (Machine.sram brick ~bridge:0 ~word:4);
-  check_int "result of row 0, high half" ~expected:0 (Machine.sram brick ~bridge:0 ~word:5);
+  Machine.load_config brick (start_config ());
+  Machine.set_ext_in brick start_in;
+  check_int "busy clocks" ~expected:34 (run_job brick);
+  check_int "result of row 0" ~expected:6 (Machine.sram brick ~word:4);
+  check_int "result of row 0, high half" ~expected:0 (Machine.sram brick ~word:5);
   Machine.set_pins_in brick 1;
   clocks brick 40;
   check_int "the CPU reads back 6 and writes it to the pins" ~expected:6 (Machine.pins_out brick)
@@ -685,14 +607,14 @@ let lut_truth_table_index_is_in0_plus_two_in1 () =
   Efpga.set_lut config ~lut:0 ~truth:0x0008 ~inputs:[| 1; 2; 0; 0 |] ~registered:false;
   Efpga.route_ext config ~output:0 ~line:9;
   let brick = brick_with [||] in
-  Machine.load_config brick ~bridge:0 config;
+  Machine.load_config brick config;
   List.iter
     (fun (input, want) ->
-      Machine.set_ext_in brick ~bridge:0 input;
+      Machine.set_ext_in brick input;
       check_int
         (Printf.sprintf "ext_in %d" input)
         ~expected:want
-        (Machine.ext_out brick ~bridge:0 land 1))
+        (Machine.ext_out brick land 1))
     [ (0, 0); (1, 0); (2, 0); (3, 1) ]
 
 let lut_and_of_two_external_inputs () =
@@ -700,13 +622,13 @@ let lut_and_of_two_external_inputs () =
   Efpga.set_lut config ~lut:0 ~truth:0x8888 ~inputs:[| 1; 2; 0; 0 |] ~registered:false;
   Efpga.route_ext config ~output:0 ~line:9;
   let brick = brick_with [||] in
-  Machine.load_config brick ~bridge:2 config;
+  Machine.load_config brick config;
   for inputs = 0 to 3 do
-    Machine.set_ext_in brick ~bridge:2 inputs;
+    Machine.set_ext_in brick inputs;
     check_int
       (Printf.sprintf "inputs %d" inputs)
       ~expected:(if inputs = 3 then 1 else 0)
-      (Machine.ext_out brick ~bridge:2)
+      (Machine.ext_out brick )
   done
 
 let registered_lut_output_follows_its_input_one_clock_later () =
@@ -714,17 +636,17 @@ let registered_lut_output_follows_its_input_one_clock_later () =
   Efpga.set_lut config ~lut:0 ~truth:0x0002 ~inputs:[| 1; 0; 0; 0 |] ~registered:true;
   Efpga.route_ext config ~output:0 ~line:9;
   let brick = brick_with [||] in
-  Machine.load_config brick ~bridge:1 config;
-  Machine.set_ext_in brick ~bridge:1 1;
+  Machine.load_config brick config;
+  Machine.set_ext_in brick 1;
   check_int "the register still holds the old value" ~expected:0
-    (Machine.ext_out brick ~bridge:1);
+    (Machine.ext_out brick );
   Machine.step brick;
   check_int "the register takes the input on the clock" ~expected:1
-    (Machine.ext_out brick ~bridge:1);
-  Machine.set_ext_in brick ~bridge:1 0;
-  check_int "the output holds until the next clock" ~expected:1 (Machine.ext_out brick ~bridge:1);
+    (Machine.ext_out brick );
+  Machine.set_ext_in brick 0;
+  check_int "the output holds until the next clock" ~expected:1 (Machine.ext_out brick );
   Machine.step brick;
-  check_int "the next clock takes the new input" ~expected:0 (Machine.ext_out brick ~bridge:1)
+  check_int "the next clock takes the new input" ~expected:0 (Machine.ext_out brick )
 
 let lut_inputs_read_the_registered_value_of_other_luts () =
   let config = Efpga.empty_config () in
@@ -732,14 +654,14 @@ let lut_inputs_read_the_registered_value_of_other_luts () =
   Efpga.set_lut config ~lut:1 ~truth:0x0002 ~inputs:[| 9; 0; 0; 0 |] ~registered:false;
   Efpga.route_ext config ~output:0 ~line:10;
   let brick = brick_with [||] in
-  Machine.load_config brick ~bridge:3 config;
-  Machine.set_ext_in brick ~bridge:3 0;
+  Machine.load_config brick config;
+  Machine.set_ext_in brick 0;
   clocks brick 2;
-  check_int "NOT of 0 is 1" ~expected:1 (Machine.ext_out brick ~bridge:3);
-  Machine.set_ext_in brick ~bridge:3 1;
-  check_int "LUT 1 still sees the register of LUT 0" ~expected:1 (Machine.ext_out brick ~bridge:3);
+  check_int "NOT of 0 is 1" ~expected:1 (Machine.ext_out brick );
+  Machine.set_ext_in brick 1;
+  check_int "LUT 1 still sees the register of LUT 0" ~expected:1 (Machine.ext_out brick );
   Machine.step brick;
-  check_int "one clock after the input changes" ~expected:0 (Machine.ext_out brick ~bridge:3)
+  check_int "one clock after the input changes" ~expected:0 (Machine.ext_out brick )
 
 let configuration_bits_follow_the_documented_layout () =
   let config = Efpga.empty_config () in
@@ -786,27 +708,27 @@ let configuration_refuses_bad_indices () =
 
 let serial_client_writes_and_reads_in_three_clocks () =
   let brick = brick_with [||] in
-  Machine.load_config brick ~bridge:1 (serial_config ());
-  send_command brick ~bridge:1 (command ~write:true ~addr:5 ~data:0xBEEF);
+  Machine.load_config brick (serial_config ());
+  send_command brick (command ~write:true ~addr:5 ~data:0xBEEF);
   check_int "busy for the grant, the wait and the response" ~expected:3
-    (wait_idle brick ~bridge:1);
-  check_int "the write reaches the SRAM" ~expected:0xBEEF (Machine.sram brick ~bridge:1 ~word:5);
-  send_command brick ~bridge:1 (command ~write:false ~addr:5 ~data:0);
-  check_int "the read takes three clocks" ~expected:3 (wait_idle brick ~bridge:1);
-  check_int "the read response is the word" ~expected:0xBEEF (read_response brick ~bridge:1)
+    (wait_idle brick );
+  check_int "the write reaches the SRAM" ~expected:0xBEEF (Machine.sram brick ~word:5);
+  send_command brick (command ~write:false ~addr:5 ~data:0);
+  check_int "the read takes three clocks" ~expected:3 (wait_idle brick );
+  check_int "the read response is the word" ~expected:0xBEEF (read_response brick )
 
 let serial_go_held_high_starts_one_command () =
   let brick = brick_with [||] in
-  Machine.load_config brick ~bridge:1 (serial_config ());
-  send_command brick ~bridge:1 (command ~write:true ~addr:6 ~data:0x1234);
-  Machine.set_ext_in brick ~bridge:1 go_in;
+  Machine.load_config brick (serial_config ());
+  send_command brick (command ~write:true ~addr:6 ~data:0x1234);
+  Machine.set_ext_in brick go_in;
   let busy = ref 0 in
   for _i = 1 to 15 do
-    if Machine.ext_out brick ~bridge:1 land 1 = 1 then incr busy;
+    if Machine.ext_out brick land 1 = 1 then incr busy;
     Machine.step brick
   done;
   check_int "go held high starts one command" ~expected:3 !busy;
-  check_int "the write landed" ~expected:0x1234 (Machine.sram brick ~bridge:1 ~word:6)
+  check_int "the write landed" ~expected:0x1234 (Machine.sram brick ~word:6)
 
 let serial_client_waits_for_the_grant_when_the_cpu_wins () =
   (* After reset the round robin starts at client 0, so a CPU request beats the eFPGA when both ask
@@ -816,17 +738,17 @@ let serial_client_waits_for_the_grant_when_the_cpu_wins () =
   let contended = ref false in
   for delay = 190 to 209 do
     let brick = brick_with [| dly delay; ld 1 32; st 1 40; jmp 3 |] in
-    Machine.set_sram brick ~bridge:1 ~word:0 0x5678;
-    Machine.set_sram brick ~bridge:1 ~word:1 0x1234;
-    Machine.load_config brick ~bridge:1 (serial_config ());
-    send_command brick ~bridge:1 (command ~write:true ~addr:5 ~data:0xBEEF);
-    let busy = wait_idle brick ~bridge:1 in
+    Machine.set_sram brick ~word:0 0x5678;
+    Machine.set_sram brick ~word:1 0x1234;
+    Machine.load_config brick (serial_config ());
+    send_command brick (command ~write:true ~addr:5 ~data:0xBEEF);
+    let busy = wait_idle brick in
     clocks brick 20;
     let name = Printf.sprintf "delay %d" delay in
-    check_int (name ^ ": serial word") ~expected:0xBEEF (Machine.sram brick ~bridge:1 ~word:5);
-    check_int (name ^ ": loaded low half") ~expected:0x5678 (Machine.sram brick ~bridge:1 ~word:16);
+    check_int (name ^ ": serial word") ~expected:0xBEEF (Machine.sram brick ~word:5);
+    check_int (name ^ ": loaded low half") ~expected:0x5678 (Machine.sram brick ~word:16);
     check_int (name ^ ": loaded high half") ~expected:0x1234
-      (Machine.sram brick ~bridge:1 ~word:17);
+      (Machine.sram brick ~word:17);
     if busy > 3 then contended := true
   done;
   check "some delay made the serial client wait for the grant" !contended
@@ -835,10 +757,10 @@ let configuration_after_a_trap_still_loads () =
   let brick = brick_with [| 0x8E00 |] in
   let config = Efpga.empty_config () in
   Efpga.route_ext config ~output:0 ~line:1;
-  Machine.load_config brick ~bridge:0 config;
+  Machine.load_config brick config;
   check "halted by the trap" (Machine.halted brick);
-  Machine.set_ext_in brick ~bridge:0 1;
-  check_int "ext_out follows the configuration" ~expected:1 (Machine.ext_out brick ~bridge:0)
+  Machine.set_ext_in brick 1;
+  check_int "ext_out follows the configuration" ~expected:1 (Machine.ext_out brick)
 
 let tests =
   [
@@ -849,8 +771,8 @@ let tests =
     ("brick CLI option refusals", cli_option_refusals);
     ("brick CLI number refusals", cli_number_refusals);
     ("brick CLI listing refusals", cli_listing_refusals);
-    ("brick loads read each bridge", loads_read_the_word_of_each_bridge);
-    ("brick stores land in the bridge words", stores_land_in_the_bridge_words);
+    ("brick loads read the shared SRAM", loads_read_the_shared_sram);
+    ("brick stores land in the shared SRAM", stores_land_in_the_shared_sram);
     ("brick access holds EX for five clocks", an_access_holds_ex_for_five_clocks);
     ("brick trap halts on the third clock", trap_halts_the_brick_on_the_third_clock);
     ("brick configuration loads after a trap", configuration_loads_after_a_trap);
@@ -859,12 +781,12 @@ let tests =
     ("brick CPU matches the plain netlist", cpu_matches_the_plain_netlist);
     ("eTPU default job", etpu_default_job);
     ("eTPU stream counts", etpu_stream_counts);
-    ("eTPU ports run on their bridges", etpu_ports_run_on_the_bridges_the_grid_wires);
+    ("CPU out-of-range accesses are ignored", cpu_out_of_range_accesses_are_ignored);
     ("eTPU job addresses wrap", etpu_job_addresses_wrap_modulo_64);
     ("eTPU start is edge triggered", etpu_start_is_edge_triggered);
     ("LUT output starts an eTPU job", a_fabric_lut_output_starts_an_etpu_job);
-    ("eTPU jobs need their control bits", etpu_jobs_need_their_control_bits);
-    ("CPU and job share bridge 0", cpu_and_job_share_bridge_zero);
+    ("eTPU requires a start edge", etpu_job_needs_a_start_edge);
+    ("CPU and eTPU share the SRAM", cpu_and_job_share_the_sram);
     ("CPU runs the job testbench", cpu_runs_the_job_testbench);
     ("LUT truth table index", lut_truth_table_index_is_in0_plus_two_in1);
     ("LUT AND of two inputs", lut_and_of_two_external_inputs);

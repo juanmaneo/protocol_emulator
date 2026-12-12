@@ -683,24 +683,22 @@ constexpr auto kTests = std::to_array<TestCase>({
         .name = "brick: LD and ST decode with memory",
         .run = pe::test::load_and_store_decode_with_memory,
     },
-    {.name = "brick: bridge round robin", .run = pe::test::bridge_grants_round_robin},
+    {.name = "brick: three-client SRAM round robin",
+     .run = pe::test::shared_sram_grants_round_robin},
     {
-        .name = "brick: bridge response two clocks after a grant",
-        .run = pe::test::bridge_responds_two_clocks_after_a_grant,
+        .name = "brick: SRAM response latency",
+        .run = pe::test::shared_sram_responds_two_clocks_after_a_grant,
     },
     {
         .name = "brick: CPU matches the machine without memory",
         .run = pe::test::brick_cpu_matches_the_machine_without_memory,
     },
-    {.name = "brick: LD and ST reach every bridge", .run = pe::test::ld_and_st_reach_every_bridge},
-    {.name = "brick: eTPU matmul on port a", .run = pe::test::etpu_matmul_runs_on_port_a},
+    {.name = "brick: CPU accesses one SRAM without aliasing",
+     .run = pe::test::ld_and_st_use_shared_sram},
+    {.name = "brick: single-client eTPU matrix job", .run = pe::test::single_etpu_matmul_runs},
     {
-        .name = "brick: eTPU matmul on port b of bridge 1",
-        .run = pe::test::etpu_port_b_reads_bridge_one,
-    },
-    {
-        .name = "brick: serial client writes and reads",
-        .run = pe::test::serial_client_writes_and_reads_through_bridge_one,
+        .name = "brick: eFPGA serial client shares SRAM",
+        .run = pe::test::serial_client_writes_and_reads_shared_sram,
     },
     {
         .name = "brick: fabric configuration bits",
@@ -711,7 +709,7 @@ constexpr auto kTests = std::to_array<TestCase>({
         .run = pe::test::load_config_takes_177_clocks,
     },
     {
-        .name = "brick: eTPU job finishes after a trap",
+        .name = "brick: eTPU job runs with the CPU",
         .run = pe::test::etpu_finishes_its_job_after_a_trap,
     },
 });

@@ -1,9 +1,9 @@
 (* SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email> *)
 (* SPDX-License-Identifier: Apache-2.0 *)
-(* Builds one bridge's eFPGA as rtl/br_efpga.sv does: four LUT4 cells, each with an optional output
-   register, and a switch matrix over a 16-line bus. The configuration is a 176-bit scan chain.
-   While cfg_shift is high, each edge moves cfg_in into the chain, and cfg_update copies the chain
-   into the active configuration. The bit layout is in docs/brick_model.md, section 4.1. *)
+(* Builds the brick's eFPGA: four LUT4 cells, each with an optional output register, and a switch
+   matrix over a 16-line bus. The configuration is a 176-bit scan chain. While cfg_shift is high,
+   each edge moves cfg_in into the chain, and cfg_update copies the chain into the active
+   configuration. The bit layout is in docs/brick_model.md, section 4.1. *)
 
 open Hardcaml
 open Signal
