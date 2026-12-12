@@ -88,12 +88,15 @@ module etpu #(
   // two products and the accumulator are carry-save compressed before one ACC_W-bit addition. This
   // avoids serial carry-propagate additions and keeps the accumulator modulo 2^ACC_W.
   localparam int PROD_W = ACC_W < 16 ? ACC_W : 16;
+  localparam int ADD_LEVELS = $clog2(ACC_W);
 
   for (genvar r = 0; r < 2; r++) begin : g_row
     logic signed [PROD_W-1:0] prod0;
     logic signed [PROD_W-1:0] prod1;
     logic [ACC_W-1:0]         csa_sum;
     logic [ACC_W-1:0]         csa_carry;
+    logic [ACC_W*ADD_LEVELS-1:0]         add_p;
+    logic [ACC_W*(ADD_LEVELS+1)-1:0]     add_g;
     assign prod0 = PROD_W'(signed'(weight[r][0])) * PROD_W'(signed'(act0));
     assign prod1 = PROD_W'(signed'(weight[r][1])) * PROD_W'(signed'(act1));
     assign prod_d[r][0] = ACC_W'(prod0);
@@ -103,7 +106,39 @@ module etpu #(
     assign csa_sum = acc[r] ^ prod_q[r][0] ^ prod_q[r][1];
     assign csa_carry =
         ((acc[r] & prod_q[r][0]) | (acc[r] & prod_q[r][1]) | (prod_q[r][0] & prod_q[r][1])) << 1;
-    assign acc_next[r] = csa_sum + csa_carry;
+
+    // Parallel-prefix carry computation avoids the long carry-propagation chain of a plain '+'
+    // across the full accumulator width.
+    assign add_p[0 +: ACC_W] = csa_sum ^ csa_carry;
+    assign add_g[0 +: ACC_W] = csa_sum & csa_carry;
+    for (genvar level = 0; level < ADD_LEVELS; level++) begin : g_prefix_level
+      for (genvar bit_index = 0; bit_index < ACC_W; bit_index++) begin : g_prefix_bit
+        if (bit_index >= (1 << level)) begin : g_combine
+          assign add_g[(level + 1) * ACC_W + bit_index] =
+              add_g[level * ACC_W + bit_index] |
+              (add_p[level * ACC_W + bit_index] &
+               add_g[level * ACC_W + bit_index - (1 << level)]);
+          if (level + 1 < ADD_LEVELS) begin : g_prefix_propagate
+            assign add_p[(level + 1) * ACC_W + bit_index] =
+                add_p[level * ACC_W + bit_index] &
+                add_p[level * ACC_W + bit_index - (1 << level)];
+          end
+        end else begin : g_pass
+          assign add_g[(level + 1) * ACC_W + bit_index] = add_g[level * ACC_W + bit_index];
+          if (level + 1 < ADD_LEVELS) begin : g_prefix_propagate
+            assign add_p[(level + 1) * ACC_W + bit_index] = add_p[level * ACC_W + bit_index];
+          end
+        end
+      end
+    end
+    for (genvar bit_index = 0; bit_index < ACC_W; bit_index++) begin : g_sum_bit
+      if (bit_index == 0) begin : g_lsb
+        assign acc_next[r][bit_index] = add_p[bit_index];
+      end else begin : g_upper
+        assign acc_next[r][bit_index] =
+            add_p[bit_index] ^ add_g[ADD_LEVELS * ACC_W + bit_index - 1];
+      end
+    end
   end
 
   // A READ on the completing clock returns the stage-2 value instead of the old accumulator. The
