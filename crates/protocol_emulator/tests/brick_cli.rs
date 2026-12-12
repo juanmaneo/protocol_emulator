@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 //! Runs the `--brick` path of `protocol_emulator` and checks it against `--slices 8`, which runs
-//! the same 32-bit CPU alone. A program without LD or ST gives the same trace. A program with them
-//! gives the same events in the same order, because the brick takes more clocks for each access.
+//! the same 32-bit CPU alone. Programs without LD or ST give the same trace; programs that access
+//! only the brick's 32-word CPU-visible SRAM range give the same memory events.
 
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
@@ -58,12 +58,12 @@ const fn accesses_memory(word: u16) -> bool {
 }
 
 #[test]
-fn brick_events_list_bridge_accesses_in_program_order() {
-    // mem_rw stores and loads through bridges 0 and 2. On the brick each access takes several
-    // clocks, so 100 cycles are enough for all six events.
+fn brick_events_list_memory_accesses_in_program_order() {
+    // mem_rw includes an out-of-range access. The store is reported, but reads outside the
+    // 32-word CPU map return zero. On the brick each access takes several clocks.
     let mem = example("mem_rw");
     let expected =
-        "st 03 0000005A\nst 45 000000C3\nld 03 0000005A\nout 5A\nld 45 000000C3\nout C3\n";
+        "st 03 0000005A\nst 45 000000C3\nld 03 0000005A\nout 5A\nld 45 00000000\nout 00\n";
     for args in [
         ["--brick", "--events", mem.as_str(), "100"],
         [mem.as_str(), "100", "--brick", "--events"],
@@ -107,66 +107,53 @@ fn brick_trace_matches_the_thirty_two_bit_cpu_for_every_example_without_memory_a
 }
 
 #[test]
-fn brick_events_follow_the_thirty_two_bit_cpu_for_examples_with_memory_access() {
-    // The events of the brick are a prefix of the CPU's events, because the same instructions run
-    // in the same order and the brick only reaches each one later.
-    let mut compared = 0;
-    for name in common::example_names("hex") {
-        if !common::hex_words(&name)
-            .iter()
-            .copied()
-            .any(accesses_memory)
-        {
-            continue;
-        }
-        compared += 1;
-        let path = example(&name);
-        let cpu = run(&["--slices", "8", "--events", &path, EVENT_CYCLES, PINS]);
-        let brick = run(&["--brick", "--events", &path, EVENT_CYCLES, PINS]);
-        let cpu_events = text(&cpu.stdout);
-        let brick_events = text(&brick.stdout);
-        assert!(!brick_events.is_empty(), "{name}: the brick made no event");
-        assert!(
-            cpu_events.starts_with(&brick_events),
-            "{name}: the brick's events are not the CPU's events"
-        );
-    }
-    assert!(compared > 0, "no example with memory access");
-}
-
-#[test]
-fn brick_events_match_the_cpu_for_accesses_through_all_four_bridges() {
-    // Each store writes a 32-bit word, so both halves cross the bridge. The program ends in a loop,
-    // so the brick's event list is complete and must equal the CPU's.
-    let source = "
-        ldi r2, 0x01
-        sub zb, ram, r0, r2      ; R2 <- 0 - 1, all 32 bits set
-        st r2, 3                 ; bridge 0, words 6 and 7
-        st r2, 35                ; bridge 1, words 6 and 7
-        ldi r1, 0x5A
-        st r1, 69                ; bridge 2, word 10
-        st r1, 98                ; bridge 3, word 4
-        ld r3, 3
-        out r3
-        ld r4, 35
-        out r4
-        ld r5, 98
-        out r5
-        ld r6, 69
-        out r6
-done:   jmp done";
+fn brick_memory_events_match_cpu_for_addresses_in_the_shared_sram_range() {
+    let source = "ldi r1, 0x5A\nst r1, 3\nld r2, 3\nout r2\ndone: jmp done";
     let listing: String = assemble(source)
         .expect("program assembles")
         .iter()
         .map(|item| format!("{:04X}\n", item.word))
         .collect();
-    let path = write_program("brick_all_bridges.hex", &listing);
-    let expected = "st 03 FFFFFFFF\nst 23 FFFFFFFF\nst 45 0000005A\nst 62 0000005A\n\
-        ld 03 FFFFFFFF\nout FF\nld 23 FFFFFFFF\nout FF\nld 62 0000005A\nout 5A\n\
-        ld 45 0000005A\nout 5A\n";
-    let cpu = run(&["--slices", "8", "--events", path.as_str(), EVENT_CYCLES]);
+    let path = write_program("brick_valid_sram.hex", &listing);
+    let cpu = run(&[
+        "--slices",
+        "8",
+        "--events",
+        path.as_str(),
+        EVENT_CYCLES,
+        PINS,
+    ]);
+    let brick = run(&["--brick", "--events", path.as_str(), EVENT_CYCLES, PINS]);
+    assert_eq!(brick.status.code(), cpu.status.code());
+    assert_eq!(text(&brick.stdout), text(&cpu.stdout));
+    assert!(brick.stderr.is_empty());
+}
+
+#[test]
+fn brick_valid_memory_matches_cpu_and_rejects_out_of_range_aliases() {
+    let source = "
+        ldi r1, 0x5A
+        st r1, 3
+        ld r2, 3
+        out r2
+        st r1, 31
+        ld r3, 31
+        out r3
+        st r1, 32
+        ld r4, 32
+        out r4
+        st r1, 69
+        ld r5, 69
+        out r5
+ done:   jmp done";
+    let listing: String = assemble(source)
+        .expect("program assembles")
+        .iter()
+        .map(|item| format!("{:04X}\n", item.word))
+        .collect();
+    let path = write_program("brick_sram_bounds.hex", &listing);
+    let expected = "st 03 0000005A\nld 03 0000005A\nout 5A\nst 1F 0000005A\nld 1F 0000005A\nout 5A\nst 20 0000005A\nld 20 00000000\nout 00\nst 45 0000005A\nld 45 00000000\nout 00\n";
     let brick = run(&["--brick", "--events", path.as_str(), EVENT_CYCLES]);
-    assert_eq!(text(&cpu.stdout), expected);
     assert_eq!(text(&brick.stdout), expected);
     assert_eq!(brick.status.code(), Some(0));
     assert!(brick.stderr.is_empty());

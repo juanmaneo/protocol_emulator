@@ -83,6 +83,17 @@ pub struct EtpuPort {
 }
 
 impl EtpuPort {
+    /// Returns the operation that this port drives on the matrix unit in this cycle.
+    const fn op(&self) -> Op {
+        match self.state {
+            State::Load0 => Op::Load(self.load[0]),
+            State::Load1 => Op::Load(self.load[1]),
+            State::Stream => Op::Stream(self.stream_word),
+            State::Read0 | State::Read1 => Op::Read,
+            _ => Op::Nop,
+        }
+    }
+
     /// Returns whether a job runs on this port.
     pub const fn busy(&self) -> bool {
         !matches!(self.state, State::Idle)
@@ -100,17 +111,6 @@ impl EtpuPort {
                 wdata: self.result[self.write_index],
             }),
             _ => None,
-        }
-    }
-
-    /// Returns the operation that this port drives on the matrix unit in this cycle.
-    pub const fn op(&self) -> Op {
-        match self.state {
-            State::Load0 => Op::Load(self.load[0]),
-            State::Load1 => Op::Load(self.load[1]),
-            State::Stream => Op::Stream(self.stream_word),
-            State::Read0 | State::Read1 => Op::Read,
-            _ => Op::Nop,
         }
     }
 
@@ -221,7 +221,8 @@ impl EtpuPort {
     }
 }
 
-/// Holds one eTPU: a matrix unit and two operand ports, port a and port b.
+/// Test-only model of the superseded dual-port eTPU wrapper.
+#[cfg(test)]
 #[derive(Clone, Debug, Default)]
 pub struct EtpuDual {
     matrix: MatrixUnit,
@@ -231,6 +232,7 @@ pub struct EtpuDual {
     done: bool,
 }
 
+#[cfg(test)]
 impl EtpuDual {
     /// Returns whether a job runs on either port.
     pub const fn busy(&self) -> bool {
@@ -272,8 +274,46 @@ impl EtpuDual {
     }
 }
 
+/// Holds one eTPU with a single sequencer and one SRAM client.
+#[derive(Clone, Debug, Default)]
+pub struct EtpuSingle {
+    matrix: MatrixUnit,
+    out: Output,
+    start_q: bool,
+    port: EtpuPort,
+    done: bool,
+}
+
+impl EtpuSingle {
+    /// Returns whether the sequencer is running a job.
+    pub const fn busy(&self) -> bool {
+        self.port.busy()
+    }
+
+    /// Returns whether the done pulse is high in this cycle.
+    pub const fn done(&self) -> bool {
+        self.done
+    }
+
+    /// Returns the SRAM request presented by the sequencer in this cycle.
+    pub const fn request(&self) -> Option<Request> {
+        self.port.request()
+    }
+
+    /// Advances the single-port eTPU by one clock.
+    pub fn clock(&mut self, start: bool, job: EtpuJob, granted: bool, response: Option<u16>) {
+        let accept = start && !self.start_q && !self.busy();
+        let op = self.port.op();
+        let out = self.out;
+        self.done = self.port.clock(accept, job, granted, response, out);
+        self.out = self.matrix.step(op);
+        self.start_q = start;
+    }
+}
+
 /// Returns the operation that the matrix unit sees. The RTL ORs the two ports' codes, and only one
 /// port is busy at a time, so the operation of the busy port is the one that counts.
+#[cfg(test)]
 fn combine(ops: [Op; 2]) -> Op {
     if ops[0] == Op::Nop { ops[1] } else { ops[0] }
 }

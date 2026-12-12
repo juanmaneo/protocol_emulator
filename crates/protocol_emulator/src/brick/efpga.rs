@@ -3,7 +3,7 @@
 //! Models one bridge's eFPGA, as `rtl/br_efpga.sv` and `rtl/br_efpga_client.sv` do. The fabric is
 //! four LUT4 cells, each with an optional output register, and a switch matrix over a 16-line bus.
 //! Its configuration is a 176-bit scan chain. The serial client turns two fabric outputs into
-//! requests on arbiter client 3, so the fabric can reach the bridge SRAM. The bit layout is in
+//! requests on arbiter client 2, so the fabric can reach the shared SRAM. The bit layout is in
 //! `docs/brick_model.md`.
 
 use std::array;
@@ -234,7 +234,7 @@ const ADDR_SHIFT: u32 = 16;
 /// Holds the top bit of a response, which the fabric reads as `rsp_bit`.
 const RSP_TOP: u16 = 0x8000;
 
-/// Models `br_efpga_client`, the serial link from the fabric to arbiter client 3. While idle, each
+/// Models `br_efpga_client`, the serial link from the fabric to arbiter client 2. While idle, each
 /// shift takes one bit into the command and moves the response out by one bit. A rising `go` on an
 /// idle client sends the command, and the client is busy until it has the response.
 #[derive(Clone, Copy, Debug, Default)]
@@ -270,7 +270,7 @@ impl SerialClient {
     }
 
     /// Advances the client by one clock. `bit_in`, `shift` and `go` are the fabric's outputs.
-    /// `granted` says whether arbiter client 3 was granted in this cycle, and `response` is its
+    /// `granted` says whether arbiter client 2 was granted in this cycle, and its
     /// response, if any.
     pub fn clock(
         &mut self,

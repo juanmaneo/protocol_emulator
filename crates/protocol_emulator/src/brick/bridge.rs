@@ -6,8 +6,8 @@
 
 /// Holds the words of one bridge SRAM.
 pub const SRAM_WORDS: usize = 64;
-/// Holds the arbiter clients of one bridge: the CPU, two eTPU ports and the eFPGA client.
-pub const CLIENTS: usize = 4;
+/// Holds the arbiter clients of the brick SRAM: the CPU, eTPU sequencer and eFPGA client.
+pub const CLIENTS: usize = 3;
 
 /// Holds one client's request for one cycle.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

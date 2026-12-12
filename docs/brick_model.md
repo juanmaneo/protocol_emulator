@@ -1,29 +1,25 @@
 # Brick model
 
-This is the Rust model of one Matriochki brick, the machine that `rtl/br_brick.sv` builds from a
-32-bit CPU, four bridges, four eTPUs and four eFPGAs. It is the reference for the other language
-ports. The code is `crates/protocol_emulator/src/brick.rs` and `src/brick/`, and
-`protocol_emulator --brick` runs a program on it.
+This is the Rust model of the proposed Matriochki brick: one 32-bit CPU, a single shared 64 × 16
+data SRAM, one eFPGA and one single-client eTPU. The current top-level RTL has not yet been updated
+to this architecture; this model follows [architecture.md](architecture.md), not the superseded
+four-bridge RTL. The code is `crates/protocol_emulator/src/brick.rs` and `src/brick/`.
 
-The spec is [architecture.md](architecture.md) (Target, Bridge block, eTPU, Grid routing, Cache
-hierarchy) and [isa.md](isa.md) (sections 3.3 and 6.1). In the runs of section 10, events and
-values match the RTL, except where the RTL reads SRAM that was never written (item 4 of section 9).
-The busy times of eTPU jobs, the serial client and the fabric outputs match too. LD and ST cycle
-counts do not. Section 9 lists every difference.
+`protocol_emulator --brick` runs a program on the model. The CPU ISA is in [isa.md](isa.md). The
+model is cycle-stepped, but omits the RTL cache hierarchy, so memory latency is intentionally not
+cycle-equivalent to a future integrated implementation.
 
 ## 1. What is modelled
 
-| Block | Model | RTL |
+| Block | Model | Intended hardware role |
 | --- | --- | --- |
-| 32-bit CPU | `Cpu<8, CpuPort>`: the existing 8-slice model, with its data memory served by the bridges | `pe_cpu32` |
-| Bridge | 64 × 16 SRAM and a round-robin arbiter with four clients: the CPU (client 0), two eTPU ports (clients 1 and 2) and the eFPGA serial client (client 3) | `br_bridge` without its cache, `br_sram_arbiter`, SRAM |
-| eTPU | `EtpuDual`: one `etpu::Etpu` matrix unit, two operand ports and an edge-triggered start | `etpu_dual`, `etpu_port`, `etpu` |
-| eFPGA | four LUT4 cells, each with an optional output register, a 16-line bus, a 176-bit scan chain and a serial client | `br_efpga`, `br_efpga_client` |
+| CPU | `Cpu<8, CpuPort>`: one shared-fetch 32-bit CPU | `pe_cpu32` |
+| Shared memory | One 64 × 16 SRAM with a three-client round-robin arbiter: CPU (0), eTPU (1), eFPGA serial client (2) | Standalone SRAM macro and minimum shared-memory interface |
+| eTPU | `EtpuSingle`: one matrix unit, one sequencer and one SRAM client | One `etpu` / `etpu_port` instance, not `etpu_dual` |
+| eFPGA | Four LUT4 cells, optional output registers, a 16-line bus and a 176-bit scan chain | `br_efpga` and `br_efpga_client` |
 
-Not modelled: the caches (`br_cache` on client 0 of each bridge, and `pe_cache_hier` between the
-CPU and the bridges) and the brick link (`HAS_LO`, `HAS_HI`; the model is a stand-alone brick). The
-arbiter is plain round robin. The RTL's masking of clients 1 to 3 on a client-0 read, and `cpu_yield`,
-are not modelled (section 9, item 3).
+The model has no caches, physical I/O ring, or Tiny Tapeout pin mux. It models one SRAM arbiter,
+not a standalone Bridge or cache hierarchy.
 
 ## 2. API
 
@@ -31,14 +27,14 @@ are not modelled (section 9, item 3).
 use protocol_emulator::brick::{Brick, EtpuJob, FabricConfig};
 
 let mut brick = Brick::new(); // Brick::with_job(job) sets the eTPU job instead
-brick.load(&words)?;            // CPU program, as Cpu::load
-brick.load_config(1, &config)?; // 177 clocks; FabricConfig::lut, route_ext and route_int
-brick.set_ext_in(1, 0b01);      // ext_in[0] of bridge 1
-brick.step()?;                  // one clock; Err(Trap) on the clock that traps
-brick.ext_out(1);               // this clock's ext_out of bridge 1
-brick.etpu_busy(0);
-brick.word(addr);               // CPU view of a 32-bit word, without an access
-brick.sram(bridge, word);       // one SRAM word, without an access
+brick.load(&words)?;             // CPU program, as Cpu::load
+brick.load_config(&config)?;     // 177 clocks; FabricConfig::lut, route_ext and route_int
+brick.set_ext_in(0b01);          // eFPGA external input bus
+brick.step()?;                   // one clock; Err(Trap) on the clock that traps
+brick.ext_out();                 // this clock's external output bus
+brick.etpu_busy();
+brick.word(addr);                // CPU view of a 32-bit word, without an access
+brick.sram(word);                // one 16-bit SRAM word, without an access
 ```
 
 `Cpu` is now `Cpu<SLICES, M>`, where `M: DataMemory` serves the data memory. `M` defaults to
@@ -47,19 +43,14 @@ brick.sram(bridge, word);       // one SRAM word, without an access
 
 ## 3. Memory map
 
-CPU word address `a` (7 bits, 0 to 127) selects:
+The SRAM holds 64 × 16-bit words. CPU data-memory addresses 0 through 31 map to pairs of SRAM
+words: CPU word `a` uses SRAM word `2a` for bits 15:0 and `2a + 1` for bits 31:16. Addresses
+32 through 127 are outside this baseline memory map: reads return zero and writes are ignored,
+without wrapping or aliasing. The eTPU and eFPGA use 6-bit SRAM word addresses and therefore address
+the same 64-word storage.
 
-- bridge `a[6:5]`: 0 North, 1 East, 2 West, 3 South;
-- SRAM word `2 · a[4:0]` for bits 15:0 of the 32-bit word, and SRAM word `2 · a[4:0] + 1` for
-  bits 31:16.
-
-So CPU address 0 is bridge 0, SRAM words 0 and 1. CPU address 35 is bridge 1, SRAM words 6 and 7.
-CPU address 127 is bridge 3, SRAM words 62 and 63.
-
-eTPU addresses are SRAM word addresses (6 bits) on the bridge that runs the job, and they wrap
-modulo 64. They share storage with the CPU words. With the default job, the operands are CPU word 0
-(row 0 at SRAM 0, row 1 at SRAM 1), the stream is CPU word 1 (SRAM 2 and 3), and the results are
-CPU word 2 (R0: SRAM 4 low, 5 high) and CPU word 3 (R1: SRAM 6 low, 7 high).
+With the default eTPU job, SRAM words 0 and 1 hold the two operand rows, words 2 and 3 hold stream
+data, and words 4 through 7 receive the two 32-bit results (low half first).
 
 ## 4. eFPGA
 
@@ -104,7 +95,7 @@ Evaluation, per clock:
 
 The fabric drives `bit_in`, `shift` and `go` and reads `busy` and `rsp_bit`. Both are registers,
 so no loop through the fabric is combinational. The client is `br_efpga_client`, and it is arbiter
-client 3 of its bridge.
+client 2 of the shared SRAM arbiter.
 
 - While idle, each clock with `shift` high moves `bit_in` into a 23-bit command, `{write,
   addr[5:0], wdata[15:0]}`, write bit first. The same clock moves the response register left one
@@ -120,35 +111,15 @@ client 3 of its bridge.
 
 ### 5.1 Ports, start and select
 
-Each eTPU has two operand ports, a and b. Each port is one bridge client, as in
-`rtl/br_etpu_grid.sv` and the eTPU table of [architecture.md](architecture.md#etpu):
-
-| eTPU | Port a | Port b |
-| --- | --- | --- |
-| 0 | North, client 1 | East, client 1 |
-| 1 | North, client 2 | West, client 1 |
-| 2 | South, client 1 | East, client 2 |
-| 3 | South, client 2 | West, client 2 |
-
-The start and select bits come from the eFPGA outputs of bridges 0 and 3, as set in
-`rtl/br_brick.sv` (lines 120 and 121). `docs/architecture.md` does not fix these bits. The RTL's
-choice is a user decision (see the header of `rtl/br_brick.sv`):
-
-| eTPU | start | sel |
-| --- | --- | --- |
-| 0 | bridge 0, `ext_out[0]` | bridge 0, `ext_out[1]` |
-| 1 | bridge 0, `ext_out[2]` | bridge 0, `ext_out[3]` |
-| 2 | bridge 3, `ext_out[0]` | bridge 3, `ext_out[1]` |
-| 3 | bridge 3, `ext_out[2]` | bridge 3, `ext_out[3]` |
-
-`sel` 0 runs the job on port a and `sel` 1 on port b. Bridges 0 and 3 hold port a of every eTPU,
-so with `sel` 0 the job reads the SRAM of bridge 0 or 3.
+The target has one eTPU sequencer with one SRAM client; there is no port selector or second
+sequencer. A rising edge on eFPGA `ext_out[0]` starts a job. The model uses one fixed `EtpuJob`
+address set and the same shared SRAM as the CPU and eFPGA.
 
 ### 5.2 Start
 
-A job is accepted on a clock where `start` is high, `start` was low on the clock before, and both
-ports are idle. `sel` is read on that clock and picks the port for the whole job. Busy is high from
-the next clock. A `start` while busy is ignored, and a `start` held high runs one job.
+A job is accepted on a clock where `start` is high, `start` was low on the clock before, and the
+single eTPU SRAM client is idle. There is no port selector. Busy is high from the next clock. A
+`start` while busy is ignored, and a `start` held high runs one job.
 
 ### 5.3 Job
 
@@ -186,28 +157,28 @@ two clocks after it is presented (`crates/etpu/src/lib.rs`, `Etpu::step`). That 
 
 `Brick::step` advances one clock. Every block reads the state from the start of the clock:
 
-1. The bridges present their responses, and the CPU steps and presents its request, if any.
+1. The shared SRAM arbiter presents the client's response, and the CPU steps and presents its
+   request, if any.
 2. The fabric outputs are computed from the state at the start of the clock and the external inputs.
-3. The requests are collected: the CPU, the eTPU ports and the serial clients.
-4. Each bridge grants one request. Its round robin starts at the client after the last grant.
-5. The CPU's grant is recorded. The eTPUs, serial clients, fabrics and bridges then take the edge.
+3. The CPU, eTPU and eFPGA serial-client requests are collected.
+4. The three-client arbiter grants at most one request, starting its round robin after the last grant.
+5. The CPU's grant is recorded. The eTPU, serial client, fabric and arbiter then take the edge.
 
 A grant in clock `g` performs its access on the edge that ends `g`, and its response is visible in
 clock `g + 2`. `cycles()` counts every clock, including the trapping one. After a trap the CPU
-stops, and the bridges, eTPUs and fabrics keep clocking. In `rtl/br_brick.sv`, `trap` is an output
-of the CPU alone, and no other block takes it.
+stops, while the shared-memory client logic and fabric keep clocking. This is model behavior; the
+production RTL has not yet been updated to the proposed brick architecture.
 
 ## 7. Loads and stores
 
-- A 32-bit access is two 16-bit accesses on client 0 of the bridge that holds the word, low half
-  first. The high half is requested in the clock that the low response arrives.
+- A 32-bit access is two 16-bit accesses through the shared SRAM arbiter, low half first. The high
+  half is requested in the clock that the low response arrives.
 - EX stalls until the high response. Uncontended, an access is presented in its first EX clock `c`
   and completes at `c + 4`, so EX holds for 5 clocks. Two accesses in a row complete 5 clocks apart.
   The `ld` or `st` event is printed in the clock that completes the access.
 - A write commits on the grant of each half. A read takes each half when it is granted.
-- The two halves are separate accesses, so a read can tear. Two writes by other clients, one to each
-  half and granted in that order between the two reads, can give an old low half with a new high
-  half. `rtl/pe_cache_bridge.sv` describes this race.
+- The two halves are separate accesses, so a read can tear. Writes by other clients granted between
+  the low- and high-half reads can produce a mixed 32-bit value.
 - The model's SRAM starts at zero. The RTL's PDK SRAM model powers up with X (section 9).
 
 ## 8. Command line, trace and events
@@ -267,13 +238,14 @@ Each difference below is measured in section 10 unless it is marked "by construc
    as in `tb/tb_br_brick.sv`.
 7. **Program load.** `tb/tb_br_brick.sv` writes the program one word per clock while reset is held.
    The model loads it at once. Cycle counts start after reset in both.
-8. **Start and select bits.** The model uses the bits of section 5.1, which the RTL uses too. The
-   docs do not fix them (section 5.1).
+8. **eTPU start wiring.** The model starts the eTPU from eFPGA `ext_out[0]` (section 5.1). This is
+   the proposed architecture contract, not a verified connection in the superseded RTL.
 
-## 10. Cross-check against the RTL
+## 10. Historical cross-check against the superseded RTL
 
-The cross-check bench is scratch. It is not in `tb/` or `scripts/sv_check.sh`; it lives in the
-ignored `target/tmp/xcheck/` directory, so this section cannot be re-run from a clean checkout.
+The following results are from a scratch bench for the old four-bridge/four-eTPU RTL. They do not
+validate the current proposed single-SRAM/single-eTPU architecture. The cross-check bench is not
+tracked and cannot be rerun from a clean checkout.
 Moving the bench into `tb/` is a decision for the user. It instantiates `br_brick` with the PDK SRAM model, as
 `tb/tb_br_brick.sv` does, loads a program into instruction memory during reset, and prints the
 events of section 8.
@@ -310,9 +282,8 @@ and the brick link.
 
 ## 11. Tests
 
-- `crates/protocol_emulator/tests/brick.rs` covers the address map and both halves of each SRAM
-  word, loads and stores through each bridge, the five-clock EX stall, the eTPU job (values, busy
-  time, each port, address wrap and the edge-triggered start), the fabric (LUTs, registers, the
-  chain and the bit layout), the serial client, traps and argument errors.
+- `crates/protocol_emulator/tests/brick.rs` covers the single-SRAM map and endianness, out-of-range
+  behavior, CPU loads/stores, one eTPU job on its single client, and the eFPGA serial client sharing
+  the same memory. Detailed LUT, sequencer and SRAM-arbiter behavior also has module unit tests.
 - `crates/protocol_emulator/tests/brick_cli.rs` covers the command line: the trace against
   `--slices 8`, the events, the trap status and the argument errors.
