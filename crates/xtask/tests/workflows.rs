@@ -189,8 +189,8 @@ fn fpga_test_pads_imem_and_rejects_warnings_missing_pass_and_errors() {
         .expect("write input");
     tool(
         &root,
-        "python3",
-        "test \"$*\" = '-W error -m unittest discover -s fpga -p test_*.py'",
+        "cargo",
+        "test \"$*\" = 'test -p xtask fpga::load_program_tests -- --nocapture'",
     );
     tool(
         &root,

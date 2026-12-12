@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // Self-checking test of the Arty A7 top, one Matriochki brick. SW3 holds the brick in reset while
 // the bench streams commands over the USB-UART, one bit per 16 clocks, so every byte goes through
-// arty_a7_uart_rx and arty_a7_brick_loader. The bench loads the eFPGA configuration of bridge 2 and
-// the program named by +IMEM=<file> (one hex word per line, no comments), then drops SW3. The OLED
-// and SPI monitors check the SSD1331 init, two complete waveform images and the first two Mode-0
-// SPI frames on JC. Last, the bench loads a program that traps and checks the trap outputs.
+// arty_a7_uart_rx and arty_a7_brick_loader. The bench configures the single eFPGA and loads the
+// program named by +IMEM=<file> (one hex word per line, no comments), then drops SW3. The OLED and
+// SPI monitors check the SSD1331 init, two complete waveform images and the first two Mode-0 SPI
+// frames on JC. Last, the bench loads a program that traps and checks the trap outputs.
 module tb_arty_a7_top;
   localparam int POWER_WAIT_CYCLES = 1000;
   localparam int RESET_CYCLES = 320;
@@ -165,15 +165,9 @@ module tb_arty_a7_top;
     for (int i = 0; i < CFG_BYTES; i++) send_byte(cfg_byte(i));
   endtask
 
-  task automatic check_efpga_configs(input logic [CFG_BITS-1:0] expected);
-    if (dut.brick.fabric.g_bridge[2].bridge.fabric.cfg !== expected) begin
-      $fatal(1, "bridge 2 eFPGA configuration is %h, expected %h",
-             dut.brick.fabric.g_bridge[2].bridge.fabric.cfg, expected);
-    end
-    if (dut.brick.fabric.g_bridge[0].bridge.fabric.cfg !== '0
-        || dut.brick.fabric.g_bridge[1].bridge.fabric.cfg !== '0
-        || dut.brick.fabric.g_bridge[3].bridge.fabric.cfg !== '0) begin
-      $fatal(1, "bridges 0, 1 and 3 have no configuration and must stay clear");
+  task automatic check_efpga_config(input logic [CFG_BITS-1:0] expected);
+    if (dut.brick.fabric.cfg !== expected) begin
+      $fatal(1, "eFPGA configuration is %h, expected %h", dut.brick.fabric.cfg, expected);
     end
   endtask
 
@@ -201,27 +195,27 @@ module tb_arty_a7_top;
     sw[3] = 1'b1;
     wait_clocks(8);
     if (dut.brick_rst_n !== 1'b0) $fatal(1, "SW3 up must hold the brick in reset");
-    check_efpga_configs('0);
+    check_efpga_config('0);
 
-    // The eFPGA chain of bridge 2 is shifted now but applied only when SW3 drops.
-    send_config(2'd2);
+    // The single eFPGA chain is shifted now but applied only when SW3 drops.
+    send_config(2'd0);
     wait_clocks(40);
-    if (dut.brick.fabric.g_bridge[2].bridge.fabric.cfg_chain !== expected_chain()) begin
-      $fatal(1, "bridge 2 configuration chain is %h, expected %h",
-             dut.brick.fabric.g_bridge[2].bridge.fabric.cfg_chain, expected_chain());
+    if (dut.brick.fabric.cfg_chain !== expected_chain()) begin
+      $fatal(1, "eFPGA configuration chain is %h, expected %h",
+             dut.brick.fabric.cfg_chain, expected_chain());
     end
-    check_efpga_configs('0);
+    check_efpga_config('0);
 
     send_imem(1'b0);
     wait_clocks(20);
     if (dut.program_loaded !== 1'b1) $fatal(1, "the last IMEM byte did not set program_loaded");
     if (dut.pc !== 6'd0 || dut.trap !== 1'b0) $fatal(1, "brick must not run while SW3 is up");
 
-    // SW3 down releases the brick and applies the configuration to bridge 2.
+    // SW3 down releases the brick and applies the eFPGA configuration.
     sw[3] = 1'b0;
     wait_clocks(4);
     if (dut.brick_rst_n !== 1'b1) $fatal(1, "brick must leave reset when SW3 drops");
-    check_efpga_configs(expected_chain());
+    check_efpga_config(expected_chain());
     if (led[2] !== 1'b1 || led[3] !== 1'b0) $fatal(1, "LEDs must show a loaded program, got %b", led);
 
     wait (two_images_done);
@@ -257,7 +251,7 @@ module tb_arty_a7_top;
     wait_clocks(8);
     if (dut.program_loaded !== 1'b1) $fatal(1, "BTN0 must keep the program loaded");
     if (dut.out_sel !== 4'd0) $fatal(1, "BTN0 must clear out_sel, got %0d", dut.out_sel);
-    check_efpga_configs('0);
+    check_efpga_config('0);
     for (int n = 0; n < 1000 && !dut.trap; n++) wait_clocks(1);
     if (dut.trap_pc !== 6'(TRAP_PC) || dut.trap_word !== ILLEGAL_WORD) begin
       $fatal(1, "after BTN0 the kept IMEM must trap at pc %0d again, got pc %0d word %h", TRAP_PC,

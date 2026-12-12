@@ -13,6 +13,10 @@ use crate::{FPGA_OUT_DIR, IMEM_WORDS};
 
 const TOP: &str = "arty_a7_top";
 const WARNINGS: &[&str] = &["warning", "sorry"];
+
+#[cfg(all(test, unix))]
+mod load_program_tests;
+
 const SOURCES: &[&str] = &[
     "rtl/pe_pkg.sv",
     "rtl/pe_alu_slice.sv",
@@ -21,19 +25,14 @@ const SOURCES: &[&str] = &[
     "rtl/pe_instruction_memory.sv",
     "rtl/protocol_emulator.sv",
     "rtl/pe_cpu32.sv",
-    "rtl/pe_cache.sv",
-    "rtl/pe_cache_bridge.sv",
-    "rtl/pe_cache_hier.sv",
     "rtl/br_efpga.sv",
     "rtl/br_efpga_client.sv",
+    "rtl/br_cpu_sram_client.sv",
     "rtl/br_sram_arbiter.sv",
-    "rtl/br_cache.sv",
     "fpga/br_sram_macro.sv",
-    "rtl/br_bridge.sv",
     "rtl/etpu.sv",
     "rtl/etpu_port.sv",
-    "rtl/etpu_dual.sv",
-    "rtl/br_etpu_grid.sv",
+    "rtl/etpu_single.sv",
     "rtl/br_brick.sv",
     "fpga/arty_a7_uart_rx.sv",
     "fpga/arty_a7_brick_loader.sv",
@@ -68,16 +67,13 @@ pub(crate) fn test(root: &Path) -> Result<()> {
     words.resize(IMEM_WORDS, "E000");
     fs::write(&imem, format!("{}\n", words.join("\n")))?;
     clean(
-        Command::new("python3").current_dir(root).args([
-            "-W",
-            "error",
-            "-m",
-            "unittest",
-            "discover",
-            "-s",
-            "fpga",
+        Command::new("cargo").current_dir(root).args([
+            "test",
             "-p",
-            "test_*.py",
+            "xtask",
+            "fpga::load_program_tests",
+            "--",
+            "--nocapture",
         ]),
         WARNINGS,
         true,
