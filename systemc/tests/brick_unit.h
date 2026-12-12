@@ -181,4 +181,32 @@ inline void etpu_finishes_its_job_after_a_trap(Report& report) {
     expect_equal(report, brick.sram(4), std::uint16_t{4}, "eTPU completes while CPU executes");
 }
 
+inline void cpu_observes_etpu_writeback_through_shared_sram(Report& report) {
+    constexpr std::array program_words{std::uint16_t{0xF102}, std::uint16_t{0x8000}};
+    pe::Brick brick{program_of(std::span{program_words})};
+    brick.set_sram(0, 0xFE03);
+    brick.set_sram(1, 0x0401);
+    brick.set_sram(2, 0xFF05);
+    brick.set_sram(3, 0x02FD);
+    pe::FabricConfig config;
+    config.route_ext(0, pe::kLineExt);
+    const auto loaded = brick.load_config(config);
+    expect_true(report, loaded.has_value(), "eFPGA config loads");
+    brick.set_ext_in(1);
+
+    bool completed = false;
+    for (unsigned cycle = 0; cycle < 128 && !completed; ++cycle) {
+        const auto stepped = brick.step();
+        expect_true(report, stepped.has_value(), "CPU does not trap while eTPU runs");
+        completed = brick.etpu_done();
+    }
+    expect_true(report, completed, "eTPU completes");
+    for (unsigned cycle = 0; cycle < 32; ++cycle) {
+        const auto stepped = brick.step();
+        expect_true(report, stepped.has_value(), "CPU keeps running after eTPU completes");
+    }
+    expect_equal(report, brick.cpu().reg(1), std::uint32_t{4},
+                 "CPU reads eTPU result through shared SRAM");
+}
+
 }  // namespace pe::test

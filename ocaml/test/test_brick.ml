@@ -77,6 +77,28 @@ let etpu_job () =
   check_int "CPU word 2 is R0" ~expected:4 (Brick.word brick 2);
   check_int "CPU word 3 is R1" ~expected:6 (Brick.word brick 3)
 
+(* The CPU reads the eTPU's final writeback through the same shared SRAM after the job completes. *)
+let cpu_observes_etpu_writeback () =
+  let brick = Brick.create () in
+  Brick.load brick [| mem_word ~store:false 1 2; 0x8000 |];
+  List.iteri (fun index word -> Brick.set_sram brick index word)
+    [ 0xFE03; 0x0401; 0xFF05; 0x02FD ];
+  let config = Brick_efpga.new_config () in
+  Brick_efpga.config_route_ext config 0 1;
+  check "load_config" (Brick.load_config brick config = Ok ());
+  Brick.set_ext_in brick 1;
+  let rec wait_for_done remaining =
+    if remaining = 0 then false
+    else if Result.is_error (Brick.step brick) then false
+    else Brick.etpu_done brick || wait_for_done (remaining - 1)
+  in
+  check "eTPU completes" (wait_for_done 128);
+  for _ = 1 to 32 do
+    check "no trap" (Result.is_ok (Brick.step brick))
+  done;
+  check_int "CPU sees eTPU result through shared SRAM" ~expected:4
+    (Brick_cpu.reg (Brick.cpu brick) 1)
+
 (* The fabric's registered LUT and direct external route remain cycle-accurate. *)
 let fabric_configuration () =
   let brick = Brick.create () in
@@ -112,6 +134,7 @@ let tests =
   [
     ("one SRAM maps 32 CPU words without aliasing", single_sram_map);
     ("single-client eTPU job", etpu_job);
+    ("CPU observes eTPU writeback through shared SRAM", cpu_observes_etpu_writeback);
     ("eFPGA configuration drives ext_out", fabric_configuration);
     ("CLI brick trace and events", cli_brick);
   ]

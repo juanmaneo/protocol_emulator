@@ -712,6 +712,10 @@ constexpr auto kTests = std::to_array<TestCase>({
         .name = "brick: eTPU job runs with the CPU",
         .run = pe::test::etpu_finishes_its_job_after_a_trap,
     },
+    {
+        .name = "brick: CPU observes eTPU writeback through shared SRAM",
+        .run = pe::test::cpu_observes_etpu_writeback_through_shared_sram,
+    },
 });
 
 }  // namespace
