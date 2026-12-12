@@ -1,4 +1,4 @@
-# Protocol emulator: ISA and microarchitecture (v0)
+# Protocol emulator: ISA and microarchitecture
 
 This document specifies the instruction set, pipeline and trace format of the protocol emulator. It does not depend on any implementation language or tool.
 
@@ -106,13 +106,13 @@ Unused bits are ignored by the decoder. Assemblers should write them as zero.
 ### 3.3 Memory words (sub-opcode 7)
 
 ```
- 15 | 14 13 12 | 11 | 10 9 8 | 7 | 6 5 | 4 3 2 1 0
-  1 |    111   | st |   Rn   | 0 | bridge |   word
+ 15 | 14 13 12 | 11 | 10 9 8 | 7 |   6 5 4 3 2 1 0
+  1 |    111   | st |   Rn   | 0 |   word address
 ```
 
 - `st` is 1 for ST and 0 for LD.
 - Bit 7 must be 0. A word with bit 7 set is illegal and traps (section 5). It is the only unused bit that is checked.
-- The 7-bit address is a word address, 0..127. Bits 6:5 select one of four bridges, and bits 4:0 select the word inside that bridge.
+- The instruction encodes a 7-bit word address (`0..127`). The [brick memory map](architecture.md#shared-sram-interface) implements CPU addresses `0..31` in the shared SRAM. Higher addresses read as zero and ignore writes on the brick.
 - LD sets Rn to the low W bits of the word. ST writes Rn, zero-extended, to the word.
 - LD and ST leave Z, C and Q unchanged.
 
@@ -144,7 +144,7 @@ Most instructions take one cycle. The exceptions are:
 
 - WAIT: the instruction stays in EX and IF/ID hold. The condition is tested each cycle. When it holds, WAIT completes and the next instruction enters EX in the following cycle. A WAIT that holds at once takes one cycle, and each stalled cycle adds one.
 - DLY n: the instruction stays in EX for `n + 1` cycles.
-- LD and ST: the instruction stays in EX until memory responds. IF and ID hold, and MEM receives a bubble, as for WAIT. The Rust CPU model (`IdealMemory` in `crates/protocol_emulator/src/cpu.rs`) responds in the EX cycle, so each takes one cycle. The brick model holds EX for 5 clocks, and the RTL's time depends on the caches (see [brick_model.md](brick_model.md), sections 7 and 9). The latency of real memory is not specified (section 8).
+- LD and ST: the instruction stays in EX until memory responds. IF and ID hold, and MEM receives a bubble, as for WAIT. The Rust CPU model (`IdealMemory` in `crates/protocol_emulator/src/cpu.rs`) responds in the EX cycle, so each takes one cycle. An uncontended in-range access holds EX for five clocks in the [brick model](brick_model.md#7-loads-and-stores). The latency of real memory is not specified (section 8).
 - Taken JMP (resolved in EX): the word in ID and the word in IF are squashed, and fetch restarts at `addr`. The jump takes three cycles in total: itself and the two squashed slots. A not-taken jump takes one.
 
 ## 5. Traps
@@ -180,7 +180,7 @@ Within a cycle, an `out` from MEM comes before the `ld`, `st` or `trap` from EX.
 
 `examples/toggle.asm` drives pin 0 with a 15-cycle period. Its rising edges appear in the trace at cycles 5, 20, 35, and so on.
 
-`examples/mem_rw.asm` stores two values in bridges 0 and 2, loads them back and drives them on pins_out. It is compared by events (section 6.1).
+`examples/mem_rw.asm` tests memory accesses at addresses 3 and 69. On the brick, the first access pair produces `5A` and the out-of-range pair produces `00` on `pins_out`. Use [events](#61-events) to compare results.
 
 ## 8. Not modelled
 
@@ -188,7 +188,7 @@ Within a cycle, an `out` from MEM comes before the `ld`, `st` or `trap` from EX.
 - No interrupts, no subroutine call.
 - Pin direction and open-drain behaviour are not modelled. The physical pin mapping is outside this specification.
 - Timing is counted in cycles of this specification. Physical timing is outside it.
-- Memory latency. The cycle count of LD and ST depends on the memory system, which this specification does not define. Programs with LD or ST are compared by events (section 6.1), not cycles. Programs without them must give byte-identical cycle traces. In `rtl/br_brick.sv` the cache hierarchy sits between the CPU and the bridge SRAMs, so it is part of the memory system that sets this latency.
+- Memory latency. The cycle count of LD and ST depends on the memory system, which this specification does not define. Programs with LD or ST are compared by events (section 6.1), not cycles. Programs without them must give byte-identical cycle traces.
 
 ## 9. Assembly syntax
 

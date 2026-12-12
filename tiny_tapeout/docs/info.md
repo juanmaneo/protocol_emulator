@@ -1,22 +1,19 @@
 # How it works
 
-The chip is one Matriochki brick (`br_brick`): a 32-bit protocol-emulator CPU, a bit-banging
-engine with a five-stage pipeline, eight registers and a 64-word instruction memory; its L1/L2/L3
-data cache; four bridges, each with a 64 × 16 SRAM and a small eFPGA (four LUT4 cells, eight
-external inputs and outputs); and four eTPUs (small tensor units for inference). The full design
-is in `docs/architecture.md`, and the instruction set is in `docs/isa.md`.
+The target Matriochki brick combines a 32-bit protocol CPU, a configurable eFPGA, a shared
+64 × 16 data SRAM and an eTPU. Firmware reads and drives pins under cycle-exact control so
+protocols such as UART, SPI and I2C can run in software. The clock target is 10.4 ns.
 
-The program drives `pins_out` and reads `pins_in` under cycle-exact control, so UART, SPI and I2C
-can be written in firmware instead of fixed logic. LD and ST reach the bridge SRAMs through the
-cache. Each eTPU is started by two eFPGA outputs (see `rtl/br_brick.sv`): eTPUs 0 and 1 by
-`ext_out[0][3:0]` of bridge 0, eTPUs 2 and 3 by `ext_out[3][3:0]` of bridge 3. The working clock
-target is 96 MHz; the final figure comes from post-route timing, see `docs/STATUS.md`.
+The loader and pin tables below document the **checked-in Tiny Tapeout wrapper**
+(`tiny_tapeout/src/tt_um_protocol_emulator.sv`). They are not the finalized pin map for the
+target brick. See `docs/architecture.md` for the target and `docs/STATUS.md` for integration
+and signoff status.
 
 The 24 pins are shared by a run mode and a load mode, chosen by `uio[0]` (load).
 
 **Run mode** (`uio[0]` low):
 
-- `ui[7:0]` is `pins_in` of the CPU, and also `ext_in` of all four eFPGAs.
+- `ui[7:0]` is `pins_in` of the CPU, and also feeds the fabric input buses.
 - `uo[7:0]` shows the view chosen by `out_sel` (table below); after reset it is `pins_out`.
 - `uio[7:2]` is `pc`, `uio[1]` is `trap`, `uio[0]` is an input.
 
@@ -26,7 +23,7 @@ stream, sampled on each rising clock edge. Each command starts with a header byt
 | Header | Command | Data that follows |
 | --- | --- | --- |
 | `00` | Instruction memory | 128 bytes, one per clock: high byte then low byte of word 0, then word 1, ... word 63. |
-| `10`–`13` | eFPGA chain of bridge b = header[1:0] | 22 bytes, each held for 8 clocks (only the first is sampled). |
+| `10`–`13` | eFPGA chain of slot `b = header[1:0]` | 22 bytes, each held for 8 clocks (only the first is sampled). |
 | `20`–`2F` | `out_sel` = header[3:0] | none |
 | any other | no operation | none |
 
@@ -40,14 +37,14 @@ is bit 0. A chain is marked valid only when all 22 bytes are in; a new `1b` head
 eFPGA update: the eFPGAs are in reset during load, so the valid chains are copied into the active
 configurations on the first clock after `uio[0]` falls, the same clock on which the CPU starts.
 The chains keep their contents, so every later load re-applies them. Reset (`rst_n`) or a new
-header for that bridge forgets a configuration.
+header for that slot forgets a configuration.
 
 Output select (`out_sel`, cleared by reset, not by load):
 
 | `out_sel` | `uo[7:0]` |
 | --- | --- |
 | 0 | `pins_out` |
-| 1–4 | `ext_out` of bridge 0–3 |
+| 1–4 | `ext_out` of fabric slots 0–3 |
 | 5 | `{etpu_busy[3:0], etpu_done[3:0]}` |
 | 6 | `{00, trap_pc[5:0]}` |
 | 7 | `trap_word[15:8]` |
@@ -71,7 +68,7 @@ run the program again: the instruction memory keeps its contents.
 `uio[1]` goes high on an illegal instruction. The CPU then stops: no further instruction runs and
 `pc` holds its value.
 
-Example eFPGA configuration, bridge 1 with `ext_out[j] = ext_in[j]`: vector bits `132 + 4j` to
+Example eFPGA configuration, fabric slot 1 with `ext_out[j] = ext_in[j]`: vector bits `132 + 4j` to
 `135 + 4j` hold `j + 1`, all other bits are 0. Send `11`, then the 22 bytes
 `00 08 76 54 32 10` followed by 16 bytes `00`, then `22` to show it on `uo`; after the load, `uo`
 follows `ui`.
@@ -96,7 +93,7 @@ different trace; its 32-bit trace is that of `protocol_emulator --slices 8`.
 | `wait_echo` | Waits for pin 0 to go high, then copies `pins_in` to `pins_out`. A test pattern. |
 | `pin_branch` | Mirrors pin 1 onto pin 0 with a branch on the input. |
 | `carry` | 16-bit add written for the 8-bit CPU. At 32 bits the carry out of the low byte goes into bit 8 of R1, not into C, so the ADC adds no carry and it outputs 00 then 01, and repeats. |
-| `mem_rw` | Stores 5A and C3 to bridges 0 and 2, loads them back through the cache and outputs them. |
+| `mem_rw` | Stores 5A and C3 at addresses 3 and 69, reads them back and outputs the values. The target shared SRAM map treats address 69 as out of range. |
 | `trap` | Outputs 5, then reaches an illegal word. `uio[1]` goes high and the CPU stops. |
 | `uart_tx` | 8N1 UART transmitter that repeats "Hi" on pin 0. |
 | `rs232_echo` | 8N1 receiver on pin 0 that sends each byte back on pin 0. |
@@ -109,7 +106,7 @@ different trace; its 32-bit trace is that of `protocol_emulator --slices 8`.
 | `usb_fs_token` | USB 1.1 full-speed OUT token to address 7, endpoint 0, on pins 0 (D+) and 1 (D−), then the bus is left idle. |
 | `usb_fs_ack` | USB 1.1 full-speed ACK handshake on pins 0 (D+) and 1 (D−), then the bus is left idle. |
 
-`carry_64` and `shift_64` are for two bricks linked as one 64-bit CPU; on this single brick they
-run with the link inputs tied off. The protocol examples work at logic levels. Their pin maps and
+`carry_64` and `shift_64` exercise datapath link behavior in simulation. The Tiny Tapeout wrapper
+ties the link inputs off. The protocol examples work at logic levels. Their pin maps and
 the parts they do not model are in `docs/protocols.md`. `trap` is a test of the trap path, not of
 a protocol.
