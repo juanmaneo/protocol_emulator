@@ -87,6 +87,7 @@ module protocol_emulator #(
     output logic        flag_z_lo_out
 );
   localparam int W = 4 * SLICES;
+  localparam int PREFIX_LEVELS = $clog2(SLICES);
 
   if (SLICES < 2) begin : g_bad_slices
     $error("protocol_emulator SLICES must be at least 2: OUT reads bits 7:0");
@@ -169,11 +170,16 @@ module protocol_emulator #(
          (sub == pe_pkg::CTL_JMP && cond == pe_pkg::COND_RESERVED))
       : (src > pe_pkg::SRC_ZA || dst > pe_pkg::DST_RAMSHL);
 
-  // Datapath wires. A nibble drives its own bits of each vector; the chain runs in index order.
-  // cy[k] is the carry into nibble k, zc[k] the zero chain into it, shl_*[k] the shift bits into it
-  // from below, and shr_*[k] the shift bits leaving it downwards (so nibble k takes shr_*[k+1]).
+  // Datapath wires. Nibble carries and zero results are combined with parallel-prefix trees;
+  // shifts still use adjacent-nibble links. cy[k] is the carry into nibble k and zc[k] is the
+  // cumulative zero into it. Each nibble drives its own bits of the datapath views.
   wire [SLICES:0]           cy;
-  wire [SLICES:0]           zc;
+  wire [SLICES-1:0]         nib_carry_g;
+  wire [SLICES-1:0]         nib_carry_p;
+  wire [SLICES-1:0]         nib_zero;
+  wire [SLICES-1:0]         carry_g_prefix [PREFIX_LEVELS:0];
+  wire [SLICES-1:0]         carry_p_prefix [PREFIX_LEVELS:0];
+  wire [SLICES-1:0]         zero_prefix [PREFIX_LEVELS:0];
   wire [SLICES:0]           shl_f;
   wire [SLICES:0]           shl_q;
   wire [SLICES:0]           shr_f;
@@ -210,18 +216,47 @@ module protocol_emulator #(
   assign mem_req_wdata = mem_op ? 32'(op_m) : '0;
   assign mem_done      = mem_inflight && mem_rsp_valid;
 
-  // Datapath. The links between the nibbles follow the header: carry and zero ripple up, SHL
-  // moves bits up, and SHR moves bits down. The brick links enter at the bottom and top.
+  // Carry and zero cross nibble boundaries through parallel-prefix trees. This keeps the
+  // architectural link values unchanged without putting all SLICES nibble groups in one path.
   assign cy[0]         = HAS_LO ? carry_lo_in : ((fn == pe_pkg::ALU_SUB) ||
                          (cf && (fn == pe_pkg::ALU_ADC || fn == pe_pkg::ALU_SBC)));
-  assign zc[0]         = HAS_LO ? zero_lo_in : 1'b1;
   assign shl_f[0]      = HAS_LO ? shl_lo_in_f : 1'b0;
   assign shl_q[0]      = HAS_LO ? shl_lo_in_q : 1'b0;
   assign shr_f[SLICES] = HAS_HI ? shr_hi_in_f : 1'b0;
   assign shr_q[SLICES] = HAS_HI ? shr_hi_in_q : 1'b0;
 
+  for (genvar k = 0; k < SLICES; k++) begin : g_prefix_seed
+    assign carry_g_prefix[0][k] = nib_carry_g[k];
+    assign carry_p_prefix[0][k] = nib_carry_p[k];
+    assign zero_prefix[0][k] = nib_zero[k];
+  end
+
+  for (genvar level = 0; level < PREFIX_LEVELS; level++) begin : g_prefix_level
+    localparam int DISTANCE = 1 << level;
+    for (genvar k = 0; k < SLICES; k++) begin : g_prefix_bit
+      if (k >= DISTANCE) begin : g_combine
+        assign carry_g_prefix[level+1][k] = carry_g_prefix[level][k] |
+            (carry_p_prefix[level][k] & carry_g_prefix[level][k-DISTANCE]);
+        assign carry_p_prefix[level+1][k] = carry_p_prefix[level][k] &
+            carry_p_prefix[level][k-DISTANCE];
+        assign zero_prefix[level+1][k] = zero_prefix[level][k] &
+            zero_prefix[level][k-DISTANCE];
+      end else begin : g_pass
+        assign carry_g_prefix[level+1][k] = carry_g_prefix[level][k];
+        assign carry_p_prefix[level+1][k] = carry_p_prefix[level][k];
+        assign zero_prefix[level+1][k] = zero_prefix[level][k];
+      end
+    end
+  end
+
+  for (genvar k = 0; k < SLICES; k++) begin : g_prefix_output
+    assign cy[k+1] = carry_g_prefix[PREFIX_LEVELS][k] |
+        (carry_p_prefix[PREFIX_LEVELS][k] & cy[0]);
+  end
+
   assign carry_hi_out  = cy[SLICES];
-  assign zero_hi_out   = zc[SLICES];
+  assign zero_hi_out   = (HAS_LO ? zero_lo_in : 1'b1) &
+      zero_prefix[PREFIX_LEVELS][SLICES-1];
   assign shl_hi_out_f  = shl_f[SLICES];
   assign shl_hi_out_q  = shl_q[SLICES];
   assign shr_lo_out_f  = shr_f[0];
@@ -230,7 +265,7 @@ module protocol_emulator #(
   logic flag_c;
   logic flag_z;
   assign flag_c        = HAS_HI ? flag_c_hi_in : cy[SLICES];
-  assign flag_z        = HAS_HI ? flag_z_hi_in : zc[SLICES];
+  assign flag_z        = HAS_HI ? flag_z_hi_in : zero_hi_out;
   assign flag_c_lo_out = flag_c;
   assign flag_z_lo_out = flag_z;
 
@@ -256,10 +291,10 @@ module protocol_emulator #(
         .q_sel,
         .imm       (imm_w[4*k+:4]),
         .mem_rsp   (mem_rsp_w[4*k+:4]),
-        .carry_in  (cy[k]),
-        .carry_out (cy[k+1]),
-        .zero_in   (zc[k]),
-        .zero_out  (zc[k+1]),
+        .carry_in       (cy[k]),
+        .carry_group_g  (nib_carry_g[k]),
+        .carry_group_p  (nib_carry_p[k]),
+        .result_zero    (nib_zero[k]),
         .shl_in_f  (shl_f[k]),
         .shl_in_q  (shl_q[k]),
         .shl_out_f (shl_f[k+1]),

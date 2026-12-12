@@ -39,9 +39,9 @@ module pe_nibble #(
     input  logic [3:0]                        imm,        // this nibble's bits of the IN or LDI value
     input  logic [3:0]                        mem_rsp,    // this nibble's bits of the load data
     input  logic                              carry_in,
-    output logic                              carry_out,
-    input  logic                              zero_in,
-    output logic                              zero_out,
+    output logic                              carry_group_g,
+    output logic                              carry_group_p,
+    output logic                              result_zero,
     input  logic                              shl_in_f,
     input  logic                              shl_in_q,
     output logic                              shl_out_f,
@@ -132,11 +132,12 @@ module pe_nibble #(
       .r   (alu_r),
       .s   (alu_s),
       .cin (carry_in),
-      .f   (alu_f),
-      .cout(carry_out)
+      .f       (alu_f),
+      .group_g (carry_group_g),
+      .group_p (carry_group_p)
   );
 
-  assign zero_out  = zero_in && (alu_f == '0);
+  assign result_zero = (alu_f == '0);
   assign shl_out_f = alu_f[3];
   assign shl_out_q = q[3];
   assign shr_out_f = alu_f[0];
