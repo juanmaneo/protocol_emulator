@@ -164,10 +164,12 @@ For `BRIDGE_PROD_1`, the 150 µm max-wire-length repair cap in `scripts/librelan
 produces the sole non-accepted warning, `RSZ-0065` (emitted during post-GPL and post-GRT repair).
 The bridge otherwise has slow-corner setup +0.388 ns and hold +0.677 ns, zero setup/hold
 violations, zero routing/Magic/KLayout DRC, zero LVS differences, zero antenna violations, and no
-reported PDN violations. Disabling the cap has previously exposed slew and long-wire failures, so
-raising or removing it without a complete fresh run is not a valid fix. A warning-free bridge
-configuration has not yet been demonstrated; the only currently accepted warning remains
-`DRT-0349`.
+reported PDN violations. Removing the cap has not been shown to produce a clean standalone run:
+a separate capacity-only staged bridge placement set both caps to zero, but stopped at detailed
+placement, had nominal setup WNS −14.112 ns and PDN/GRT warnings, and did not run standalone bridge
+routing or signoff. It cannot validate or invalidate the production bridge's `RSZ-0065` warning.
+A warning-free bridge configuration has not yet been demonstrated; the only currently accepted
+warning remains `DRT-0349`.
 
 ## Regressions and next physical work
 
@@ -182,13 +184,16 @@ Locally: 34 SRAM-config tests and 29 rotation tests pass, including mutation che
 Without a local PDK or old macro LEFs, only the explicitly optional inventory checks skip.
 These are static/configuration guards, not replacements for PDN, placement or signoff.
 
-Physical closure has two remaining blockers: the full top's repaired clock placement still cannot
-be legalized after thousands of inserted hold buffers, and the rotated reusable bridge macro has
-no routing or signoff pass. The standalone eTPU setup blocker is closed: `ETPU_DUAL_S1_1` closed
-slow-corner setup at the 10.4 ns target with clean DRC, LVS and antenna. Rework the full-top
-clock/placement flow and harden the bridge macro before another full-chip routing attempt.
-Preserve all four bridges/eTPUs and 256 SRAM words. Rotated macro integration, the centred
-U-shaped CPU, full-top routing, DRC/LVS and precheck still require actual passing runs.
+Physical closure remains blocked on CPU timing/warning cleanup and the production bridge's
+`RSZ-0065`; the full production top also has not completed CTS legalization, routing or signoff.
+The standalone eTPU setup blocker is closed only for its near-square `ETPU_DUAL_S1_1` outline; the
+banded outline did not meet slow-corner timing. The current target supersedes the older compass
+experiment: a centered CPU, one west composite side block and its mirrored east counterpart, each
+with one Bridge/eFPGA and two eTPUs, preserving 256 × 16-bit SRAM words. The composite block RTL,
+its four-bank address/arbitration map, mirror pin contract and floorplan are not implemented. First
+harden eTPU and eFPGA independently, then the Bridge, then compose each side block and route the
+integrated top flat. CPU timing closure, the new side-block work, full-top routing, DRC/LVS and
+precheck still require actual passing runs.
 
 ## Banded eTPU macro experiments (2026-12-11/12)
 
@@ -213,11 +218,9 @@ setup (1.08 V / 125 °C), concentrated in the stage-2 carry-save/accumulator con
 list is a 12-deep xnor-to-a21o chain). Full-TNS repair measurably helps (−2.491 → −1.704) but the
 resizer exhausts its area headroom before closing: 33-34 violating paths stay from DPL through
 post-route. At the same clock, the near-square DELAY-4 macro (`ETPU_DUAL_S1_1`, 92,888 µm² of
-cells) is timing-clean but its outline cannot tile the fixed 1724.16 × 710.64 µm die together with
-four timing-clean bridges and the measured CPU content — the strict rotated-compass layout is
-dead (maximum corner outline ≈ 63,000 µm² per the architecture's floorplan check, the banded
-tile fits area-wise only with 30-row eTPU bands, and the band aspect ratio is what breaks the
-slow corner).
+cells) is timing-clean. These banded-outline runs tested the older four-compass proposal; their
+area/aspect-ratio results do not determine fit or timing for the current west/east composite
+side-block topology.
 
 Structural carry-select rewrites of the stage-2 adder (`sel_add` function and generate forms) were
 attempted and reverted: Yosys rejects `return` statements, non-constant local ranges and
