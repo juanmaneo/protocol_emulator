@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-// Self-checking test for rtl/etpu_port.sv with the real br_sram_arbiter, br_sram and etpu.
+// Self-checking test for rtl/etpu_single.sv with the real br_sram_arbiter and br_sram.
 // Client 0 is the testbench's SRAM access port, clients 1 and 3 are random background readers,
-// and client 2 is etpu_port. It prints PASS or FAIL.
-module tb_etpu_port;
+// and client 2 is the eTPU's single SRAM client. It prints PASS or FAIL.
+module tb_etpu_single;
   localparam int PORT = 2;
   localparam int TIMEOUT = 2000;
 
@@ -64,7 +64,7 @@ module tb_etpu_port;
 
   always #5 clk = ~clk;
 
-  etpu_port dut (
+  etpu_single dut (
       .clk,
       .rst_n,
       .start,
@@ -74,27 +74,19 @@ module tb_etpu_port;
       .result_addr,
       .busy,
       .done,
-      .req_valid  (p_req_valid),
-      .req_write  (p_req_write),
-      .req_addr   (p_req_addr),
-      .req_wdata  (p_req_wdata),
-      .req_ready  (req_ready[PORT]),
-      .rsp_valid  (rsp_valid[PORT]),
-      .rsp_data,
-      .op,
-      .op_data,
-      .out_valid,
-      .out_data
+      .req_valid (p_req_valid),
+      .req_write (p_req_write),
+      .req_addr  (p_req_addr),
+      .req_wdata (p_req_wdata),
+      .req_ready (req_ready[PORT]),
+      .rsp_valid (rsp_valid[PORT]),
+      .rsp_data
   );
 
-  etpu tpu (
-      .clk,
-      .rst_n,
-      .op,
-      .op_data,
-      .out_valid,
-      .out_data
-  );
+  assign op = dut.port.op;
+  assign op_data = dut.port.op_data;
+  assign out_valid = dut.matrix.out_valid;
+  assign out_data = dut.matrix.out_data;
 
   br_sram_arbiter arbiter (
       .clk,
