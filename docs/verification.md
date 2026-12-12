@@ -10,7 +10,7 @@ container (see [development.md](development.md)), in the order a change should p
 | Rust coverage | `cargo xtask coverage` | `crates/protocol_emulator/src/` | 100% lines, regions and functions |
 | Partitioner tests | `cargo test -p partitioner` | placement, cost and search in the software grid model | all pass, clippy clean |
 | OCaml tests | `cd ocaml && dune test --force` | ISA, slices, pipeline, CLI | all pass |
-| OCaml coverage | `scripts/coverage_ocaml.sh` | `src/`, `bin/`, `hardcaml/src/` and `hardcaml/bin/`, except `hardcaml/src/ports.ml` | 100% of every file and the project, no zero-count point |
+| OCaml coverage | `cargo xtask coverage-ocaml` (or `scripts/coverage_ocaml.sh`) | `src/`, `bin/`, `hardcaml/src/` and `hardcaml/bin/`, except `hardcaml/src/ports.ml` | 100% of every file and the project, no zero-count point |
 | Cross-model traces | `cargo xtask diff-traces [cycles]` (or `scripts/diff_traces.sh`) | Rust, OCaml, Hardcaml and SystemC, for programs without LD or ST | stdout, stderr and exit status identical to Rust |
 | xtask tests | `cargo test -p xtask` | command dispatch, generated files, coverage policy and trace comparisons on scratch repositories | all pass |
 | SystemC format | `make -C systemc format-check` | `systemc/` C++, not `third_party/` | clang-format reports no change |
@@ -22,9 +22,9 @@ container (see [development.md](development.md)), in the order a change should p
 | eTPU Rust model | `cargo test --locked -p etpu` | cycle model, operation parser and signed/wrap boundary cases | all pass |
 | eTPU RTL with Marlin | `cargo test --locked -p hw_marlin --test etpu --target x86_64-unknown-linux-gnu` | eTPU RTL versus Rust model through Marlin and Verilator | every cycle matches |
 | RTL | `scripts/sv_check.sh` | every RTL module and testbench, see [SystemVerilog](#systemverilog) | lint, synthesis check, identical traces, and all testbenches pass |
-| FPGA OLED simulation | `scripts/fpga_test.sh` | full SSD1331 command and pixel stream from the Arty top | Icarus decodes every OLED byte and both refreshes |
-| FPGA synthesis | `scripts/fpga_synth.sh` | SystemVerilog for the Arty A7-35T | Verilator lint and Yosys `check -assert` pass |
-| FPGA implementation | `VIVADO_ROOT=... scripts/fpga_vivado.sh` | hierarchical Yosys netlist for the Arty A7-35T | Vivado: DRC report written, 100 MHz setup timing met, bitstream written only then |
+| FPGA OLED simulation | `cargo xtask fpga-test` (or `scripts/fpga_test.sh`) | full SSD1331 command and pixel stream from the Arty top | Icarus decodes every OLED byte and both refreshes |
+| FPGA synthesis | `cargo xtask fpga-synth` (or `scripts/fpga_synth.sh`) | SystemVerilog for the Arty A7-35T | Verilator lint and Yosys `check -assert` pass |
+| FPGA implementation | `VIVADO_ROOT=... cargo xtask fpga-vivado` (or `scripts/fpga_vivado.sh`) | hierarchical Yosys netlist for the Arty A7-35T | Vivado: DRC report written, 100 MHz setup timing met, bitstream written only then |
 | HDL compile/lint | `scripts/hdl_check.sh` | generated Veryl and supported Spade modules | warning-free build and lint |
 | Veryl simulation | `scripts/test_veryl_brick.sh` | eight directed comparisons of the checked-in RTL and generated Veryl | exact four-state traces, independent expected results, 3/3 mutants detected |
 | SRAM flow contract | `python3 -B -m unittest discover -s test -p test_physical_config.py` | checked-in macro views, placements and supplies; optional PDK consistency | all core tests pass; optional PDK test explicitly skips if absent |

@@ -30,6 +30,20 @@ fn each_command_name_selects_its_task() {
     assert_eq!(Task::parse(&words(&["fpga"])), Some(Task::Fpga));
     assert_eq!(Task::parse(&words(&["cleanup"])), Some(Task::Cleanup));
     assert_eq!(
+        Task::parse(&words(&["coverage-ocaml"])),
+        Some(Task::CoverageOcaml)
+    );
+    assert_eq!(Task::parse(&words(&["fpga-test"])), Some(Task::FpgaTest));
+    assert_eq!(Task::parse(&words(&["fpga-synth"])), Some(Task::FpgaSynth));
+    assert_eq!(
+        Task::parse(&words(&["fpga-vivado"])),
+        Some(Task::FpgaVivado)
+    );
+    assert_eq!(
+        Task::parse(&words(&["fpga-program"])),
+        Some(Task::FpgaProgram)
+    );
+    assert_eq!(
         Task::parse(&words(&["examples"])),
         Some(Task::Examples(Vec::new()))
     );
@@ -74,6 +88,11 @@ fn usage_lists_every_command() {
         "fpga",
         "cleanup",
         "diff-traces [cycles]",
+        "coverage-ocaml",
+        "fpga-test",
+        "fpga-synth",
+        "fpga-vivado",
+        "fpga-program",
     ] {
         assert!(USAGE.contains(name), "usage lacks {name}");
     }

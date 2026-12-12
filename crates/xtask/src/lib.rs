@@ -16,7 +16,7 @@
 //!
 //! The `cleanup` task deletes the `bisect*.coverage` files that bisect_ppx leaves behind when
 //! an instrumented OCaml binary runs. It searches the whole repository except `.git`, because
-//! `scripts/coverage_ocaml.sh` writes those files under `target/`.
+//! `coverage-ocaml` writes those files under `target/`.
 //!
 //! The `diff-traces [cycles]` task rebuilds the Rust, OCaml, Hardcaml and SystemC models and checks
 //! that the other three agree with the Rust model on every example without LD or ST. Its logic is
@@ -34,6 +34,9 @@ use protocol_emulator::asm::{Assembled, assemble};
 use protocol_emulator::isa::{IMEM_WORDS, NOP_WORD};
 
 pub mod diff_traces;
+mod fpga;
+mod ocaml_coverage;
+mod tools;
 
 /// Lists every task on its own line, so a mistyped command shows what can be run.
 pub const USAGE: &str = "usage: cargo xtask <command>
@@ -41,7 +44,12 @@ pub const USAGE: &str = "usage: cargo xtask <command>
   examples [name...]   assemble examples/<name>.asm into examples/<name>.hex
   fpga                 assemble examples/spi_master.asm into target/fpga/spi_master_rom.sv
   cleanup              delete the bisect*.coverage files left by OCaml runs
-  diff-traces [cycles] compare the four models on examples/*.hex (default 200 cycles)";
+  diff-traces [cycles] compare the four models on examples/*.hex (default 200 cycles)
+  coverage-ocaml       gate OCaml and Hardcaml on 100% coverage
+  fpga-test            run Arty A7 host and RTL tests
+  fpga-synth           lint and synthesize the Arty A7 top with Yosys
+  fpga-vivado          build the Arty A7 bitstream with Vivado
+  fpga-program         program the Arty A7 with Vivado";
 /// Names the crate whose coverage is measured. xtask is tooling, so it is left out.
 const COVERED_PACKAGE: &str = "protocol_emulator";
 /// Holds the sources of the measured crate, relative to the repository root. The coverage gate
@@ -69,6 +77,11 @@ pub enum Task {
     Cleanup,
     /// Compares the software models on every example program for the given cycle count.
     DiffTraces(String),
+    CoverageOcaml,
+    FpgaTest,
+    FpgaSynth,
+    FpgaVivado,
+    FpgaProgram,
 }
 
 impl Task {
@@ -81,6 +94,11 @@ impl Task {
             Some((task, names)) if task == "examples" => Some(Self::Examples(names.to_vec())),
             Some((task, [])) if task == "fpga" => Some(Self::Fpga),
             Some((task, [])) if task == "cleanup" => Some(Self::Cleanup),
+            Some((task, [])) if task == "coverage-ocaml" => Some(Self::CoverageOcaml),
+            Some((task, [])) if task == "fpga-test" => Some(Self::FpgaTest),
+            Some((task, [])) if task == "fpga-synth" => Some(Self::FpgaSynth),
+            Some((task, [])) if task == "fpga-vivado" => Some(Self::FpgaVivado),
+            Some((task, [])) if task == "fpga-program" => Some(Self::FpgaProgram),
             Some((task, [])) if task == "diff-traces" => {
                 Some(Self::DiffTraces(diff_traces::DEFAULT_CYCLES.to_owned()))
             }
@@ -99,6 +117,11 @@ impl Task {
             Self::Fpga => fpga(root),
             Self::Cleanup => cleanup(root),
             Self::DiffTraces(cycles) => diff_traces::run(root, cycles),
+            Self::CoverageOcaml => ocaml_coverage::check(root),
+            Self::FpgaTest => fpga::test(root),
+            Self::FpgaSynth => fpga::synth(root),
+            Self::FpgaVivado => fpga::vivado(root, false),
+            Self::FpgaProgram => fpga::vivado(root, true),
         }
     }
 }

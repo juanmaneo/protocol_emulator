@@ -146,25 +146,25 @@ window and draws CS#, SCK, MOSI and MISO as waveforms.
 ## Build and test
 
 ```sh
-scripts/fpga_test.sh    # host-tool unit tests, then the Icarus bench of the top; must print PASS
-scripts/fpga_synth.sh   # Verilator -Wall lint, Yosys synth_xilinx, and the netlist for Vivado
+cargo xtask fpga-test   # host-tool unit tests, then the Icarus bench of the top; must print PASS
+cargo xtask fpga-synth  # Verilator -Wall lint, Yosys synth_xilinx, and the netlist for Vivado
 ```
 
-`scripts/fpga_test.sh` runs `fpga/test_load_program.py` (10 tests), which covers the parsers, the byte
+`cargo xtask fpga-test` (also available as `scripts/fpga_test.sh`) runs `fpga/test_load_program.py` (10 tests), which covers the parsers, the byte
 stream and a pseudo-terminal round trip. Then it runs `fpga/tb_arty_a7_top.sv` under Icarus
 (run time not measured), including the OLED stream at the production SPI rate. The bench loads
 an eFPGA configuration and the program through the UART, checks the brick stays in reset until the load
 completes, and checks the OLED framing, the two waveform images and the SPI frames. It then loads a
 program that traps, and checks the trap outputs.
 
-`scripts/fpga_synth.sh` writes `target/fpga/arty_a7_top.v` for Vivado and reports Yosys resource estimates.
+`cargo xtask fpga-synth` (also available as `scripts/fpga_synth.sh`) writes `target/fpga/arty_a7_top.v` for Vivado and reports Yosys resource estimates.
 
 ```sh
-VIVADO_ROOT=/path/to/Xilinx/2025.2/Vivado scripts/fpga_vivado.sh
-VIVADO_ROOT=/path/to/Xilinx/2025.2/Vivado scripts/fpga_program.sh
+VIVADO_ROOT=/path/to/Xilinx/2025.2/Vivado cargo xtask fpga-vivado
+VIVADO_ROOT=/path/to/Xilinx/2025.2/Vivado cargo xtask fpga-program
 ```
 
-Use the resource counts emitted by `scripts/fpga_synth.sh` for the RTL being built. Vivado
+Use the resource counts emitted by `cargo xtask fpga-synth` for the RTL being built. Vivado
 reports timing and implementation resources separately. The FPGA uses `fpga/br_sram_macro.sv`,
 a behavioral 64 × 16 memory, in place of the ASIC SRAM macro.
 
