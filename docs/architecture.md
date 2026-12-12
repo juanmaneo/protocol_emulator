@@ -1,8 +1,9 @@
 # Proposed architecture: Matriochki, 32-bit bricks
 
 This document is the proposal for the Matriochki brick and how bricks join: the 32-bit CPU of tiny
-CPUs, the bridges, the eTPUs, the cache hierarchy and the area budget. What is built,
-verified and still open is tracked in [STATUS.md](STATUS.md).
+CPUs, the west eFPGA and data SRAM, and the east eTPU. The sections marked historical describe
+the old RTL and measurements, not the new submission requirements. What is built, verified and
+still open is tracked in [STATUS.md](STATUS.md).
 
 ## Current core
 
@@ -16,7 +17,7 @@ verified and still open is tracked in [STATUS.md](STATUS.md).
 | Instruction memory | 64 words of 16 bits, flip-flops |
 | Standard-cell area | 147,467 µm² |
 
-This is the 8-bit tiny CPU datapath. The 32-bit RTL wrapper implements four such byte lanes as one eight-slice core with shared fetch/control; the proposed physical 2 × 2 arrangement is described in [Target](#target).
+This is the 8-bit tiny CPU datapath. The 32-bit RTL wrapper implements four such byte lanes as one eight-slice core with shared fetch/control; see [Target](#target).
 
 ## Levels
 
@@ -26,9 +27,9 @@ The architecture is described in levels, from 4-bit datapath slices up to repeat
 | ---: | --- | --- | ---: |
 | 0 | 4-bit CPU (nibble) | 8 × 4-bit registers and one 4-bit ALU slice | 4 |
 | 1 | Tiny CPU | 2 nibbles, joined by the nibble link | 8 |
-| 2 | 32-bit CPU | 4 tiny CPUs in a U, joined by the L1 to L3 links | 32 |
-| 3 | Brick | 32-bit CPU, 4 eTPUs, and 2 composite west/east Bridges, each with an eFPGA | 32 |
-| 4 | Matriochki | N bricks plugged together | 32 × N |
+| 2 | 32-bit CPU | 4 tiny-CPU datapath lanes with shared fetch/control | 32 |
+| 3 | Brick | 32-bit CPU, 1 eFPGA, 1 data SRAM block, and 1 eTPU | 32 |
+| 4 | Matriochki | N bricks connected at their edges | N × 32-bit cores |
 
 Level 0 is a datapath slice; control is shared at level 1 (see
 [Tiny CPU as two 4-bit CPUs](#tiny-cpu-as-two-4-bit-cpus)). Counting nibbles, 32 bits is eight
@@ -36,165 +37,79 @@ Level 0 is a datapath slice; control is shared at level 1 (see
 
 ## Target
 
-The 32-bit CPU is centered between two composite side Bridges. Each side Bridge contains one
-Bridge/eFPGA and two eTPUs, one above and one below it. The east side is the mirrored counterpart
-of the west side. This block is one brick, the unit of [Matriochki](#matriochki).
+One Tiny Tapeout ASIC is one Matriochki brick: a centered 32-bit CPU, one eFPGA and one data SRAM
+block to its west, and one eTPU to its east. There are no Bridge blocks, corner accelerators, north
+or south blocks, or mirrored side assemblies.
 
 ```text
-+----------------------+       +----------------------+       +----------------------+
-| eTPU (top)            |       |                      |       | eTPU (top)            |
-| eFPGA + Bridge + SRAM |<----->|     32-bit CPU       |<----->| eFPGA + Bridge + SRAM |
-| eTPU (bottom)         |       |                      |       | eTPU (bottom)         |
-| West side block       |       |                      |       | East side block       |
-+----------------------+       +----------------------+       +----------------------+
+          West                      Center                     East
+  +------------------+       +------------------+       +------------------+
+  | 1 eFPGA          |       |                  |       |                  |
+  | 1 data SRAM      |       |   32-bit CPU     |       |     1 eTPU       |
+  +------------------+       +------------------+       +------------------+
 ```
 
-The pieces:
+- **CPU:** Reuse `rtl/pe_cpu32.sv`: four 8-bit datapath lanes, each made up of two 4-bit slices,
+  with one shared PC, decoder and instruction memory. The recorded 8-bit result is a starting
+  point, not 32-bit timing signoff. Do not add independent fetch units or require separately
+  hardened lanes or the earlier U shape for this floorplan.
+- **West:** Place `br_efpga` directly beside a single data SRAM macro, not inside `br_bridge`.
+  Use the existing `RM_IHPSG13_1P_64x16_c2` (64 × 16) as the baseline macro for the first fit
+  check. The previous four-bank, 256-word data memory is not a requirement for this revision.
+  This SRAM is separate from the CPU instruction memory.
+- **East:** Place one eTPU containing one matrix unit. Use a single SRAM client for its sequencer;
+  the former dual-port selector and the four-corner grid are not required.
+- **Clock and die:** Keep the 10.4 ns clock period and fixed Tiny Tapeout 8 × 4 die
+  (1724.16 × 710.64 µm). Do not assume spare external pins. Audit the pin budget before adding
+  accelerator controls; multiplex existing pins if new external functions do not fit.
 
-- **32-bit CPU.** Four 8-bit datapath lanes (eight 4-bit slices) run in lock-step from one program
-  counter and one shared instruction memory/decoder in `rtl/pe_cpu32.sv`, which wraps
-  `protocol_emulator` with `SLICES = 8`. This is the implemented functional RTL, with shared control. It is
-  one core, not a four-core RTL grid. The U-shaped physical placement is a requirement that is not built
-  yet ([Physical floorplan requirement](#physical-floorplan-requirement)).
-- **Bridges.** Each bridge is an eFPGA with a 64 × 16 SRAM, an arbiter and a small cache on the
-  CPU's SRAM client. See [Bridge block](#bridge-block).
-- **eTPUs.** Four small tensor units for inference, one per corner. See [eTPU](#etpu).
-- **Matriochki.** Bricks plugged together, in the spirit of the LIP6 TSAR project. See
-  [Matriochki](#matriochki).
-- **Clock.** 96 MHz is the working target: a 10.4 ns period in
-  [config.json](../tiny_tapeout/src/config.json) (derived: 96 MHz is 10.417 ns, so 10.4 ns is
-  slightly tighter) and `clock_hz` in [info.yaml](../tiny_tapeout/info.yaml). It was chosen
-  because it is 2 × 48 MHz, which gives whole-cycle USB bit times (derived: 8 cycles at full speed,
-  64 at low speed). It is optimistic. The final number comes from the worst path after place and
-  route, and the flow has to be rerun when it changes.
+### Shared SRAM interface
 
-The bridges are internal. The Tiny Tapeout template fixes the pin map, so they cannot have pins
-of their own.
+Use only the memory-interface logic needed to connect the CPU, eFPGA and eTPU to the one SRAM.
+There is no standalone Bridge, per-Bridge cache or bank selector. If multiple clients can request
+access, grant at most one request at a time and return each response to the client that owns it.
+Before implementing the new top, specify and test the CPU address map (including out-of-range
+access), low/high halfword order for 32-bit loads and stores, contention, and cache invalidation
+for any eFPGA or eTPU write. Do not silently alias the old four-bank address map into one bank.
 
 ## Physical floorplan requirement
 
-This section states the physical layout one brick must meet. It keeps three things apart: the
-**requirement**, the **current RTL** and the **physical implementation**. The requirement is not met.
-No physical implementation in this repository meets it, and nothing here says that the source
-conforms physically.
+Keep the 32-bit CPU at the center, both west components entirely to its left, and the single eTPU
+entirely to its right. No north/south placements, rotations or mirroring are required. Route the
+integrated top flat, with the SRAM retained as a hard macro. Measure actual placed outlines,
+SRAM halos, pin access, power connectivity and routing channels before claiming fit.
 
-**Requirement** (the user's current floorplan rule, which supersedes the earlier four-compass layout):
-
-1. Place the 32-bit CPU at the center of the fixed die and route the integrated top flat.
-2. Place one composite side block west of the CPU and one east of it. The east block is the mirrored
-   counterpart of the west block; do not add north or south bridges.
-3. Each side block contains one Bridge/eFPGA and two eTPUs, one above and one below that Bridge.
-   First harden the eTPU and eFPGA independently, and harden the Bridge independently, before
-   composing a side block. The eTPUs are not four corner placements around the CPU.
-4. Preserve 256 × 16-bit SRAM words per brick. The current `br_bridge` has one 64 × 16 SRAM, so the
-   two-side-block implementation must provide four such macros (or an equivalent capacity) and
-   define how each side's eTPUs and CPU address the banks. Do not reduce the capacity to make the
-   floorplan fit.
-
-| Element | Current RTL | Physical implementation |
-| --- | --- | --- |
-| Center CPU | `br_brick` instantiates one `pe_cpu32` (`rtl/br_brick.sv`); the core does not have the proposed nibble/tiny-CPU/U hierarchy. | Earlier runs use a rectangular region, not the proposed U. No full-brick routed signoff result exists. |
-| West/east side blocks | `br_etpu_grid` still instantiates four standalone `br_bridge`s and four `etpu_dual`s (`rtl/br_etpu_grid.sv:70-146`), which is the superseded compass topology. There is no composite side-block RTL or west/east mirror mapping. | None. The old north/east/west/south placement experiments are superseded and do not establish fit for this topology. |
-| Bridge and eFPGA | Each `br_bridge` includes one `br_efpga`, arbiter and one 64 × 16 SRAM (`rtl/br_bridge.sv`). | `br_bridge` and `br_efpga` have standalone hardening configurations, but their signoff receipts must be checked against the current flow and warnings before reuse. |
-| eTPU | `etpu_dual` is instantiated four times as plain instances; no side block wraps a top/bottom pair. | A standalone `etpu_dual` hardening pass is recorded in [physical progress](physical_progress.md); integration into the revised side block is not done. |
-| SRAM banks | Four logical 64 × 16 bridge memories currently provide the 256 words. A two-side composite mapping is not implemented. | Prior placements are provisional SRAM placements, not placed side-block macros. |
-| Flat top-level routing | The RTL does not define a routing strategy. The flow keeps synthesis hierarchy (`SYNTH_HIERARCHY_MODE: keep`, `tiny_tapeout/src/config.json:38`); that is not evidence of flat routing. | Not defined or checked for the revised topology. |
-
-The opt-in [rotation pin contracts](../scripts/librelane/rotatable/README.md) apply to the superseded
-four-compass experiment; they are not the west/east mirror contract. The side-block pin mapping and
-SRAM-bank arbitration must be specified and tested before enabling mirrored macro placement.
-
-The new side-block shape, macro outlines and SRAM placement plan still need to be measured against
-the fixed die. The [Floorplan check](#floorplan-check) and earlier compass-layout experiments are
-not substitutes for a two-side-block placement, timing, routing, DRC and LVS pass.
-
-### CPU-first placement experiment
-
-The incremental diagnostic flow in [`scripts/librelane/staged/`](../scripts/librelane/staged/README.md)
-starts with the real 32-bit CPU and cache hierarchy in a central region, then adds West bridge,
-then the adjacent NW `etpu_dual`, then enables all four bridges and four eTPUs. On 2026-12-10,
-all four builds passed detailed-placement checks and reported zero power-grid violations.
-The all-block build measured 769,612 µm² of instances, including four unchanged 64×16 SRAM macros.
-
-This is separate diagnostic RTL, not a new submission top. The first three stages keep the same
-CPU and West regions; the all-block capacity test repacks the bridges into provisional side
-regions. Its CPU region is rectangular, not U-shaped, and its standard-cell regions are not
-rotated hardened macros. These results do not establish the required compass layout, timing,
-routed fit, DRC, or LVS. See [the run evidence and limits](../scripts/librelane/staged/RESULTS.md).
-No general impossibility or SRAM-reduction requirement follows from the earlier corner rectangles.
-
-On 2026-12-11, separate saved-state replays on the **production submission top** also passed
-power-grid checks and detailed placement after correcting missing SRAM views, placement and PDN
-settings. CTS only passed with an experimental diamond-legalizer wrapper; post-CTS timing repair
-still failed legalization after inserting 7,472 hold buffers. These are provisional SRAM placements
-and a rectangular CPU fence, not rotated bridge/eTPU macros or the required U. A new standalone
-bridge attempt with rotation-aware pins also failed post-CTS legalization. See
-[physical progress](physical_progress.md) for exact run evidence and limits.
-
-Keep 256 bridge SRAM words per brick while improving block shape, pin access, placement and routing.
-The installed PDK's smallest shipped SRAM footprint is the existing `RM_IHPSG13_1P_64x16_c2`;
-restricting its logical address range would not shrink that physical macro.
+Validate the reused CPU, standalone eFPGA and single-client eTPU against their intended RTL and
+constraints before integrating them. Stop on power-grid violations. The full brick still requires
+setup and hold closure at 10.4 ns, clean PDN, routing DRC, signoff DRC, LVS and antenna checks, and
+Tiny Tapeout precheck on its final streamout. `DRT-0349` remains unresolved; removing the warning
+without enforcing its enclosure rules does not count as a fix.
 
 ### Evidence and limits
 
-The physical runs are in `target/librelane/runs/`, which `scripts/librelane/runs` links to. That
-folder is gitignored.
+The 8-bit core has a recorded physical result. The standalone `pe_cpu32` reached routing and
+passed DRC/LVS in `CPU32_PREFIX_1`, but missed slow-corner setup by 2.012 ns. Prior standalone eFPGA
+and `etpu_dual` runs provide starting points; they do not validate the single-client eTPU or the
+new chip. See [physical progress](physical_progress.md) for run details.
 
-- Six full-brick runs at 10.4 ns on the 1724.16 × 710.64 µm die: `TT_FLAT_5`, `TT_FLAT_6`,
-  `TT_FLAT_7`, `TT_FLAT_8`, `TT_FLAT_9` and `TT_FLAT_AREA1`. Placement density is 85% in all of them
-  except `TT_FLAT_9`, which is 78%. Each run reports DPL-0033 (detailed placement checks) in its
-  `flow.log` and `error.log`.
-- RSZ-0062 (setup violations left after post-CTS repair) is in the `flow.log` of `TT_FLAT_5`,
-  `TT_FLAT_7` and `TT_FLAT_AREA1`, and not in `TT_FLAT_6`, `TT_FLAT_8` or `TT_FLAT_9`.
-- In `TT_FLAT_5` the order is: PDN-0233 in the power-grid steps 21 and 22, and the flow continues; RSZ-0062
-  in step 39 (post-CTS resizer, `flow.log` line 216); DPL-0033 after it (`flow.log` line 220).
-- The last steps reached are CTS (`TT_FLAT_6`, step 35) or post-CTS repair (steps 37 and 39). No run
-  reached a DRC, LVS or streamout step, and none ran routing. This checkout has no DRC or LVS result
-  for the full brick.
-- Model checks that exist: the simulation benches in `tb/`, and the exhaustive comparison of the Spade
-  and SystemVerilog ALU over 4,096 inputs in `spade/test/tb_alu.sv`. This revision did not run them.
-  The simulation figures in this document come from earlier runs.
-- Limits: the bridge and eTPU are not hardened as rotated macros, so no flow checks the rotations. The
-  clock and density are configured but not validated by a passing run. Hit rates and timing at 96 MHz
-  are not measured. No area or timing figure in this document is a signoff number.
+The checked-in Tiny Tapeout top still wraps the old `br_brick`, whose `br_etpu_grid` instantiates
+four Bridges and four eTPUs. The [staged placement runs](../scripts/librelane/staged/RESULTS.md),
+rotation experiments and two-side proposal are historical. No run yet establishes fit or signoff
+for the West eFPGA/SRAM, center CPU, east eTPU layout.
 
 ## Matriochki
 
-The brick is the unit that repeats. Plugging bricks together widens the CPU and adds eFPGA and
-eTPU capacity, because every brick brings its own:
+One ASIC is one brick. A PCB can carry several bricks connected at their edges; another process
+could integrate multiple bricks on silicon as a many-core array for inference. Each brick adds
+one 32-bit CPU, one eFPGA, one data SRAM block and one eTPU. An array of N bricks has N cores;
+it is not assumed to execute as a single 32 × N-bit CPU.
 
-| Bricks | CPU width | eTPUs | Composite side Bridges, each with an eFPGA | Bridge SRAM words |
-| ---: | ---: | ---: | ---: | ---: |
-| 1 | 32 | 4 | 2 | 256 |
-| 2 | 64 | 8 | 4 | 512 |
-| N | 32 × N | 4 × N | 2 × N | 256 × N |
-
-Each brick has two composite side Bridges and four eTPUs. The 256 × 16-bit SRAM words are
-preserved across the two side blocks (four 64 × 16 SRAM macros, or equivalent capacity); the
-bank/address mapping and arbitration are not implemented yet.
-
-The join is at the brick edge. One ASIC is one brick, and a PCB can carry several bricks to scale.
-On a technology that can join bricks on silicon instead, the same edge join would make a many-core
-array in which each core is a brick, and such an array could serve as an inference GPU. The edge
-signals are not designed yet. What a join must carry follows from the grid links:
-
-- The carry, shift, zero and flag wires of a link (8 wires, see [Grid routing](#grid-routing))
-  cross the brick edge, so the carry chain runs through all bricks in one EX cycle. That extends
-  the path that already decides the clock (see [Grid routing](#grid-routing)).
-- The chain is lock-step, so the bricks need a common clock. Each brick's shared instruction memory
-  must also be loaded.
-- Whether a bridge or an eTPU at a brick edge is shared with the neighbouring brick is open.
-
-Two constraints apply now:
-
-- The Tiny Tapeout template exposes 24 user I/O pins, and the datasheet already uses all of them
-  (program load, `pins_in`, `pins_out`, pc and trap). A join cannot go on that pin map.
-- Current component estimates are below the 85%-density area budget, but they mix synthesis estimates,
-  a measured bridge block and SRAM macro area. They do not establish that the integrated brick fits;
-  that requires a matched place-and-route run. The submitted Tiny Tapeout design wraps the full brick
-  (`br_brick`), not the core alone. The full-brick place-and-route runs listed in [Area](#area) did not pass.
+The edge protocol, timing and pin mapping are not defined or part of this Tiny Tapeout submission.
 
 ## Bridge block
+
+**Historical RTL only.** The revised brick does not instantiate `br_bridge` or `br_etpu_grid`.
+The following design is retained as a reference for the existing code and reusable arbitration logic.
 
 A bridge is an eFPGA fabric, a four-client SRAM arbiter, a cache on the CPU client and a 64 × 16
 SRAM macro, wrapped in `rtl/br_bridge.sv`. The arbiter (instance `arbiter`, `rtl/br_sram_arbiter.sv`)
@@ -353,15 +268,14 @@ layout is in the header of `rtl/br_efpga.sv`.
 
 ## eTPU
 
-An eTPU is a small tensor unit for inference. It is a matrix multiplier with a sequencer around
-it. The first version is meant to fit a brick corner; the [Floorplan check](#floorplan-check) tests the synthesised size against one corner layout. Its area and timing come from the
-an older standalone run of one eTPU; its timing and area predate the current input-register and
-configurable-accumulator RTL. See [Area](#area) for the basis of the available area figures.
+The east eTPU is a small tensor unit for inference: one matrix multiplier with a sequencer and
+one requester on the shared west SRAM. The diagram and job format below describe the reusable
+`etpu` and `etpu_port` design. The dual-port and grid wiring that follow are historical.
 
 The first version keeps the matrix unit and drops the rest:
 
 ```text
-        bridge SRAM arbiter (one client port)
+        shared data SRAM interface (one client port)
              |                       ^
       16-bit | rsp_data              | req_*: reads, and 16-bit result writes
              v                       |
@@ -388,7 +302,7 @@ The spec, with each number marked by where it came from:
 | Matrix unit | 2 × 2 MAC array, weight-stationary, 4 MACs per cycle | proposal |
 | Activation | ReLU as a clamp on the accumulator output | proposal, no separate vector unit |
 | Scalar unit | the sequencer, `rtl/etpu_port.sv`: addresses and a stream count | design |
-| Memory | none of its own. Reads and writes go through a bridge | design rule: the SRAM is reachable only from the bridge next to it |
+| Memory | none of its own; reads and writes use the shared data SRAM | target: one requester, no dedicated memory block |
 | Peak array rate | 4 MACs and 8 arithmetic ops per cycle; 768 MOPS at 96 MHz | arithmetic peak, derived; not the sequencer's sustained rate |
 
 The eTPU registers `op` and `op_data` at its input; operations take effect one cycle after sampling,
@@ -396,6 +310,8 @@ including a one-cycle delay from a `READ` operation to `out_valid`. The Rust mod
 cycle by cycle. `ACC_W` is configurable from 8 to 32 bits and defaults to 32; the parameter passes
 through `etpu_dual` and `br_etpu_grid` to every matrix unit. Results remain zero-extended to 32 bits
 at the eTPU interface.
+
+### Historical dual-port and grid wiring
 
 The eTPU has no SRAM of its own. Each `rtl/etpu_dual.sv` contains one `etpu` matrix unit and two
 `etpu_port`s, each wired to a different bridge. A rising `start` is accepted only while both ports
@@ -438,7 +354,7 @@ its response tags identify CPU and eTPU responses. `N_EXT`, `N_LUT`, `N_OUT` and
 pass through to each bridge. The scope not included in this grid is listed in
 [STATUS](STATUS.md#hardware-not-built).
 
-Yosys estimates by the method in [Area](#area), in µm², macro excluded:
+Historical Yosys estimates, in µm², macro excluded:
 
 | Block | Area (µm²) | Flops |
 | --- | ---: | ---: |
@@ -447,9 +363,12 @@ Yosys estimates by the method in [Area](#area), in µm², macro excluded:
 
 ## Grid routing
 
-The four tiny CPUs are to sit in a U (the requirement in [Physical floorplan requirement](#physical-floorplan-requirement); not built). CPU 0 holds bits 7:0, CPU 1 bits 15:8, CPU 2 bits 23:16 and
-CPU 3 bits 31:24. The open side of the U faces the W bridge, and the top, right and bottom
-sides face the N, E and S bridges. The space between the CPUs is free for bridge wiring.
+**Historical physical proposal.** The lane links below describe an earlier grid layout, not a
+placement or brick-edge wiring requirement for the reused shared-control CPU.
+
+The earlier U proposal placed the four lanes as shown below. CPU 0 holds bits 7:0, CPU 1 bits
+15:8, CPU 2 bits 23:16 and CPU 3 bits 31:24. The open side faced the west Bridge, and the other
+three sides faced the north, east and south Bridges. This layout was not built.
 
 ```text
 +----------------------+                    +----------------------+
@@ -500,10 +419,9 @@ Shared buses run along the U as well:
 Two details follow from the ISA. `IN` and `LDI` write the full 32-bit register. CPU 0 takes the
 8-bit value and CPUs 1 to 3 write zeros, so every cell still performs a write.
 
-The functional 32-bit RTL (`pe_cpu32`, `SLICES = 8`) ripples the carry through eight nibble slices
-in one EX cycle, with the zero reduction and flag return in the same cycle. The default 8-bit core
-(`SLICES = 2`) ripples through two. The proposed U-shaped placement and its combined path have not
-been placed and routed, so timing at the 96 MHz target is unverified.
+The historical link description assumes ripple carry. The reused shared-control RTL computes
+inter-slice carry with parallel-prefix logic within one EX cycle. See
+[Evidence and limits](#evidence-and-limits) for the 32-bit timing result.
 
 ## Tiny CPU as two 4-bit CPUs
 
@@ -571,18 +489,15 @@ Two details fall outside the nibble picture:
   second option: the high nibble's `op_c` output goes straight to the EX/MEM register that feeds
   `pins_out` (`exmem_out` in `rtl/protocol_emulator.sv`). The choice is still open
   ([STATUS](STATUS.md#decisions-to-be-made)).
-- Control is shared, so in the current RTL a nibble is a datapath slice, not a CPU that runs a program
-  alone. The requirement that a nibble is a 4-bit CPU is in
-  [Physical floorplan requirement](#physical-floorplan-requirement); the RTL does not meet it. To use
-  the 4-bit CPU as a self-contained cascadable block, each nibble would need its own decoder, program
-  counter and instruction memory: eight independent program memories instead of the one shared memory in `pe_cpu32`. This is not the
-defined design: all slices use the same PC and instruction stream, with shared control.
+- Control is shared: a nibble is a datapath slice, not a CPU that runs its own program. The target
+  keeps the shared PC and instruction stream in `pe_cpu32`.
 
 ## Cache hierarchy
 
-The bridge SRAMs are the only data memory, so every cache level holds data read from them.
-Instruction memory is separate: the functional 32-bit core has one shared 64-word instruction memory;
-it is not part of the L1/L2/L3 data-cache hierarchy.
+The CPU’s instruction memory remains separate. If the CPU data-cache hierarchy is retained, keep
+usable capacity increasing from L1 to L2 to L3 and invalidate affected data on eFPGA or eTPU writes.
+The revised brick has no per-Bridge cache. The tables and paths below describe the existing
+four-bank RTL, not the revised one-SRAM interface.
 
 Two parts are in RTL. The bridge cache, one `br_cache` per bridge on arbiter client 0 inside
 `br_bridge`. The grid hierarchy, `rtl/pe_cache_hier.sv`, puts three more levels between the 32-bit
@@ -670,7 +585,7 @@ The bridge uses 2 lines:
 - One line holds a single word, so any two words the CPU alternates between evict each other. Two
   lines hold one even and one odd word, at 2,348 µm² more per bridge than one line.
 - In `br_bridge_A7` (measured), the 2-line cache takes about 11,088 µm², or about 44,352 µm² for
-  four bridges. Every extra line adds to the totals in [Area](#area).
+  four bridges in the historical design.
 - There are no hit-rate measurements from programs. LD and ST now reach the bridge SRAM through the
   caches (see [Limitations](#limitations-of-the-hierarchy)), but no program's hit rate has been
   measured. The hit counts are the grid hierarchy's random test (below), which uses a synthetic
@@ -791,112 +706,31 @@ The bridge caches are not included.
 
 ## Area
 
-Figures are in µm². "Measured" means it came out of the flow. "Yosys estimate" means standard-cell
-area after Yosys synthesis and mapping to the CMOS5L typical liberty
-(`sg13cmos5l_stdcell_typ_1p20V_25C.lib`), before placement and routing. "Derived" means arithmetic
-on measured, estimated or sourced numbers. "Assumed" means a guess to be replaced.
-
-Yosys estimates come from `synth -flatten`, then `dfflibmap` and `abc` with that liberty, then
-`stat -liberty`. They are cell area before placement: no buffering, clock tree, fill or routing.
-The macro is read as a blackbox from the lint stub `scripts/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv`,
-so it is excluded. The raw reports were written to the untracked scratch directories `target/tmp/cache_area/`
-(`br_cache`) and `target/tmp/doc_area/` (`br_bridge`, `etpu_dual`, `br_etpu_grid` and the grid hierarchy).
-Both are empty in this checkout, so these figures cannot be rechecked from the raw reports.
-
-| Item | Estimate | Basis |
-| --- | ---: | --- |
-| Placement-density area budget at 85% | 1,026,945 | derived: 0.85 × 1,208,170 (8 × 4 core area) |
-| One tiny CPU, standard cells | 147,467 | measured, 30 November 2026 run (LibreLane 3.1.0.dev4, historical) |
-| Instruction memory flops in one CPU (64 × 16) | about 50,176 | derived: 1,024 × 49 µm² (mapped average) |
-| Instruction memory SRAM in one CPU (64 × 16) | 15,240 | from the pinned CMOS5L PDK LEF (236.8 × 64.36 µm; [verification.md](verification.md#sram)) |
-| One tiny CPU, SRAM instruction memory | about 112,531 | derived: 147,467 − 50,176 + 15,240. Upper bound, since the read mux stays |
-| `pe_cpu32`, shared-fetch RTL | 134,693 | Yosys estimate, standard cells; pre-placement |
-| Four tiny CPUs, flop instruction memory | 589,868 | historical per-CPU estimate × 4; replicated-fetch scenario, not the current RTL |
-| Four tiny CPUs, SRAM instruction memory | 450,124 | historical per-CPU estimate × 4; replicated-fetch scenario, not the current RTL |
-| Four bridge SRAMs (64 × 16) | 60,960 | derived: 4 × 15,240, same datasheet |
-| One bridge, standard cells (fabric, eFPGA client, arbiter, 2-line cache, SRAM glue) | 120,649 | measured: run `br_bridge_A7`, LibreLane 3.1.0.dev8, PDK `e73adb40`, real SDC, excludes fill and the macro ([verification.md](verification.md#fabric-with-the-sram-macro)) |
-| Four bridges, standard cells | 482,596 | derived: 4 × 120,649 |
-| One eTPU | 54,013 | historical measured area for standalone `etpu`, without `etpu_port`; not representative of current RTL ([verification.md](verification.md#etpu-hardening)) |
-| Four eTPUs | 216,052 | historical; derived: 4 × 54,013 |
-| One bridge cache, `br_cache` with 2 lines | 8,509 | Yosys estimate, not post-route. See [Bridge cache](#bridge-cache) |
-| One bridge cache, placed in `br_bridge_A7` | about 11,088 | measured, attributed per block by `scripts/librelane/br_bridge_block_map.py`; already inside the 120,649 above |
-| One `etpu_dual` (one `etpu`, two `etpu_port`s) | 56,722.113000 (415 flops) | historical; Yosys estimate, macro excluded, not in the totals. See [eTPU](#etpu) |
-| `br_etpu_grid` (four bridges and four `etpu_dual`s) | 541,840.546800 (5,056 flops) | Yosys estimate, macro excluded, not in the totals. See [eTPU](#etpu) |
-| Grid cache hierarchy, `pe_cache_hier` at 1/2/4 lines | 58,868 | Yosys estimate, not in the totals. See [Grid hierarchy](#grid-hierarchy-l1-l2-l3) |
-
-`pe_cpu32` is synthesized as one eight-slice core with shared PC, decoder and instruction memory.
-Its 134,693 µm² Yosys estimate is for this shared-fetch RTL, before placement and routing.
-
-The measured bridge run uses the real SRAM macro and a real SDC (`scripts/librelane/br_bridge.sdc`).
-Its 120,649 µm² already include the arbiter and the cache, so they are not added again. The block
-map attributes about 89,336 µm² (about 74%) to the fabric, 11,088 to the cache, 8,310 to the arbiter
-and 5,255 to the bridge glue; the rest is well-tap cells. About 19,893 µm² of the measured area is
-timing-repair buffers (967 of them hold buffers).
-
-The earlier Yosys bridge figures (69,454, 79,099, 69,934 and 79,499 µm²) are pre-placement estimates.
-They move by a few hundred µm² with how the design is read, so they are not comparable to the
-measured 120,649 µm².
-
-The older replicated-fetch arithmetic is retained only as a reference; it does not describe the
-implemented CPU or predict brick fit. A component estimate for the current design is:
+The revised brick does not yet have an integrated area estimate or a routed footprint. Useful
+reference figures, with different measurement bases, are:
 
 | Component | Area (µm²) | Basis |
 | --- | ---: | --- |
-| `pe_cpu32` | 134,693 | Yosys estimate, shared-fetch RTL |
-| `br_etpu_grid` | 541,841 | Yosys estimate, four bridges and four eTPUs; SRAM macros excluded |
-| Four bridge SRAM macros | 60,960 | 4 × 15,240 from the pinned PDK LEF |
-| `pe_cache_hier` (1/2/4 lines) | 58,868 | Yosys estimate |
-| **Estimated total** | **796,362** | derived sum of the components above |
-| **85%-density area budget** | **1,026,945** | derived: 0.85 × 1,208,170 |
-| **Estimated margin to budget** | **230,583** | derived; not a routed-area margin |
+| `pe_cpu32` | 134,693 | Historical pre-placement Yosys standard-cell estimate for shared-fetch RTL |
+| `RM_IHPSG13_1P_64x16_c2` | 15,240 | One 236.8 × 64.36 µm SRAM macro from the pinned CMOS5L PDK LEF |
+| `br_efpga` | 89,336 | Standard-cell area attributed to the fabric inside historical `br_bridge_A7`; not a standalone outline |
+| `etpu_dual` | 92,888.2 | Standard-cell area from standalone `ETPU_DUAL_S1_1`; includes two sequencers, unlike the target |
 
-This estimate uses mixed methods and omits physical integration effects, including routing and
-placement/timing repair. It suggests the current blocks may fit the area budget, but does not prove
-that the brick fits. Only a matched place-and-route run can establish that. In the local full-brick runs at 10.4 ns
-(`TT_FLAT_5` to `TT_FLAT_9` and `TT_FLAT_AREA1`; 85% density, except 78% in `TT_FLAT_9`), none passed.
-Each fails the detailed placement check DPL-0033. In `TT_FLAT_5` the post-CTS repair step logs RSZ-0062
-(setup violations it could not repair) before DPL-0033. No run reached DRC or LVS. The evidence and
-limits are in [Physical floorplan requirement](#evidence-and-limits). The runs are in
-`target/librelane/runs/`, which `scripts/librelane/runs` links to, and are gitignored. The older replicated-fetch
-totals below remain as comparison, not as the current design estimate:
-
-| Replicated-fetch scenario | Four CPUs | Four bridge SRAMs | Four bridges | Four eTPUs | Total | Over 85% budget |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Flop instruction memories | 589,868 | 60,960 | 482,596 | 216,052 (historical) | 1,349,476 | 322,532 |
-| SRAM instruction memories | 450,124 | 60,960 | 482,596 | 216,052 (historical) | 1,209,732 | 182,788 |
-
-Those totals multiply older per-CPU area by four and use a historical standalone eTPU area that
-excludes `etpu_port`; they also omit the grid cache hierarchy and operand ports. They are not a
-place-and-route result and do not establish a current fit conclusion.
-
-The current Tiny Tapeout development target is 85% placement density and a 10.4 ns clock period;
-these values are configured but have not been validated by a fresh hardening run. An SRAM instruction
-memory would use a registered read and add a fetch cycle. The default bridge uses `N_LUT = 4`; size
-and the tile area allocated to the brick remain design choices.
-
-The implemented `pe_cpu32` shares its PC, decoder and instruction memory across the eight slices;
-that is the CPU configuration used in the current component estimate.
+The historical Yosys estimates in this document used `synth -flatten`, `dfflibmap` and `abc`
+with the CMOS5L typical Liberty, then `stat -liberty`. They exclude SRAM and physical overhead.
+Their raw reports were written to `target/tmp/cache_area/` and `target/tmp/doc_area/` and are
+not tracked. See [verification](verification.md#fabric-with-the-sram-macro) and
+[physical progress](physical_progress.md) for reference runs. Do not sum these figures as a fit
+claim: they omit integration logic and do not reserve space for routing, pin access, power or
+post-CTS growth. The previous four-Bridge/four-eTPU budget and corner-packing bounds do not apply.
 
 ### Floorplan check
 
-This check tests one layout, the one in [Target](#target): the West and East bridges beside the
-32-bit CPU as tall rectangles, with an eTPU in each corner. With the die height H (710.64 µm), a corner of width c and height r leaves
-a W/E bridge of height H − 2r. Tall means H − 2r > c, so c·r < H²/8, about 63,000 µm². That is the most
-area a corner can have at 100 % utilisation. The synthesised eTPU is about 79,000 µm² (46,860 for the
-matrix unit and 15,908 for each of two `etpu_port`s, from a Yosys report whose files are not in this
-checkout). It
-does not fit a tall corner at any utilisation. A Yosys mapping of the same RTL gives about 17 % less
-with `ACC_W = 16`, which is still above the bound. The layout is therefore open. Either the W/E
-bridges are wide, which the same arithmetic allows, or the eTPU is cut to about 54,000 µm² of cells at
-85 % density. That cut is a design change, not a flow setting.
-
-The check is arithmetic on one layout. It does not prove that every layout is impossible. The old
-bridge outline of 290 × 401.4 µm (die area of run `br_bridge_B7`, 290000 × 401400 DBU at 1000 DBU per
-µm, `target/librelane/runs/br_bridge_B7/26-odb-customioplacement/odb-customioplacement.log`) makes
-landscape corner slots incompatible with an eTPU rotated by 90 or 270 degrees, per the physical check.
-That rules out that combination with that outline only. An alternative bridge shape is under
-investigation, and its fit is not established. The requirement is in
-[Physical floorplan requirement](#physical-floorplan-requirement).
+Start with the routed CPU footprint and reserve the center. Measure the west eFPGA and SRAM
+outlines, including the SRAM halo and its pin-access channel. Measure the single-client eTPU in
+its east slot. Verify that all three regions and the interconnect channels fit the fixed die,
+then check actual placement, PDN, post-CTS legalization and detailed routing. An area-only
+estimate cannot establish fit or signoff.
 
 ## Placement rules
 
