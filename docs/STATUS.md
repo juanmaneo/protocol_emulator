@@ -11,28 +11,28 @@ Labels used below:
 
 ## Summary
 
-- Built and simulated: the SystemVerilog core and wrapper, the Rust, OCaml, Hardcaml and SystemC
-  models, the bridge with its SRAM arbiter and client-0 cache, the eFPGA client, `etpu_dual`, the
-  four-bridge/four-eTPU grid (`br_etpu_grid`), the L1/L2/L3 cache hierarchy (`pe_cache_hier`), and
-  the Matriochki brick (`br_brick`: 32-bit CPU, caches, four bridges and four eTPUs). The Rust brick
-  model (`crates/protocol_emulator/src/brick.rs`) has no cache model.
+- Existing and simulated RTL implements the earlier four-bridge/four-eTPU compass grid
+  (`br_etpu_grid`) and `br_brick` wrapper, plus the CPU, caches, bridges and eTPUs. This is **not**
+  the current physical target: the target is a centered CPU with west/east composite side blocks,
+  each containing one Bridge/eFPGA and two eTPUs. Composite side-block RTL, its bank mapping and
+  end-to-end model updates are not implemented. The Rust brick model
+  (`crates/protocol_emulator/src/brick.rs`) has no cache model.
 - Wired: in the brick, the caches sit between the CPU and the bridge SRAMs (`rtl/br_brick.sv`), and
   the ISA has load and store ([isa.md](isa.md#33-memory-words-sub-opcode-7)). No hit rate has been
   measured from a real program. See [architecture.md](architecture.md#cache-hierarchy).
-- The submitted Tiny Tapeout design wraps the full brick (`br_brick`, in
-  `tiny_tapeout/src/tt_um_protocol_emulator.sv`). A mixed-method, pre-placement estimate for the brick
-  is below the 85%-density budget, but fit is not established until an integrated place-and-route
-  run. Six full-brick runs at 10.4 ns (`TT_FLAT_5` to `TT_FLAT_9` and `TT_FLAT_AREA1`; 85% density,
-  except 78% in `TT_FLAT_9`) did not pass: each fails the detailed-placement check DPL-0033. In
-  `TT_FLAT_5` the post-CTS repair logs RSZ-0062 (setup violations it could not repair) before
-  DPL-0033. No run reached DRC or LVS. The runs are in `target/librelane/runs/`, which
-  `scripts/librelane/runs` links to, and are gitignored. See [architecture.md](architecture.md#area).
+- The submitted Tiny Tapeout wrapper instantiates `br_brick` (`tiny_tapeout/src/tt_um_protocol_emulator.sv`),
+  but that RTL still implements the superseded four-compass topology rather than the current two-side-block
+  physical target. A mixed-method, pre-placement estimate is not evidence of fit. Six full-top runs at
+  10.4 ns (`TT_FLAT_5` to `TT_FLAT_9` and `TT_FLAT_AREA1`; 85% density, except 78% in `TT_FLAT_9`)
+  did not pass: each fails detailed placement with DPL-0033. In `TT_FLAT_5`, post-CTS repair logs
+  RSZ-0062 before DPL-0033. No full-top run reached DRC or LVS. The runs are gitignored under
+  `target/librelane/runs/`; see [architecture.md](architecture.md#physical-floorplan-requirement).
 - **CPU-first placement diagnostics (2026-12-10):** the separate `br_stage` builds pass strict
   detailed placement in sequence: centred 32-bit CPU/cache; plus West bridge; plus NW eTPU;
   then all four bridges and four eTPUs. The all-block diagnostic reports 769,612 µm² instance
   area and zero placement/power-grid violations, with unchanged 64×16 SRAMs. It uses provisional
   non-compass standard-cell fences, not rotated reusable macros, and has not run CTS/routing or
-  signoff. It does not replace the submission or prove the required U-shaped/rotated floorplan.
+  signoff. It does not replace the submission or prove the centered-CPU/west-east side-block floorplan.
   See [staged results](../scripts/librelane/staged/RESULTS.md).
 - **Production-top integration (2026-12-11):** fresh Tiny Tapeout builds exposed a missing SRAM
   macro declaration, then four unplaced SRAMs. The config now supplies the macro views, four
@@ -42,8 +42,10 @@ Labels used below:
   and fails DPL-0036. A changed-pin standalone bridge also fails post-CTS legalization. Neither
   new path reaches routing, DRC, LVS or precheck. See [physical progress](physical_progress.md)
   for run paths, hashes, timing qualifications and limits.
-- Only the bridge (`br_bridge_A7`) and the CPU and eTPU runs have place-and-route figures; see
-  [architecture.md](architecture.md#area).
+- Standalone `br_bridge`, `br_efpga`, `etpu_dual` and CPU physical experiments exist. The bridge
+  and eTPU have timing-clean DRC/LVS results subject to the documented bridge `RSZ-0065` warning;
+  CPU timing remains negative. None establishes signoff for the revised side blocks or full brick.
+  See [physical progress](physical_progress.md).
 
 ### Hardware not built
 
@@ -52,24 +54,23 @@ Labels used below:
   [Physical floorplan requirement](architecture.md#physical-floorplan-requirement) has not been built
   or measured. The 96 MHz figure is a working target, not a verified
   operating frequency.
-- **Bridge/eTPU grid.** `etpu_dual` has no committed hardening record; a local run (S_etpu_dual_1,
-  gitignored) reports 90,756 µm² stdcell and -1.01 ns slow-corner setup WNS. `br_etpu_grid` has none.
-  Both are in the Tiny Tapeout design through `br_brick`. The grid wires four bridges and
-  four eTPUs; the brick adds the 32-bit CPU and the L1/L2/L3 caches. `pe_cache_hier` is checked in
-  simulation against four real bridges. See [architecture.md](architecture.md#etpu).
-- **Physical floorplan requirement.** Not implemented. The requirement is one reusable bridge macro
-  placed four times by rotation (W, N, E, S), one reusable `etpu_dual` corner macro with rotations, a
-  centred U-shaped CPU built from nibbles and tiny CPUs, and flat top-level routing. `br_etpu_grid`
-  uses plain instances, and the flow defines one centred CPU rectangle only. The old bridge outline
-  (290 × 401.4 µm, run `br_bridge_B7`) makes landscape corner slots incompatible with an eTPU rotated
-  90 or 270 degrees, per the physical check. It does not rule out all layouts. See
-  [architecture.md](architecture.md#physical-floorplan-requirement).
-- **Hardened eTPU.** The standalone `etpu` hardening result predates the current input-register and
-  configurable-accumulator RTL. Five `etpu_dual` hardening runs at 10.4 ns passed DRC/LVS/antenna
-  but still miss slow-corner setup by about 0.99 ns with the best MAC (see
-  [physical progress](physical_progress.md)); a two-stage MAC RTL that splits the multiplier from
-  the accumulator adder is implemented in `rtl/etpu.sv` and all four models, but has no hardening
-  run yet. See [verification.md](verification.md#etpu-hardening).
+- **Composite west/east side blocks.** The RTL still contains the superseded four-bridge/four-eTPU
+  `br_etpu_grid`; it does not implement two side blocks, each with one Bridge/eFPGA and two eTPUs.
+  `etpu_dual` has a timing-clean standalone hardening run (`ETPU_DUAL_S1_1`), but no composite
+  side-block run exists. The side-level arbitration and 256-word SRAM mapping remain open. See
+  [architecture.md](architecture.md#physical-floorplan-requirement) and
+  [physical progress](physical_progress.md).
+- **Physical floorplan requirement.** Not implemented. The current requirement is a centered 32-bit
+  CPU and two composite side blocks: West and its mirrored East counterpart. Each side block contains
+  one Bridge/eFPGA and two eTPUs above/below it; the brick retains 256 × 16-bit SRAM words. The
+  components should be hardened independently before composition, with the full top routed flat.
+  Existing RTL remains the older four-compass design and no full-brick signoff exists. Earlier
+  rotation/compass slot calculations are superseded and do not prove this side-block layout fits.
+  See [architecture.md](architecture.md#physical-floorplan-requirement).
+- **Hardened eTPU.** The current `etpu_dual` RTL has a standalone 10.4 ns hardening result
+  (`ETPU_DUAL_S1_1`): slow-corner setup +1.672 ns, zero setup/hold violations, routing/Magic/KLayout
+  DRC, LVS and antenna checks clean. It is not yet integrated into either composite side block.
+  See [physical progress](physical_progress.md#etpu-mac-timing-iterations).
 - **Separate 4-bit CPU module.** There is none in RTL. The split exists only in the datapath of
   `rtl/protocol_emulator.sv`. See [architecture.md](architecture.md#tiny-cpu-as-two-4-bit-cpus).
 - **Carry, zero and flag path.** Its timing in the combined EX cycle is not measured.
@@ -150,12 +151,12 @@ The items below are open choices; fixed constraints are noted where relevant. Th
 - **Snoop wires.** How they are routed from the bridges to the CPUs.
 - **eTPU throughput.** The unpipelined port sustains at most one STREAM every four cycles without
   contention. Whether that is enough or the port needs further pipelining remains open.
-- **Bridge count and density.** Four bridges, four eTPUs and 256 SRAM words are fixed requirements.
-  The current placement-density target is 85%; improve block shape, clocking, placement and routing
-  rather than silently reducing those resources.
-- **Bridge and corner shape.** The bridge outline and rotations that let an eTPU fit each corner. The
-  old 290 × 401.4 µm outline makes landscape corners incompatible with an eTPU rotated 90 or 270
-  degrees. An alternative shape is under investigation.
+- **Bridge count and density.** The current target is two composite side Bridges (each with an eFPGA),
+  four eTPUs and 256 SRAM words. The current placement-density target is 85%; improve block shape,
+  clocking, placement and routing rather than silently reducing those resources.
+- **Composite side-block shape.** The outline, SRAM locations and mirrored West/East pin mapping for
+  a Bridge/eFPGA with two eTPUs above/below. Standalone component hardening must precede composition;
+  no revised side-block outline or fit result exists yet.
 - **Tile budget.** How much of the competition's 8 x 4 tile the grid uses.
 - **Area question.** Whether the area trade-off in [architecture.md](architecture.md#area) is acceptable.
 - **I3C.** Whether SDR traffic uses push-pull drive after the header; the example keeps open-drain.

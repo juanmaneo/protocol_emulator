@@ -1,8 +1,10 @@
-# Full-brick physical progress — 2026-12-11
+# Full-brick physical progress — 2026-12-12
 
 **Not signoff:** the full brick still has no routed DRC/LVS or Tiny Tapeout precheck pass.
-No SRAM capacity, bridge/eTPU count, clock target, die size or checker was reduced to obtain
-these results. The U-shaped CPU and four rotated reusable bridge/eTPU macros remain unbuilt.
+No SRAM capacity, eTPU count, clock target, die size or checker was reduced to obtain these results.
+The current physical target is a centered CPU with one composite west side block and one mirrored
+east side block, each containing one Bridge/eFPGA and two eTPUs. That side-block RTL and its
+256-word SRAM bank mapping remain unbuilt.
 
 ## Production submission integration
 
@@ -144,6 +146,28 @@ than the carry-save form. Verilator lint, Yosys synthesis/check, Rust model test
 at 24- and 32-bit accumulator widths pass for the committed carry-save RTL. The carry-save run's
 worst path starts at registered activation `act1` and ends in an accumulator. Full-chip timing is not
 established by these standalone macro runs.
+
+## Standalone CPU and bridge hardening follow-up (2026-12-12)
+
+The two latest standalone CPU experiments both completed routing and passed Magic/KLayout DRC and
+LVS, but neither is timing-clean or warning-clean at the 10.4 ns target. The baseline
+`CPU32_PREFIX_1` has slow-corner setup WNS **−2.012 ns**, TNS **−17.939 ns**, and 36 setup
+violations. Its worst path begins at the registered ALU function bit `fn[2]`, traverses the
+ALU/zero-detect path and ends at `zero_hi_out`; the output delay is 2.08 ns. The run also has one
+max-fanout violation and unresolved `GRT-0281` (clock fanout), `DPL-0700` (placement negotiation),
+and antenna pin-metadata warnings. `CPU32_ONEHOT_1` tried a one-hot register-file read mux; it
+regressed to WNS **−2.702 ns**, TNS **−30.937 ns**, 55 setup violations and 1,006 over-threshold
+long wires. It also passed DRC/LVS but retained `GRT-0281`, `RSZ-0062`, `GRT-0296` and antenna
+pin-metadata warnings. The one-hot RTL experiment was reverted. These runs provide no CPU signoff.
+
+For `BRIDGE_PROD_1`, the 150 µm max-wire-length repair cap in `scripts/librelane/br_bridge.json`
+produces the sole non-accepted warning, `RSZ-0065` (emitted during post-GPL and post-GRT repair).
+The bridge otherwise has slow-corner setup +0.388 ns and hold +0.677 ns, zero setup/hold
+violations, zero routing/Magic/KLayout DRC, zero LVS differences, zero antenna violations, and no
+reported PDN violations. Disabling the cap has previously exposed slew and long-wire failures, so
+raising or removing it without a complete fresh run is not a valid fix. A warning-free bridge
+configuration has not yet been demonstrated; the only currently accepted warning remains
+`DRT-0349`.
 
 ## Regressions and next physical work
 

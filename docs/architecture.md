@@ -27,7 +27,7 @@ The architecture is described in levels, from 4-bit datapath slices up to repeat
 | 0 | 4-bit CPU (nibble) | 8 × 4-bit registers and one 4-bit ALU slice | 4 |
 | 1 | Tiny CPU | 2 nibbles, joined by the nibble link | 8 |
 | 2 | 32-bit CPU | 4 tiny CPUs in a U, joined by the L1 to L3 links | 32 |
-| 3 | Brick | 32-bit CPU, 4 eTPUs and 4 bridges, each bridge with an eFPGA | 32 |
+| 3 | Brick | 32-bit CPU, 4 eTPUs, and 2 composite west/east Bridges, each with an eFPGA | 32 |
 | 4 | Matriochki | N bricks plugged together | 32 × N |
 
 Level 0 is a datapath slice; control is shared at level 1 (see
@@ -36,23 +36,17 @@ Level 0 is a datapath slice; control is shared at level 1 (see
 
 ## Target
 
-Four tiny CPUs form the 32-bit CPU in the middle. Four eTPUs sit at the corners, and four
-bridges sit between them. This block is one brick, the unit of [Matriochki](#matriochki).
+The 32-bit CPU is centered between two composite side Bridges. Each side Bridge contains one
+Bridge/eFPGA and two eTPUs, one above and one below it. The east side is the mirrored counterpart
+of the west side. This block is one brick, the unit of [Matriochki](#matriochki).
 
 ```text
-+---------------+        +---------------+        +---------------+
-|   eTPU 1      |<------>| North bridge  |<------>|   eTPU 0      |
-+---------------+        +---------------+        +---------------+
-        ^                        ^                        ^
-        v                        v                        v
-+---------------+        +---------------+        +---------------+
-| West bridge   |<------>|  32-bit CPU   |<------>| East bridge   |
-+---------------+        +---------------+        +---------------+
-        ^                        ^                        ^
-        v                        v                        v
-+---------------+        +---------------+        +---------------+
-|   eTPU 3      |<------>| South bridge  |<------>|   eTPU 2      |
-+---------------+        +---------------+        +---------------+
++----------------------+       +----------------------+       +----------------------+
+| eTPU (top)            |       |                      |       | eTPU (top)            |
+| eFPGA + Bridge + SRAM |<----->|     32-bit CPU       |<----->| eFPGA + Bridge + SRAM |
+| eTPU (bottom)         |       |                      |       | eTPU (bottom)         |
+| West side block       |       |                      |       | East side block       |
++----------------------+       +----------------------+       +----------------------+
 ```
 
 The pieces:
@@ -100,7 +94,7 @@ conforms physically.
 | Element | Current RTL | Physical implementation |
 | --- | --- | --- |
 | Center CPU | `br_brick` instantiates one `pe_cpu32` (`rtl/br_brick.sv`); the core does not have the proposed nibble/tiny-CPU/U hierarchy. | Earlier runs use a rectangular region, not the proposed U. No full-brick routed signoff result exists. |
-| West/east side blocks | `br_etpu_grid` still instantiates four standalone `br_bridge`s and four `etpu_dual`s (`rtl/br_etpu_grid.sv:70-146`). There is no composite side-block RTL or west/east mirror mapping. | None. The old north/east/west/south placement experiments are superseded and do not establish fit for this topology. |
+| West/east side blocks | `br_etpu_grid` still instantiates four standalone `br_bridge`s and four `etpu_dual`s (`rtl/br_etpu_grid.sv:70-146`), which is the superseded compass topology. There is no composite side-block RTL or west/east mirror mapping. | None. The old north/east/west/south placement experiments are superseded and do not establish fit for this topology. |
 | Bridge and eFPGA | Each `br_bridge` includes one `br_efpga`, arbiter and one 64 × 16 SRAM (`rtl/br_bridge.sv`). | `br_bridge` and `br_efpga` have standalone hardening configurations, but their signoff receipts must be checked against the current flow and warnings before reuse. |
 | eTPU | `etpu_dual` is instantiated four times as plain instances; no side block wraps a top/bottom pair. | A standalone `etpu_dual` hardening pass is recorded in [physical progress](physical_progress.md); integration into the revised side block is not done. |
 | SRAM banks | Four logical 64 × 16 bridge memories currently provide the 256 words. A two-side composite mapping is not implemented. | Prior placements are provisional SRAM placements, not placed side-block macros. |
@@ -169,13 +163,15 @@ folder is gitignored.
 The brick is the unit that repeats. Plugging bricks together widens the CPU and adds eFPGA and
 eTPU capacity, because every brick brings its own:
 
-| Bricks | CPU width | eTPUs | Bridges, each with an eFPGA | Bridge SRAM words |
+| Bricks | CPU width | eTPUs | Composite side Bridges, each with an eFPGA | Bridge SRAM words |
 | ---: | ---: | ---: | ---: | ---: |
-| 1 | 32 | 4 | 4 | 256 |
-| 2 | 64 | 8 | 8 | 512 |
-| N | 32 × N | 4 × N | 4 × N | 256 × N |
+| 1 | 32 | 4 | 2 | 256 |
+| 2 | 64 | 8 | 4 | 512 |
+| N | 32 × N | 4 × N | 2 × N | 256 × N |
 
-The figures are derived from the brick: four eTPUs, and four bridges with a 64 × 16 SRAM each.
+Each brick has two composite side Bridges and four eTPUs. The 256 × 16-bit SRAM words are
+preserved across the two side blocks (four 64 × 16 SRAM macros, or equivalent capacity); the
+bank/address mapping and arbitration are not implemented yet.
 
 The join is at the brick edge. One ASIC is one brick, and a PCB can carry several bricks to scale.
 On a technology that can join bricks on silicon instead, the same edge join would make a many-core
