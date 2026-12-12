@@ -42,14 +42,18 @@ hard data SRAM macro), a centered 32-bit CPU, and one east-side eTPU. There are 
 corner accelerators, north or south blocks, or mirrored side assemblies.
 
 ```text
-          West                      Center                     East
-  +------------------+
-  |      eFPGA       |       +------------------+       +------------------+
-  +------------------+       |    32-bit CPU    |       |       eTPU       |
-                             +------------------+       +------------------+
-  +------------------+
-  |    data SRAM     |
-  +------------------+
++--------------- Full-brick perimeter I/O ring ----------------+
+|                                                              |
+|        West                  Center               East       |
+|  +--------------+                                            |
+|  |    eFPGA     |      +--------------+     +--------------+ |
+|  +--------------+      |  32-bit CPU  |     |     eTPU     | |
+|                        +--------------+     +--------------+ |
+|  +--------------+                                            |
+|  |   data SRAM  |                                            |
+|  +--------------+                                            |
+|                                                              |
++--------------------------------------------------------------+
 ```
 
 The diagram shows block boundaries, not a fixed vertical order for the two west-side blocks.
@@ -91,6 +95,19 @@ constraints before integrating them. Stop on power-grid violations. The full bri
 setup and hold closure at 10.4 ns, clean PDN, routing DRC, signoff DRC, LVS and antenna checks, and
 Tiny Tapeout precheck on its final streamout. `DRT-0349` remains unresolved; removing the warning
 without enforcing its enclosure rules does not count as a fix.
+
+### Perimeter I/O ring
+
+Reserve a continuous pin-access and routing corridor inside all four edges of the brick boundary,
+including the corners. Keep the CPU, eFPGA, data SRAM and eTPU footprints inside that corridor's
+inner boundary. The ring belongs to the full brick and carries individual routes between brick
+logic and external input, output and bidirectional pins. It is not a closed electrical loop, a
+power ring or a custom pad ring.
+
+For Tiny Tapeout, use the harness-defined pin locations, layers and directions. Reserving a
+corridor on all four sides does not imply that user pins can be placed on all four sides. Route
+to the legal harness pins and preserve their access and the PDN. Account for the ring within the
+fixed die: size it from the pin map, routing rules and power clearances, not by expanding the die.
 
 ### Evidence and limits
 
@@ -735,8 +752,9 @@ post-CTS growth. The previous four-Bridge/four-eTPU budget and corner-packing bo
 
 Start with the routed CPU footprint and reserve the center. Measure the eFPGA and SRAM outlines
 separately, reserving the SRAM halo and its pin-access channel. Measure the single-client eTPU in
-its east slot. Verify that all four block footprints and the interconnect channels fit the fixed
-die, then check actual placement, PDN, post-CTS legalization and detailed routing. An area-only
+its east slot. Verify that all four block footprints, interconnect channels and the four-sided
+perimeter I/O corridor fit inside the fixed die. Check pin access and connectivity at the harness
+interface along with actual placement, PDN, post-CTS legalization and detailed routing. An area-only
 estimate cannot establish fit or signoff.
 
 ## Placement rules
