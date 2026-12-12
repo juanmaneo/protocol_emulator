@@ -165,3 +165,45 @@ slow-corner setup at the 10.4 ns target with clean DRC, LVS and antenna. Rework 
 clock/placement flow and harden the bridge macro before another full-chip routing attempt.
 Preserve all four bridges/eTPUs and 256 SRAM words. Rotated macro integration, the centred
 U-shaped CPU, full-top routing, DRC/LVS and precheck still require actual passing runs.
+
+## Banded eTPU macro experiments (2026-12-11/12)
+
+The CPU-first staged brick (cpu, bridge, etpu, full stages) was revalidated end to end on
+2026-12-11 under the current strict runner: every stage `status=succeeded`, `rc=0`,
+`placement_successful=true`, full-stage 793,263 µm² instances at 65.7 % utilization with zero
+reported placement and power-grid violations. Receipts are in `target/tmp/staged-run/runs/`.
+
+The next step, sizing hardened macros into the banded tile that the staged plan already proved,
+failed on slow-corner timing. The full-stage eTPU fences are 840 × 118 µm; a macro-shaped die of
+860.16 × 120 µm (30 rows, core 856.32 × 114.30) holds at most 77,048 µm² of cells at the 85 %
+placement target. Three completed runs of that outline (`target/librelane/runs/ETPU_BAND_{3,4,5}`):
+
+| Run | Configuration | Slow setup WNS | Slow hold WNS | Content at DPL |
+| --- | --- | ---: | ---: | ---: |
+| `ETPU_BAND_3` | `AREA 0`, layer adjustment 0.23, congestion allowed | −2.141 ns | +0.703 | 64,578 µm² |
+| `ETPU_BAND_4` | `AREA 1` | −2.491 ns | +0.693 | 64,698 µm² |
+| `ETPU_BAND_5` | `AREA 1` plus full-TNS setup repair (100 %) and 0.05 ns margins | **−1.704 ns** | +0.630 | 64,698 µm² |
+
+All three routed completely with zero DRC, LVS and antenna errors; every failure is slow-corner
+setup (1.08 V / 125 °C), concentrated in the stage-2 carry-save/accumulator cone (the violator
+list is a 12-deep xnor-to-a21o chain). Full-TNS repair measurably helps (−2.491 → −1.704) but the
+resizer exhausts its area headroom before closing: 33-34 violating paths stay from DPL through
+post-route. At the same clock, the near-square DELAY-4 macro (`ETPU_DUAL_S1_1`, 92,888 µm² of
+cells) is timing-clean but its outline cannot tile the fixed 1724.16 × 710.64 µm die together with
+four timing-clean bridges and the measured CPU content — the strict rotated-compass layout is
+dead (maximum corner outline ≈ 63,000 µm² per the architecture's floorplan check, the banded
+tile fits area-wise only with 30-row eTPU bands, and the band aspect ratio is what breaks the
+slow corner).
+
+Structural carry-select rewrites of the stage-2 adder (`sel_add` function and generate forms) were
+attempted and reverted: Yosys rejects `return` statements, non-constant local ranges and
+cross-generate-block bit dependencies, Icarus rejects constant selects of generate signals in
+procedural blocks, and the Veryl transpiler silently drops functions — so any structural adder
+today breaks one of the tool contracts. The committed behavioral carry-save adder stays; all
+checks pass for it (`sv_check.sh` 217/217 traces, Verilator/Yosys clean, Rust 20/20).
+
+An `AREA 2` run with the same repair settings completed the sweep and is worse (`ETPU_BAND_6`,
+slow setup −2.334 ns, 34 paths): the AREA-strategy family cannot close the slow corner in this
+aspect ratio at any area setting measured (AREA 0 −2.141, AREA 1 −1.704 with full-TNS repair,
+AREA 2 −2.334). The committed `etpu_dual.json` keeps the best measured state (AREA 1 with
+full-TNS repair and 0.05 ns margins, i.e. the `ETPU_BAND_5` configuration).
