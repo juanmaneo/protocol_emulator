@@ -12,10 +12,10 @@
 //             +CYCLES=<n>    (default 200)
 //             +PINS=<hex>    (constant ui_in after loading, default 00)
 //
-// Self-test mode (+SELFTEST). Checks the loader's other commands through uo_out: eFPGA chains of
-// bridges 1 and 2 (pins routed straight and bit-reversed), output select of every source, a
-// configuration surviving a later load, an aborted chain, a no-op header, and the trap_pc and
-// trap_word views. Prints PASS, or FAIL lines. No other plusarg is read.
+// Self-test mode (+SELFTEST). Checks the loader's other commands through uo_out: the single eFPGA
+// configuration and output routing, configuration retention across loads, ignored legacy lanes,
+// an aborted configuration, output selection, a no-op header, and the trap_pc/trap_word views.
+// Prints PASS, or FAIL lines. No other plusarg is read.
 //
 // Inputs change 1 time unit after a rising edge, and the checks sample at that point.
 module tb_tt_um_protocol_emulator;
@@ -75,8 +75,8 @@ module tb_tt_um_protocol_emulator;
     end
   endtask
 
-  // eFPGA command for bridge b: header 1b, then 22 bytes of c, bit 175 first, each held 8 clocks.
-  // nbytes < CFG_BYTES sends only the first bytes (an aborted chain).
+  // eFPGA command for lane b: header 1b, then 22 bytes of c, bit 175 first, each held 8 clocks.
+  // Only lane 0 is connected in the one-brick design; nbytes < CFG_BYTES aborts the chain.
   task automatic send_cfg(input logic [1:0] b, input logic [CFG_BITS-1:0] c, input int nbytes);
     send({6'b0001_00, b});
     for (int k = 0; k < nbytes; k++) begin
@@ -115,6 +115,14 @@ module tb_tt_um_protocol_emulator;
     for (int j = 0; j < 8; j++) route[EXT_OUT_BASE + 4 * j +: 4] = map[4 * j +: 4] + 4'd1;
   endfunction
 
+  function automatic logic [7:0] route_value(input logic [CFG_BITS-1:0] config_word,
+                                                input logic [7:0] pins);
+    route_value = '0;
+    for (int j = 0; j < 8; j++) begin
+      route_value[j] = pins[config_word[EXT_OUT_BASE + 4 * j +: 4] - 4'd1];
+    end
+  endfunction
+
   task automatic self_test();
     logic [CFG_BITS-1:0] straight;
     logic [CFG_BITS-1:0] reversed;
@@ -122,7 +130,6 @@ module tb_tt_um_protocol_emulator;
 
     straight = route(32'h7654_3210);
     reversed = route(32'h0123_4567);
-    // The byte sequence given as the example in tiny_tapeout/docs/info.md.
     check(straight == {48'h00_08_76_54_32_10, 128'd0}, "straight configuration differs from info.md");
 
     // Program: ldi r1, 5A; out r1; jmp 2.
@@ -131,35 +138,43 @@ module tb_tt_um_protocol_emulator;
     prog[1] = 16'h9200;
     prog[2] = 16'h8002;
 
-    // One load: IMEM, a no-op header, bridge 1 straight, bridge 2 reversed, select bridge 2.
+    // Configure the one physical eFPGA, select its output view, and check external routing.
     uio_in[0] = 1'b1;
     send_imem();
     send(8'hFF);
-    send_cfg(2'd1, straight, CFG_BYTES);
-    send_cfg(2'd2, reversed, CFG_BYTES);
-    send(8'h23);
-    // The brick is in reset during load: no configuration is active yet.
-    check(uo_out == 8'h00, $sformatf("bridge 2 ext_out %h during load, want 00", uo_out));
+    send_cfg(2'd0, straight, CFG_BYTES);
+    send(8'h21);
+    check(uo_out == 8'h00, $sformatf("eFPGA output %h during load, want 00", uo_out));
     uio_in[0] = 1'b0;
     ui_in = 8'h01;
     tick();
-    check(uo_out == 8'h80, $sformatf("bridge 2 ext_out %h for 01, want 80", uo_out));
+    check(uo_out == route_value(straight, 8'h01),
+          $sformatf("eFPGA output %h for 01, want %h", uo_out, route_value(straight, 8'h01)));
     ui_in = 8'h35;
     #1;
-    check(uo_out == 8'hAC, $sformatf("bridge 2 ext_out %h for 35, want AC", uo_out));
+    check(uo_out == route_value(straight, 8'h35),
+          $sformatf("eFPGA output %h for 35, want %h", uo_out, route_value(straight, 8'h35)));
 
-    // A later load re-applies bridge 1's configuration.
-    select(4'd2, 8'hC3);
+    // Selecting lane 1 is retained by the legacy loader, but no second fabric exists.
+    uio_in[0] = 1'b1;
+    send_cfg(2'd1, reversed, CFG_BYTES);
+    send(8'h21);
+    uio_in[0] = 1'b0;
+    ui_in = 8'hC3;
     tick();
-    check(uo_out == 8'hC3, $sformatf("bridge 1 ext_out %h for C3, want C3", uo_out));
+    check(uo_out == route_value(straight, 8'hC3),
+          $sformatf("legacy lane changed the single eFPGA output to %h", uo_out));
 
-    // Unconfigured bridges 0 and 3, and the idle eTPUs, drive zero.
-    select(4'd1, 8'hFF);
+    // Views 2-4 are the reserved legacy eFPGA outputs; the only fabric is view 1.
+    select(4'd2, 8'hFF);
     tick();
-    check(uo_out == 8'h00, $sformatf("bridge 0 ext_out %h, want 00", uo_out));
+    check(uo_out == 8'h00, $sformatf("reserved eFPGA view 2 is %h, want 00", uo_out));
+    select(4'd3, 8'hFF);
+    tick();
+    check(uo_out == 8'h00, $sformatf("reserved eFPGA view 3 is %h, want 00", uo_out));
     select(4'd4, 8'hFF);
     tick();
-    check(uo_out == 8'h00, $sformatf("bridge 3 ext_out %h, want 00", uo_out));
+    check(uo_out == 8'h00, $sformatf("reserved eFPGA view 4 is %h, want 00", uo_out));
     select(4'd5, 8'h00);
     repeat (20) tick();
     check(uo_out == 8'h00, $sformatf("eTPU busy/done %h, want 00", uo_out));
@@ -170,17 +185,15 @@ module tb_tt_um_protocol_emulator;
     check(uo_out == 8'h5A, $sformatf("pins_out %h, want 5A", uo_out));
     check(!uio_out[1], "the CPU trapped");
 
-    // An aborted chain (load drops after 5 bytes) leaves bridge 2 unconfigured.
+    // An aborted lane-0 configuration clears the active configuration after reset is released.
     uio_in[0] = 1'b1;
-    send(8'h23);
-    send_cfg(2'd2, reversed, 5);
+    send(8'h20);
+    send_cfg(2'd0, reversed, 5);
+    send(8'h21);
     uio_in[0] = 1'b0;
     ui_in = 8'h01;
     tick();
-    check(uo_out == 8'h00, $sformatf("bridge 2 ext_out %h after an aborted chain, want 00", uo_out));
-    select(4'd2, 8'h5C);
-    tick();
-    check(uo_out == 8'h5C, $sformatf("bridge 1 ext_out %h for 5C, want 5C", uo_out));
+    check(uo_out == 8'h00, $sformatf("eFPGA output %h after aborted configuration, want 00", uo_out));
 
     // Trap views: examples/trap.hex (ldi r3, 5; out r3; nop; nop; illegal 8E00 at pc 04).
     for (int i = 0; i < IMEM_WORDS; i++) prog[i] = NOP_WORD;

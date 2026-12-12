@@ -78,7 +78,7 @@ module br_cache #(
     snoop_client: input logic<(1 + 1)>,
 ) {
     const INDEX_WIDTH: i32 = (if (LINES >: 1) ? $clog2(LINES) : 1);
-    if (((LINES <: 1) || (LINES >: 64)) || ((LINES & (LINES - 1)) != 0)) :gen_173 {
+    if (((LINES <: 1) || (LINES >: 64)) || ((LINES & (LINES - 1)) != 0)) :gen_210 {
         embed (inline) sv{{{
             $error("br_cache LINES must be a power of two from 1 to 64");
         }}}
@@ -108,7 +108,7 @@ module br_cache #(
     var foreign_snoop: logic;
     var pending_snoop: logic;
     var snoop_hit: logic;
-    if (LINES == 1) :gen_199 {
+    if (LINES == 1) :gen_236 {
         assign req_index = '0;
         assign pending_index = '0;
         assign snoop_index = '0;

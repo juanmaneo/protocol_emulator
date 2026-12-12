@@ -162,15 +162,19 @@ fn build_benches(check: &Check<'_>) -> Result<Benches> {
         "rtl/pe_cache_hier.sv",
     ];
     let etpu = ["rtl/etpu.sv", "rtl/etpu_port.sv", "rtl/etpu_dual.sv"];
+    let single = ["rtl/etpu.sv", "rtl/etpu_port.sv", "rtl/etpu_single.sv"];
     let grid = [&bridge[..], &etpu, &["rtl/br_etpu_grid.sv"]].concat();
-    let brick = [
-        &bridge[..],
-        &cpu32,
-        &cache,
-        &etpu,
-        &["rtl/br_etpu_grid.sv", "rtl/br_brick.sv"],
-    ]
-    .concat();
+    let brick_components = [
+        "rtl/br_cpu_sram_client.sv",
+        "rtl/br_efpga.sv",
+        "rtl/br_efpga_client.sv",
+        "rtl/br_sram_arbiter.sv",
+        "rtl/br_sram_macro.sv",
+        "rtl/etpu.sv",
+        "rtl/etpu_port.sv",
+        "rtl/etpu_single.sv",
+    ];
+    let brick = [&cpu32[..], &brick_components, &["rtl/br_brick.sv"]].concat();
     let tt = [&brick[..], &["tiny_tapeout/src/tt_um_protocol_emulator.sv"]].concat();
 
     check.design("protocol_emulator", &core)?;
@@ -201,7 +205,6 @@ fn build_benches(check: &Check<'_>) -> Result<Benches> {
     ] {
         check.design(module, &[files, &[STUB]].concat())?;
     }
-    let single = ["rtl/etpu.sv", "rtl/etpu_port.sv", "rtl/etpu_single.sv"];
     check.design("etpu_single", &single)?;
     check.design("etpu_dual", &etpu)?;
     for (module, files) in [

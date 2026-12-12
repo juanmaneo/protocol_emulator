@@ -1,48 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-// One Matriochki brick (docs/architecture.md, "Matriochki" and "Target"): a 32-bit CPU (pe_cpu32),
-// its L1/L2/L3 cache hierarchy (pe_cache_hier) and the fabric of four bridges with four eTPUs
-// (br_etpu_grid). Wiring:
-//   CPU memory port      -> cache CPU port
-//   cache client 0 (br_req_*, br_rsp_*) of bridge b  <->  grid CPU port (req_*, rsp_*) of bridge b
-//   grid snoop_*         -> cache snoop_*
-// The cache's four client-0 ports are the four bridges' CPU ports, so each bridge sees the brick's
-// CPU through its cache, as the grid does on its own.
-//
-// Brick link. HAS_LO and HAS_HI are passed to the CPU, and the CPU's link ports are passed through
-// unchanged (see protocol_emulator, "Brick link"). A stand-alone brick keeps both clear and ties
-// the link inputs to the single-CPU values, which is done in the bench.
-//
-// eTPU job control (option (a): the fabric drives start and sel). Each eTPU's start and sel come
-// from two output bits of the eFPGA of one bridge. The bit choice is a decision for the user, not
-// fixed by the docs (docs/architecture.md and docs/STATUS.md do not name the bits):
-//   eTPU 0: start = ext_out[0][0], sel = ext_out[0][1]   (bridge 0, North, holds port a)
-//   eTPU 1: start = ext_out[0][2], sel = ext_out[0][3]   (bridge 0, North, holds port a)
-//   eTPU 2: start = ext_out[3][0], sel = ext_out[3][1]   (bridge 3, South, holds port a)
-//   eTPU 3: start = ext_out[3][2], sel = ext_out[3][3]   (bridge 3, South, holds port a)
-// Each eTPU is started by the bridge that holds its port a, so sel = 0 runs the job from that
-// bridge's SRAM. Bridges 1 and 2 drive no eTPU control; their ext_out bits are free for the
-// fabric's own use. start is a level: etpu_dual takes a rising edge, so the fabric holds start high
-// for one job and must drop it before the next one.
-//
-// Job parameters. All four eTPUs share the four SRAM addresses below (six bits, 16-bit words of the
-// bridge that runs the job). The defaults put the job in words 0 to 7 of its bridge: operand rows
-// at words 0 and 1, the stream at words 2 and 3, and the four result halves at words 4 to 7. The CPU
-// words 0 to 3 of every bridge (CPU addresses 32b+0 to 32b+3, with b the bridge) share those SRAM
-// words, so a program that uses them must not expect the job to leave them alone.
-//
-// MEM_EN is not a parameter here. pe_cpu32 has no MEM_EN (it is protocol_emulator at SLICES = 8,
-// with MEM_EN left at its default of 1), and that module is not edited for this brick, so the
-// memory port is always on.
+// One Matriochki brick: a 32-bit CPU, one shared data SRAM, one eFPGA and one eTPU.
+// The fourth SRAM-arbiter slot is tied off; active clients are CPU (0), eTPU (1), and eFPGA (2).
+// The four-lane ext/config/status ports are retained for the current Tiny Tapeout loader interface.
+// Only lane 0 is connected to hardware; lanes 1..3 are tied off, not additional brick blocks.
 module br_brick #(
     param N_EXT: i32 = 8,
     param N_LUT: i32 = 4,
     param N_OUT: i32 = 8,
-    param CPU_CACHE_LINES: i32 = 2,
     param ACC_W: i32 = 32,
-    param L1_LINES: i32 = 1,
-    param L2_LINES: i32 = 2,
-    param L3_LINES: i32 = 4,
     param HAS_LO: bit = 1'b0,
     param HAS_HI: bit = 1'b0,
     param ETPU_BASE_ADDR: logic<(5 + 1)> = 6'd0,
@@ -52,7 +18,6 @@ module br_brick #(
 ) (
     clk: input clock,
     rst_n: input logic,
-    // CPU pins and instruction memory, as pe_cpu32.
     pins_in: input logic<(7 + 1)>,
     pins_out: output logic<(7 + 1)>,
     pc: output logic<(5 + 1)>,
@@ -62,7 +27,6 @@ module br_brick #(
     trap: output logic,
     trap_pc: output logic<(5 + 1)>,
     trap_word: output logic<(15 + 1)>,
-    // Brick link, as pe_cpu32 (see protocol_emulator, "Brick link").
     carry_lo_in: input logic,
     carry_hi_out: output logic,
     zero_lo_in: input logic,
@@ -79,39 +43,93 @@ module br_brick #(
     flag_z_hi_in: input logic,
     flag_c_lo_out: output logic,
     flag_z_lo_out: output logic,
-    // eFPGA pins of each bridge b (index b): external inputs, external outputs, and the serial
-    // configuration chain of br_efpga.
     ext_in: input logic<(3 + 1), N_EXT>,
     ext_out: output logic<(3 + 1), N_OUT>,
     cfg_shift: input logic<(3 + 1)>,
     cfg_in: input logic<(3 + 1)>,
     cfg_update: input logic<(3 + 1)>,
-    // eTPU status, index k for eTPU k.
     etpu_busy: output logic<(3 + 1)>,
     etpu_done: output logic<(3 + 1)>,
 ) {
-    var mem_req_valid: logic;
-    var mem_req_write: logic;
-    var mem_req_addr: logic<(6 + 1)>;
-    var mem_req_wdata: logic<(31 + 1)>;
-    var mem_req_ready: logic;
-    var mem_rsp_valid: logic;
-    var mem_rsp_data: logic<(31 + 1)>;
-    var br_req_valid: logic<(3 + 1)>;
-    var br_req_write: logic<(3 + 1)>;
-    var br_req_addr: logic<(3 + 1), (5 + 1)>;
-    var br_req_wdata: logic<(3 + 1), (15 + 1)>;
-    var br_req_ready: logic<(3 + 1)>;
-    var br_rsp_valid: logic<(3 + 1)>;
-    var br_rsp_data: logic<(3 + 1), (15 + 1)>;
-    var snoop_valid: logic<(3 + 1)>;
-    var snoop_addr: logic<(3 + 1), (5 + 1)>;
-    var snoop_client: logic<(3 + 1), (1 + 1)>;
-    var etpu_start: logic<(3 + 1)>;
-    var etpu_sel: logic<(3 + 1)>;
-    assign etpu_start = {ext_out[3][2], ext_out[3][0], ext_out[0][2], ext_out[0][0]};
-    assign etpu_sel = {ext_out[3][3], ext_out[3][1], ext_out[0][3], ext_out[0][1]};
-    inst cpu: pe_cpu32 #(HAS_LO: HAS_LO, HAS_HI: HAS_HI) (clk: clk, rst_n: rst_n, pins_in: pins_in, pins_out: pins_out, pc: pc, imem_we: imem_we, imem_addr: imem_addr, imem_data: imem_data, trap: trap, trap_pc: trap_pc, trap_word: trap_word, mem_req_valid: mem_req_valid, mem_req_write: mem_req_write, mem_req_addr: mem_req_addr, mem_req_wdata: mem_req_wdata, mem_req_ready: mem_req_ready, mem_rsp_valid: mem_rsp_valid, mem_rsp_data: mem_rsp_data, carry_lo_in: carry_lo_in, carry_hi_out: carry_hi_out, zero_lo_in: zero_lo_in, zero_hi_out: zero_hi_out, shl_lo_in_f: shl_lo_in_f, shl_lo_in_q: shl_lo_in_q, shl_hi_out_f: shl_hi_out_f, shl_hi_out_q: shl_hi_out_q, shr_hi_in_f: shr_hi_in_f, shr_hi_in_q: shr_hi_in_q, shr_lo_out_f: shr_lo_out_f, shr_lo_out_q: shr_lo_out_q, flag_c_hi_in: flag_c_hi_in, flag_z_hi_in: flag_z_hi_in, flag_c_lo_out: flag_c_lo_out, flag_z_lo_out: flag_z_lo_out);
-    inst cache: pe_cache_hier #(L1_LINES: L1_LINES, L2_LINES: L2_LINES, L3_LINES: L3_LINES) (clk: clk, rst_n: rst_n, req_valid: mem_req_valid, req_write: mem_req_write, req_addr: mem_req_addr, req_wdata: mem_req_wdata, req_ready: mem_req_ready, rsp_valid: mem_rsp_valid, rsp_data: mem_rsp_data, br_req_valid: br_req_valid, br_req_write: br_req_write, br_req_addr: br_req_addr, br_req_wdata: br_req_wdata, br_req_ready: br_req_ready, br_rsp_valid: br_rsp_valid, br_rsp_data: br_rsp_data, snoop_valid: snoop_valid, snoop_addr: snoop_addr, snoop_client: snoop_client);
-    inst fabric: br_etpu_grid #(N_EXT: N_EXT, N_LUT: N_LUT, N_OUT: N_OUT, CPU_CACHE_LINES: CPU_CACHE_LINES, ACC_W: ACC_W) (clk: clk, rst_n: rst_n, ext_in: ext_in, ext_out: ext_out, cfg_shift: cfg_shift, cfg_in: cfg_in, cfg_update: cfg_update, req_valid: br_req_valid, req_write: br_req_write, req_addr: br_req_addr, req_wdata: br_req_wdata, req_ready: br_req_ready, rsp_valid: br_rsp_valid, rsp_data: br_rsp_data, snoop_valid: snoop_valid, snoop_addr: snoop_addr, snoop_client: snoop_client, etpu_start: etpu_start, etpu_sel: etpu_sel, etpu_base_addr: {ETPU_BASE_ADDR repeat 4}, etpu_stream_addr: {ETPU_STREAM_ADDR repeat 4}, etpu_stream_count: {ETPU_STREAM_COUNT repeat 4}, etpu_result_addr: {ETPU_RESULT_ADDR repeat 4}, etpu_busy: etpu_busy, etpu_done: etpu_done);
+    var cpu_mem_req_valid: logic;
+    var cpu_mem_req_write: logic;
+    var cpu_mem_req_addr: logic<(6 + 1)>;
+    var cpu_mem_req_wdata: logic<(31 + 1)>;
+    var cpu_mem_req_ready: logic;
+    var cpu_mem_rsp_valid: logic;
+    var cpu_mem_rsp_data: logic<(31 + 1)>;
+    var cpu_sram_req_valid: logic;
+    var cpu_sram_req_write: logic;
+    var cpu_sram_req_addr: logic<(5 + 1)>;
+    var cpu_sram_req_wdata: logic<(15 + 1)>;
+    var cpu_sram_req_ready: logic;
+    var cpu_sram_rsp_valid: logic;
+    var cpu_sram_rsp_data: logic<(15 + 1)>;
+    var etpu_req_valid: logic;
+    var etpu_req_write: logic;
+    var etpu_req_addr: logic<(5 + 1)>;
+    var etpu_req_wdata: logic<(15 + 1)>;
+    var etpu_req_ready: logic;
+    var etpu_rsp_valid: logic;
+    var etpu_rsp_data: logic<(15 + 1)>;
+    var efpga_req_valid: logic;
+    var efpga_req_write: logic;
+    var efpga_req_addr: logic<(5 + 1)>;
+    var efpga_req_wdata: logic<(15 + 1)>;
+    var efpga_req_ready: logic;
+    var efpga_rsp_valid: logic;
+    var efpga_rsp_data: logic<(15 + 1)>;
+    var req_valid: logic<(3 + 1)>;
+    var req_write: logic<(3 + 1)>;
+    var req_addr: logic<(3 + 1), (5 + 1)>;
+    var req_wdata: logic<(3 + 1), (15 + 1)>;
+    var req_ready: logic<(3 + 1)>;
+    var rsp_valid: logic<(3 + 1)>;
+    var rsp_data: logic<(15 + 1)>;
+    var snoop_valid: logic;
+    var snoop_addr: logic<(5 + 1)>;
+    var snoop_client: logic<(1 + 1)>;
+    var sram_ce: logic;
+    var sram_we: logic;
+    var sram_addr: logic<(5 + 1)>;
+    var sram_wdata: logic<(15 + 1)>;
+    var sram_rdata: logic<(15 + 1)>;
+    var efpga_ext_out: logic<N_OUT>;
+    var efpga_int_out: logic<(2 + 1)>;
+    var efpga_int_in: logic<(1 + 1)>;
+    inst cpu: pe_cpu32 #(HAS_LO: HAS_LO, HAS_HI: HAS_HI) (clk: clk, rst_n: rst_n, pins_in: pins_in, pins_out: pins_out, pc: pc, imem_we: imem_we, imem_addr: imem_addr, imem_data: imem_data, trap: trap, trap_pc: trap_pc, trap_word: trap_word, mem_req_valid: cpu_mem_req_valid, mem_req_write: cpu_mem_req_write, mem_req_addr: cpu_mem_req_addr, mem_req_wdata: cpu_mem_req_wdata, mem_req_ready: cpu_mem_req_ready, mem_rsp_valid: cpu_mem_rsp_valid, mem_rsp_data: cpu_mem_rsp_data, carry_lo_in: carry_lo_in, carry_hi_out: carry_hi_out, zero_lo_in: zero_lo_in, zero_hi_out: zero_hi_out, shl_lo_in_f: shl_lo_in_f, shl_lo_in_q: shl_lo_in_q, shl_hi_out_f: shl_hi_out_f, shl_hi_out_q: shl_hi_out_q, shr_hi_in_f: shr_hi_in_f, shr_hi_in_q: shr_hi_in_q, shr_lo_out_f: shr_lo_out_f, shr_lo_out_q: shr_lo_out_q, flag_c_hi_in: flag_c_hi_in, flag_z_hi_in: flag_z_hi_in, flag_c_lo_out: flag_c_lo_out, flag_z_lo_out: flag_z_lo_out);
+    inst cpu_memory: br_cpu_sram_client (clk: clk, rst_n: rst_n, cpu_req_valid: cpu_mem_req_valid, cpu_req_write: cpu_mem_req_write, cpu_req_addr: cpu_mem_req_addr, cpu_req_wdata: cpu_mem_req_wdata, cpu_req_ready: cpu_mem_req_ready, cpu_rsp_valid: cpu_mem_rsp_valid, cpu_rsp_data: cpu_mem_rsp_data, sram_req_valid: cpu_sram_req_valid, sram_req_write: cpu_sram_req_write, sram_req_addr: cpu_sram_req_addr, sram_req_wdata: cpu_sram_req_wdata, sram_req_ready: cpu_sram_req_ready, sram_rsp_valid: cpu_sram_rsp_valid, sram_rsp_data: cpu_sram_rsp_data);
+    inst fabric: br_efpga #(N_EXT: N_EXT, N_LUT: N_LUT, N_OUT: N_OUT) (clk: clk, rst_n: rst_n, ext_in: ext_in[0], ext_out: efpga_ext_out, int_in: efpga_int_in, int_out: efpga_int_out, cfg_shift: cfg_shift[0], cfg_in: cfg_in[0], cfg_update: cfg_update[0]);
+    inst efpga_memory: br_efpga_client (clk: clk, rst_n: rst_n, bit_in: efpga_int_out[0], shift: efpga_int_out[1], go: efpga_int_out[2], busy: efpga_int_in[0], rsp_bit: efpga_int_in[1], req_valid: efpga_req_valid, req_write: efpga_req_write, req_addr: efpga_req_addr, req_wdata: efpga_req_wdata, req_ready: efpga_req_ready, rsp_valid: efpga_rsp_valid, rsp_data: efpga_rsp_data);
+    inst accelerator: etpu_single #(ACC_W: ACC_W) (clk: clk, rst_n: rst_n, start: efpga_ext_out[0], base_addr: ETPU_BASE_ADDR, stream_addr: ETPU_STREAM_ADDR, stream_count: ETPU_STREAM_COUNT, result_addr: ETPU_RESULT_ADDR, busy: etpu_busy[0], done: etpu_done[0], req_valid: etpu_req_valid, req_write: etpu_req_write, req_addr: etpu_req_addr, req_wdata: etpu_req_wdata, req_ready: etpu_req_ready, rsp_valid: etpu_rsp_valid, rsp_data: etpu_rsp_data);
+    always_comb {
+        req_valid = {1'b0, efpga_req_valid, etpu_req_valid, cpu_sram_req_valid};
+        req_write = {1'b0, efpga_req_write, etpu_req_write, cpu_sram_req_write};
+        req_addr = '0;
+        req_addr[0] = cpu_sram_req_addr;
+        req_addr[1] = etpu_req_addr;
+        req_addr[2] = efpga_req_addr;
+        req_wdata = '0;
+        req_wdata[0] = cpu_sram_req_wdata;
+        req_wdata[1] = etpu_req_wdata;
+        req_wdata[2] = efpga_req_wdata;
+    }
+    assign cpu_sram_req_ready = req_ready[0];
+    assign etpu_req_ready = req_ready[1];
+    assign efpga_req_ready = req_ready[2];
+    assign cpu_sram_rsp_valid = rsp_valid[0];
+    assign etpu_rsp_valid = rsp_valid[1];
+    assign efpga_rsp_valid = rsp_valid[2];
+    assign cpu_sram_rsp_data = rsp_data;
+    assign etpu_rsp_data = rsp_data;
+    assign efpga_rsp_data = rsp_data;
+    inst sram_arbiter: br_sram_arbiter (clk: clk, rst_n: rst_n, req_valid: req_valid, req_write: req_write, req_addr: req_addr, req_wdata: req_wdata, req_ready: req_ready, rsp_valid: rsp_valid, rsp_data: rsp_data, snoop_valid: snoop_valid, snoop_addr: snoop_addr, snoop_client: snoop_client, sram_ce: sram_ce, sram_we: sram_we, sram_addr: sram_addr, sram_wdata: sram_wdata, sram_rdata: sram_rdata);
+    inst data_sram: br_sram_macro (clk: clk, ce: sram_ce, we: sram_we, addr: sram_addr, wdata: sram_wdata, rdata: sram_rdata);
+    always_comb {
+        ext_out = '0;
+        ext_out[0] = efpga_ext_out;
+        etpu_busy[3:1] = '0;
+        etpu_done[3:1] = '0;
+    }
+    let _unused: logic = &{snoop_valid, snoop_addr, snoop_client, ext_in[3:1], cfg_shift[3:1], cfg_in[3:1], cfg_update[3:1], req_ready[3], rsp_valid[3], 1'b0};
 }

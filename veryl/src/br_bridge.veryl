@@ -68,7 +68,7 @@ module br_bridge #(
     var efpga_req_wdata: logic<(15 + 1)>;
     inst fabric: br_efpga #(N_EXT: N_EXT, N_LUT: N_LUT, N_OUT: N_OUT, N_INT_IN: 2, N_INT_OUT: 3) (clk: clk, rst_n: rst_n, ext_in: ext_in, ext_out: ext_out, int_in: {efpga_rsp_bit, efpga_busy}, int_out: efpga_int_out, cfg_shift: cfg_shift, cfg_in: cfg_in, cfg_update: cfg_update);
     inst efpga_client: br_efpga_client (clk: clk, rst_n: rst_n, bit_in: efpga_int_out[0], shift: efpga_int_out[1], go: efpga_int_out[2], busy: efpga_busy, rsp_bit: efpga_rsp_bit, req_valid: efpga_req_valid, req_write: efpga_req_write, req_addr: efpga_req_addr, req_wdata: efpga_req_wdata, req_ready: arb_req_ready[3], rsp_valid: arb_rsp_valid[3], rsp_data: arb_rsp_data);
-    if (CPU_CACHE_LINES == 0) :gen_146 {
+    if (CPU_CACHE_LINES == 0) :gen_183 {
         assign arb_req_valid = {efpga_req_valid, req_valid};
         assign arb_req_write = {efpga_req_write, req_write};
         assign arb_req_addr = {efpga_req_addr, req_addr};

@@ -1,18 +1,19 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 
-// Tiny Tapeout top level: one Matriochki brick (br_brick: the 32-bit CPU, its cache hierarchy, four
-// bridges with their eFPGAs and four eTPUs) behind a byte-wide command loader. The protocol is in
-// tiny_tapeout/docs/info.md, and the pinout is in tiny_tapeout/info.yaml.
+// Tiny Tapeout top level: one Matriochki brick (32-bit CPU, shared SRAM, one eFPGA and one eTPU)
+// behind a byte-wide command loader. The protocol is in tiny_tapeout/docs/info.md, and the pinout
+// is in tiny_tapeout/info.yaml.
 //
-// Run mode (uio_in[0] low): ui_in is pins_in and also ext_in of all four eFPGAs, uo_out is the
+// Run mode (uio_in[0] low): ui_in is pins_in and the eFPGA's external input bus; uo_out is the
 // output selected by out_sel (pins_out after reset), uio_out[7:1] = {pc, trap}.
 //
 // Load mode (uio_in[0] high): the whole brick is held in reset, so ui_in is never read as pins_in,
 // and ui_in carries a command stream. A header byte starts each command:
 //   0x00         IMEM: 128 data bytes, one per clock, high byte then low byte of words 0 to 63.
-//   0x10 | b     eFPGA chain of bridge b: 22 data bytes, each held for 8 clocks and sampled on the
-//                first; bit 7 first, byte 0 first, so the first bit sent ends at chain bit 175.
+//   0x10 | b     eFPGA chain lane b: 22 data bytes, each held for 8 clocks and sampled on the
+//                first; bit 7 first, byte 0 first. Lane 0 is the only physical eFPGA; lanes 1-3
+//                remain accepted by the loader for compatibility but have no hardware effect.
 //   0x20 | s     out_sel = s, no data.
 //   other        no-op, one clock.
 // The next byte after the last data byte is a new header. Dropping load aborts a command.
@@ -20,8 +21,7 @@
 // eFPGA update. br_efpga's reset clears its active configuration, and the brick is in reset
 // during load, so cfg_update cannot take effect then. A chain only shifts during load (the chain
 // itself has no reset), and every fully shifted chain is marked valid; on the first clock after
-// load falls, cfg_update is pulsed for every valid chain. A configuration therefore survives later
-// loads (it is re-applied each time load falls) until rst_n or a new header for that bridge.
+// load falls, cfg_update is pulsed for each valid lane. The physical brick connects lane 0 only.
 module tt_um_protocol_emulator (
     input  logic       clk,
     input  logic       rst_n,
@@ -138,7 +138,7 @@ module tt_um_protocol_emulator (
       .flag_z_hi_in (1'b0),
       .flag_c_lo_out(link_flag_c),
       .flag_z_lo_out(link_flag_z),
-      // Every eFPGA sees the pins; only the selected chain shifts, so cfg_in can be shared.
+      // The four-lane loader wiring is retained, but br_brick connects only lane 0 to its eFPGA.
       .ext_in       ({4{ui_in}}),
       .ext_out,
       .cfg_shift,
@@ -148,7 +148,8 @@ module tt_um_protocol_emulator (
       .etpu_done
   );
 
-  // Output views, index = out_sel: 0 pins_out, 1-4 ext_out[0-3], 5 {etpu_busy, etpu_done},
+  // Output views, index = out_sel: 0 pins_out, 1-4 ext_out[0-3] (only 1 is physical),
+  // 5 {etpu_busy, etpu_done}
   // 6 trap_pc, 7 trap_word[15:8], 8 trap_word[7:0], 9-15 zero.
   logic [15:0][7:0] view;
 

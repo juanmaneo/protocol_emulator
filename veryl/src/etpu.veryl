@@ -41,7 +41,7 @@ module etpu #(
     const OP_LOAD: logic<(1 + 1)> = 2'd1;
     const OP_STREAM: logic<(1 + 1)> = 2'd2;
     const OP_READ: logic<(1 + 1)> = 2'd3;
-    if ((ACC_W <: 8) || (ACC_W >: 32)) :gen_499 {
+    if ((ACC_W <: 8) || (ACC_W >: 32)) :gen_617 {
         embed (inline) sv{{{
             $error("ACC_W must be 8 to 32");
         }}}
@@ -87,6 +87,7 @@ module etpu #(
     // two products and the accumulator are carry-save compressed before one ACC_W-bit addition. This
     // avoids serial carry-propagate additions and keeps the accumulator modulo 2^ACC_W.
     const PROD_W: i32 = (if (ACC_W <: 16) ? ACC_W : 16);
+    const ADD_LEVELS: i32 = $clog2(ACC_W);
     type cast_signed_ACC_W = signed logic<ACC_W>;
     type cast_signed_PROD_W = signed logic<PROD_W>;
     for r in 0..2 :g_row {
@@ -94,6 +95,8 @@ module etpu #(
         var prod1: signed logic<PROD_W>;
         var csa_sum: logic<ACC_W>;
         var csa_carry: logic<ACC_W>;
+        var add_p: logic<(ACC_W * ADD_LEVELS)>;
+        var add_g: logic<(ACC_W * (ADD_LEVELS + 1))>;
         assign prod0 = ((($signed(weight[r][0])) as cast_signed_PROD_W) * (($signed(act0)) as cast_signed_PROD_W));
         assign prod1 = ((($signed(weight[r][1])) as cast_signed_PROD_W) * (($signed(act1)) as cast_signed_PROD_W));
         assign prod_d[r][0] = ((prod0) as cast_signed_ACC_W);
@@ -102,7 +105,32 @@ module etpu #(
         // them into the accumulator carries no multiplier delay.
         assign csa_sum = ((acc[r] ^ prod_q[r][0]) ^ prod_q[r][1]);
         assign csa_carry = ((((acc[r] & prod_q[r][0]) | (acc[r] & prod_q[r][1])) | (prod_q[r][0] & prod_q[r][1])) << 1);
-        assign acc_next[r] = (csa_sum + csa_carry);
+        // Parallel-prefix carry computation avoids the long carry-propagation chain of a plain '+'
+        // across the full accumulator width.
+        assign add_p[0 +: ACC_W] = (csa_sum ^ csa_carry);
+        assign add_g[0 +: ACC_W] = (csa_sum & csa_carry);
+        for level in 0..ADD_LEVELS :g_prefix_level {
+            for bit_index in 0..ACC_W :g_prefix_bit {
+                if (bit_index >= (1 << level)) :gen_659 {
+                    assign add_g[(((level + 1) * ACC_W) + bit_index)] = (add_g[((level * ACC_W) + bit_index)] | (add_p[((level * ACC_W) + bit_index)] & add_g[(((level * ACC_W) + bit_index) - (1 << level))]));
+                    if ((level + 1) <: ADD_LEVELS) :gen_655 {
+                        assign add_p[(((level + 1) * ACC_W) + bit_index)] = (add_p[((level * ACC_W) + bit_index)] & add_p[(((level * ACC_W) + bit_index) - (1 << level))]);
+                    }
+                } else {
+                    assign add_g[(((level + 1) * ACC_W) + bit_index)] = add_g[((level * ACC_W) + bit_index)];
+                    if ((level + 1) <: ADD_LEVELS) :gen_658 {
+                        assign add_p[(((level + 1) * ACC_W) + bit_index)] = add_p[((level * ACC_W) + bit_index)];
+                    }
+                }
+            }
+        }
+        for bit_index in 0..ACC_W :g_sum_bit {
+            if (bit_index == 0) :gen_664 {
+                assign acc_next[r][bit_index] = add_p[bit_index];
+            } else {
+                assign acc_next[r][bit_index] = (add_p[bit_index] ^ add_g[(((ADD_LEVELS * ACC_W) + bit_index) - 1)]);
+            }
+        }
     }
     // A READ on the completing clock returns the stage-2 value instead of the old accumulator. The
     // select is registered, so the extra mux adds one level after the adder, not a new path.
