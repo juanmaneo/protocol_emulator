@@ -72,6 +72,14 @@ TT_BUILD_DIR=target/tt-build-retry TT_VENV_DIR=target/tt-venv-retry scripts/tt_p
 
 Run LibreLane's built-in smoke test with `librelane --smoke-test` inside the image.
 
+## Rust task runner
+
+Repository workflows implemented in Rust are run through `cargo xtask`. For example,
+`cargo xtask benchmark [cycles]` builds the Rust and OCaml models, runs hyperfine on
+`examples/toggle.hex`, and refreshes `docs/benchmark.md` (default: 5,000,000 cycles). The
+`scripts/bench.sh` entry point remains as a compatibility wrapper. Run `cargo xtask` without a
+command to list available tasks.
+
 ## Output directories
 
 Build output from both languages goes under `target/`, so `cargo clean` removes it. The image

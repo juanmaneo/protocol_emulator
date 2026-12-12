@@ -1,6 +1,6 @@
 # Software model benchmark
 
-Written by scripts/bench.sh. Re-run the script rather than editing this file.
+Written by `cargo xtask benchmark`. Re-run the task rather than editing this file.
 
 Program: `examples/toggle.hex`, 5000000 cycles, trace to `/dev/null`.
 Machine: AMD Ryzen 7 5800U with Radeon Graphics, 16 threads, Linux x86_64. Load average at start: 2.23 7.27 8.06.

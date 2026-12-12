@@ -51,6 +51,70 @@ fn workflow_child() {
 }
 
 #[test]
+fn benchmark_builds_both_models_and_writes_metadata_and_hyperfine_table() {
+    let root = Scratch::new("benchmark").expect("create repository");
+    fs::create_dir_all(root.root().join("ocaml")).expect("OCaml project");
+    fs::create_dir_all(root.root().join("docs")).expect("docs directory");
+    tool(
+        &root,
+        "cargo",
+        "test \"$*\" = \"build -q --release --manifest-path $XTASK_TEST_ROOT/Cargo.toml\"",
+    );
+    tool(
+        &root,
+        "dune",
+        r#"
+        test "$DUNE_BUILD_DIR" = "$XTASK_TEST_ROOT/target/ocaml"
+        case "$*" in
+            clean) ;;
+            'build --profile release ./bin/main.exe') test "$DUNE_CACHE" = disabled;;
+            *) exit 2;;
+        esac
+    "#,
+    );
+    tool(
+        &root,
+        "hyperfine",
+        r#"
+        test "$1 $2 $3 $4 $5 $6" = '--warmup 2 --runs 10 --shell=none --export-markdown'
+        case "$8" in *target/x86_64-unknown-linux-musl/release/protocol_emulator*toggle.hex*5000000) ;; *) exit 3;; esac
+        case "$9" in *target/ocaml/default/bin/main.exe*toggle.hex*5000000) ;; *) exit 4;; esac
+        printf '| Command | Mean |\n|---|---|\n' > "$7"
+    "#,
+    );
+    tool(&root, "nproc", "test \"$*\" = --all; echo 8");
+    tool(&root, "uname", "test \"$*\" = -sm; echo 'TestOS x86_64'");
+
+    let output = invoke(&root, "benchmark", "ok");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report = fs::read_to_string(root.root().join("docs/benchmark.md")).expect("report");
+    assert!(report.contains("5000000 cycles"), "{report}");
+    assert!(report.contains("8 threads, TestOS x86_64"), "{report}");
+    assert!(report.contains("| Command | Mean |"), "{report}");
+    assert_eq!(
+        fs::read_dir(root.root().join("target/tmp"))
+            .expect("scratch parent")
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn benchmark_rejects_non_positive_or_non_numeric_cycle_counts() {
+    let root = Scratch::new("benchmark-invalid").expect("create repository");
+    for cycles in ["0", "nope"] {
+        let error = Task::Benchmark(cycles.to_owned())
+            .run(root.root())
+            .expect_err("invalid cycle count fails");
+        assert!(error.to_string().contains("positive integer"), "{error:#}");
+    }
+}
+
+#[test]
 fn fpga_test_pads_imem_and_rejects_warnings_missing_pass_and_errors() {
     let root = Scratch::new("fpga-test").expect("create repository");
     root.write("fpga/spi_master_brick.hex", "# header\nABCD # first word\n")

@@ -33,6 +33,7 @@ use anyhow::{Context, Result, bail};
 use protocol_emulator::asm::{Assembled, assemble};
 use protocol_emulator::isa::{IMEM_WORDS, NOP_WORD};
 
+mod benchmark;
 pub mod diff_traces;
 mod fpga;
 mod ocaml_coverage;
@@ -49,7 +50,8 @@ pub const USAGE: &str = "usage: cargo xtask <command>
   fpga-test            run Arty A7 host and RTL tests
   fpga-synth           lint and synthesize the Arty A7 top with Yosys
   fpga-vivado          build the Arty A7 bitstream with Vivado
-  fpga-program         program the Arty A7 with Vivado";
+  fpga-program         program the Arty A7 with Vivado
+  benchmark [cycles]   benchmark the Rust and OCaml models (default 5000000 cycles)";
 /// Names the crate whose coverage is measured. xtask is tooling, so it is left out.
 const COVERED_PACKAGE: &str = "protocol_emulator";
 /// Holds the sources of the measured crate, relative to the repository root. The coverage gate
@@ -82,6 +84,8 @@ pub enum Task {
     FpgaSynth,
     FpgaVivado,
     FpgaProgram,
+    /// Benchmarks the Rust and OCaml software models and writes the markdown report.
+    Benchmark(String),
 }
 
 impl Task {
@@ -99,6 +103,10 @@ impl Task {
             Some((task, [])) if task == "fpga-synth" => Some(Self::FpgaSynth),
             Some((task, [])) if task == "fpga-vivado" => Some(Self::FpgaVivado),
             Some((task, [])) if task == "fpga-program" => Some(Self::FpgaProgram),
+            Some((task, [])) if task == "benchmark" => {
+                Some(Self::Benchmark(benchmark::default_cycles().to_owned()))
+            }
+            Some((task, [cycles])) if task == "benchmark" => Some(Self::Benchmark(cycles.clone())),
             Some((task, [])) if task == "diff-traces" => {
                 Some(Self::DiffTraces(diff_traces::DEFAULT_CYCLES.to_owned()))
             }
@@ -122,6 +130,7 @@ impl Task {
             Self::FpgaSynth => fpga::synth(root),
             Self::FpgaVivado => fpga::vivado(root, false),
             Self::FpgaProgram => fpga::vivado(root, true),
+            Self::Benchmark(cycles) => benchmark::run_benchmark(root, cycles),
         }
     }
 }

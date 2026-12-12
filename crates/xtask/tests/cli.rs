@@ -51,6 +51,18 @@ fn each_command_name_selects_its_task() {
         Task::parse(&words(&["diff-traces"])),
         Some(Task::DiffTraces(DEFAULT_CYCLES.to_owned()))
     );
+    assert_eq!(
+        Task::parse(&words(&["benchmark"])),
+        Some(Task::Benchmark("5000000".to_owned()))
+    );
+}
+
+#[test]
+fn benchmark_takes_one_optional_cycle_count() {
+    assert_eq!(
+        Task::parse(&words(&["benchmark", "123"])),
+        Some(Task::Benchmark("123".to_owned()))
+    );
 }
 
 #[test]
@@ -78,6 +90,7 @@ fn unknown_names_and_extra_arguments_select_no_task() {
     assert_eq!(Task::parse(&words(&["fpga", "spi_master"])), None);
     assert_eq!(Task::parse(&words(&["cleanup", "--force"])), None);
     assert_eq!(Task::parse(&words(&["diff-traces", "1", "2"])), None);
+    assert_eq!(Task::parse(&words(&["benchmark", "1", "2"])), None);
 }
 
 #[test]
@@ -93,6 +106,7 @@ fn usage_lists_every_command() {
         "fpga-synth",
         "fpga-vivado",
         "fpga-program",
+        "benchmark [cycles]",
     ] {
         assert!(USAGE.contains(name), "usage lacks {name}");
     }
