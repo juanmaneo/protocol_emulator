@@ -78,7 +78,7 @@ lint:
 # Every C++ change builds and passes with each compiler. Each compiler gets its own build tree.
 COMPILERS := g++ clang++
 
-# The oldest compilers that build this code, as scripts/compiler_matrix.sh shows. gcc 13 has no
+# The oldest compilers that build this code, as cargo xtask compiler-matrix shows. gcc 13 has no
 # <print>, which cli/ and tests/ use. With the libstdc++ 14 headers of the dev image, clang 17 and
 # 18 cannot find std::expected, so clang 19 is the oldest clang that builds the code.
 MIN_GCC := 14

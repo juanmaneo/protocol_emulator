@@ -35,11 +35,13 @@ use protocol_emulator::isa::{IMEM_WORDS, NOP_WORD};
 
 mod backtrace_archive;
 mod benchmark;
+mod compiler_matrix;
 pub mod diff_traces;
 mod fpga;
 mod hdl_check;
 mod lint_stubs;
 mod ocaml_coverage;
+mod sv_check;
 mod tools;
 
 /// Lists every task on its own line, so a mistyped command shows what can be run.
@@ -57,6 +59,9 @@ pub const USAGE: &str = "usage: cargo xtask <command>
   benchmark [cycles]   benchmark the Rust and OCaml models (default 5000000 cycles)
   lint-stubs           generate lint-only PDK stubs under target/lint_stubs
   hdl-check            compile and warning-fatal lint the Veryl and Spade designs
+  compiler-matrix [row...] qualify SystemC compiler-version gates in containers
+  sv-check [cycles]    lint, synthesize and simulate RTL against the Rust model
+  compiler-matrix-row <row> <cxx> <package> internal container row runner
   build-libstdcxx-backtrace <gcc-source-root> <output-dir> build stacktrace support";
 /// Names the crate whose coverage is measured. xtask is tooling, so it is left out.
 const COVERED_PACKAGE: &str = "protocol_emulator";
@@ -92,6 +97,9 @@ pub enum Task {
     FpgaProgram,
     /// Benchmarks the Rust and OCaml software models and writes the markdown report.
     Benchmark(String),
+    CompilerMatrix(Vec<String>),
+    SvCheck(String),
+    CompilerMatrixRow { name: String, cxx: String, prep: String },
     /// Generates the tracked lint-only macro stubs under target/.
     LintStubs,
     /// Compiles and warning-fatal lints the Veryl and Spade designs.
@@ -122,6 +130,10 @@ impl Task {
             }
             Some((task, [])) if task == "lint-stubs" => Some(Self::LintStubs),
             Some((task, [])) if task == "hdl-check" => Some(Self::HdlCheck),
+            Some((task, rows)) if task == "compiler-matrix" => Some(Self::CompilerMatrix(rows.to_vec())),
+            Some((task, [])) if task == "sv-check" => Some(Self::SvCheck("200".to_owned())),
+            Some((task, [cycles])) if task == "sv-check" => Some(Self::SvCheck(cycles.clone())),
+            Some((task, [name, cxx, prep])) if task == "compiler-matrix-row" => Some(Self::CompilerMatrixRow { name: name.clone(), cxx: cxx.clone(), prep: prep.clone() }),
             Some((task, [source, output])) if task == "build-libstdcxx-backtrace" => {
                 Some(Self::BuildLibstdcxxBacktrace {
                     source: PathBuf::from(source),
@@ -155,6 +167,9 @@ impl Task {
             Self::Benchmark(cycles) => benchmark::run_benchmark(root, cycles),
             Self::LintStubs => lint_stubs::generate(root),
             Self::HdlCheck => hdl_check::run(root),
+            Self::CompilerMatrix(rows) => compiler_matrix::matrix(root, rows),
+            Self::SvCheck(cycles) => sv_check::run(root, cycles),
+            Self::CompilerMatrixRow { name, cxx, prep } => compiler_matrix::row(name, cxx, prep),
             Self::BuildLibstdcxxBacktrace { source, output } => {
                 Ok(backtrace_archive::build(source, output)?)
             }

@@ -18,10 +18,10 @@ container (see [development.md](development.md)), in the order a change should p
 | SystemC lint | `make -C systemc lint` | `systemc/` C++, not `third_party/` | clang-tidy, every warning is an error |
 | SystemC tests | `make -C systemc test` | unit tests and scenario traces | all pass |
 | SystemC compilers | `make -C systemc test-compilers` | `test` with g++ and clang++ | both pass, at or above the minimum versions in `systemc/Makefile` |
-| Compiler matrix | `scripts/compiler_matrix.sh` | the version gate against gcc 13 to 16 and clang 17 to 19 | the gate, the build and the tests agree in every row |
+| Compiler matrix | `cargo xtask compiler-matrix [row...]` | the version gate against gcc 13 to 16 and clang 17 to 19 | the gate, the build and the tests agree in every row |
 | eTPU Rust model | `cargo test --locked -p etpu` | cycle model, operation parser and signed/wrap boundary cases | all pass |
 | eTPU RTL with Marlin | `cargo test --locked -p hw_marlin --test etpu --target x86_64-unknown-linux-gnu` | eTPU RTL versus Rust model through Marlin and Verilator | every cycle matches |
-| RTL | `scripts/sv_check.sh` | every RTL module and testbench, see [SystemVerilog](#systemverilog) | lint, synthesis check, identical traces, and all testbenches pass |
+| RTL | `cargo xtask sv-check [cycles]` | every RTL module and testbench, see [SystemVerilog](#systemverilog) | lint, synthesis check, identical traces, and all testbenches pass |
 | FPGA OLED simulation | `cargo xtask fpga-test` (or `scripts/fpga_test.sh`) | full SSD1331 command and pixel stream from the Arty top | Icarus decodes every OLED byte and both refreshes |
 | FPGA synthesis | `cargo xtask fpga-synth` (or `scripts/fpga_synth.sh`) | SystemVerilog for the Arty A7-35T | Verilator lint and Yosys `check -assert` pass |
 | FPGA implementation | `VIVADO_ROOT=... cargo xtask fpga-vivado` (or `scripts/fpga_vivado.sh`) | hierarchical Yosys netlist for the Arty A7-35T | Vivado: DRC report written, 100 MHz setup timing met, bitstream written only then |
@@ -163,7 +163,8 @@ have the brick's 32-word limit.
 
 ## SystemVerilog
 
-Run `scripts/sv_check.sh` from the repository root in the dev container. It runs fatal-warning
+Run `cargo xtask sv-check [cycles]` from the repository root in the dev container (default:
+200 cycles). `scripts/sv_check.sh` remains a compatibility wrapper. The xtask runs fatal-warning
 Verilator lint and Yosys synthesis/check, Icarus testbenches, and reference comparisons for
 CPU traces and memory events. The PDK model is needed for the SRAM wrapper and ASIC top
 simulations (see [development](development.md)). These regressions exercise the checked-in RTL;
@@ -207,8 +208,10 @@ fabric configuration and a single-client eTPU job.
 `systemc/.clang-format`, and the checks by `systemc/.clang-tidy`. Neither tool runs on
 `third_party/`, which holds vendored code.
 
-`scripts/compiler_matrix.sh` checks that the version gate accepts exactly the compilers that
-build the code. Run it on the host after the dev image is built. Each row runs in its own
+`cargo xtask compiler-matrix [row...]` checks that the version gate accepts exactly the compilers
+that build the code. Run it on the host after the dev image is built. The optional row names are
+`dev-gcc14`, `dev-clang19`, `clang17`, `clang18`, and `gcc13` through `gcc16`; the default runs all
+rows. `scripts/compiler_matrix.sh` remains a compatibility wrapper. Each row runs in its own
 container and reports three results: the gate, the build without the gate, and `make test`. A
 run fails when the three disagree, or when a row prints no result, so a wrong minimum cannot
 pass silently. A run passes with either verdict, because a rejected compiler is correct when it
