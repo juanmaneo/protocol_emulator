@@ -36,6 +36,7 @@ use protocol_emulator::isa::{IMEM_WORDS, NOP_WORD};
 mod benchmark;
 pub mod diff_traces;
 mod fpga;
+mod hdl_check;
 mod lint_stubs;
 mod ocaml_coverage;
 mod tools;
@@ -53,7 +54,8 @@ pub const USAGE: &str = "usage: cargo xtask <command>
   fpga-vivado          build the Arty A7 bitstream with Vivado
   fpga-program         program the Arty A7 with Vivado
   benchmark [cycles]   benchmark the Rust and OCaml models (default 5000000 cycles)
-  lint-stubs           generate lint-only PDK stubs under target/lint_stubs";
+  lint-stubs           generate lint-only PDK stubs under target/lint_stubs
+  hdl-check            compile and warning-fatal lint the Veryl and Spade designs";
 /// Names the crate whose coverage is measured. xtask is tooling, so it is left out.
 const COVERED_PACKAGE: &str = "protocol_emulator";
 /// Holds the sources of the measured crate, relative to the repository root. The coverage gate
@@ -90,6 +92,8 @@ pub enum Task {
     Benchmark(String),
     /// Generates the tracked lint-only macro stubs under target/.
     LintStubs,
+    /// Compiles and warning-fatal lints the Veryl and Spade designs.
+    HdlCheck,
 }
 
 impl Task {
@@ -111,6 +115,7 @@ impl Task {
                 Some(Self::Benchmark(benchmark::default_cycles().to_owned()))
             }
             Some((task, [])) if task == "lint-stubs" => Some(Self::LintStubs),
+            Some((task, [])) if task == "hdl-check" => Some(Self::HdlCheck),
             Some((task, [cycles])) if task == "benchmark" => Some(Self::Benchmark(cycles.clone())),
             Some((task, [])) if task == "diff-traces" => {
                 Some(Self::DiffTraces(diff_traces::DEFAULT_CYCLES.to_owned()))
@@ -137,6 +142,7 @@ impl Task {
             Self::FpgaProgram => fpga::vivado(root, true),
             Self::Benchmark(cycles) => benchmark::run_benchmark(root, cycles),
             Self::LintStubs => lint_stubs::generate(root),
+            Self::HdlCheck => hdl_check::run(root),
         }
     }
 }

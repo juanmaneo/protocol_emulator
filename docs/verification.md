@@ -25,7 +25,7 @@ container (see [development.md](development.md)), in the order a change should p
 | FPGA OLED simulation | `cargo xtask fpga-test` (or `scripts/fpga_test.sh`) | full SSD1331 command and pixel stream from the Arty top | Icarus decodes every OLED byte and both refreshes |
 | FPGA synthesis | `cargo xtask fpga-synth` (or `scripts/fpga_synth.sh`) | SystemVerilog for the Arty A7-35T | Verilator lint and Yosys `check -assert` pass |
 | FPGA implementation | `VIVADO_ROOT=... cargo xtask fpga-vivado` (or `scripts/fpga_vivado.sh`) | hierarchical Yosys netlist for the Arty A7-35T | Vivado: DRC report written, 100 MHz setup timing met, bitstream written only then |
-| HDL compile/lint | `scripts/hdl_check.sh` | generated Veryl and supported Spade modules | warning-free build and lint |
+| HDL compile/lint | `cargo xtask hdl-check` (or `scripts/hdl_check.sh`) | generated Veryl and supported Spade modules | warning-free build and lint |
 | Veryl simulation | `scripts/test_veryl_brick.sh` | eight directed comparisons of the checked-in RTL and generated Veryl | exact four-state traces, independent expected results, 3/3 mutants detected |
 | SRAM flow contract | `python3 -B -m unittest discover -s test -p test_physical_config.py` | checked-in macro views, placements and supplies; optional PDK consistency | all core tests pass; optional PDK test explicitly skips if absent |
 | Tiny Tapeout | `scripts/tt_precheck.sh` | `tiny_tapeout/` hardened by LibreLane, then the precheck | harden completes, every precheck check passes |

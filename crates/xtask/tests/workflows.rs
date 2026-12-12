@@ -25,6 +25,74 @@ fn tool(root: &Scratch, name: &str, body: &str) {
     .expect("make tool executable");
 }
 
+fn hdl_tools(root: &Scratch) {
+    root.write(
+        "crates/xtask/templates/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv",
+        "module RM_IHPSG13_1P_64x16_c2; endmodule\n",
+    )
+    .expect("lint stub template");
+    root.write("veryl/src/core.veryl", "module core {}\n")
+        .expect("Veryl source");
+    root.write(
+        "spade/src/demo.spade",
+        "entity first = 0\nentity second = 1\n",
+    )
+    .expect("Spade source");
+    tool(
+        root,
+        "veryl",
+        r#"
+        test "$PWD" = "$XTASK_TEST_ROOT/veryl"
+        test "$*" = build
+        mkdir -p sv
+        if [ "$TEST_MODE" = negedge ]; then
+            printf 'module core; always_ff @(negedge clk) q <= d; endmodule\n' > sv/core.sv
+        else
+            printf 'module core; endmodule\n' > sv/core.sv
+        fi
+        printf '%s\n' "$PWD/sv/core.sv" > protocol_emulator.f
+        if [ "$TEST_MODE" = veryl-warning ]; then echo 'Warning: mock warning'; fi
+        "#,
+    );
+    tool(
+        root,
+        "spade",
+        r#"
+        test "$1" = -o
+        output=$2
+        cat > "$output" <<'EOF'
+`define SHARED_PREAMBLE
+module first (input logic a);
+endmodule
+module second (input logic b);
+endmodule
+module \std::cdc::sync2[1951] (input logic c);
+endmodule
+EOF
+        if [ "$TEST_MODE" = spade-warning ]; then echo 'Warning: mock warning'; fi
+        "#,
+    );
+    tool(
+        root,
+        "verilator",
+        r#"
+        printf '%s\n' "$*" >> "$XTASK_TEST_ROOT/verilator.log"
+        test "$1 $2 $3" = '--lint-only -Wall --top-module'
+        case "$4" in
+            core) test "$5" = "$XTASK_TEST_ROOT/veryl/sv/core.sv"
+                  test "$6" = "$XTASK_TEST_ROOT/target/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv"
+                  test -s "$6";;
+            first|second) test "$5" = -y
+                          test "$7" = "$6/$4.sv"
+                          grep -q 'SHARED_PREAMBLE' "$7"
+                          grep -q 'SHARED_PREAMBLE' "$6/std::cdc::sync2[1951].sv";;
+            *) exit 4;;
+        esac
+        if [ "$TEST_MODE" = verilator-warning ]; then echo 'Warning: mock warning'; fi
+        "#,
+    );
+}
+
 // Run each scenario in a child to isolate PATH and the mock tools' environment from other tests.
 fn invoke(root: &Scratch, task: &str, mode: &str) -> Output {
     let paths = [root.root().join("tools"), "/usr/bin".into(), "/bin".into()];
@@ -218,5 +286,50 @@ fn ocaml_coverage_rejects_low_summary_and_zero_count_points() {
             "{mode}: {error}"
         );
         assert!(error.contains(expected), "{mode}: {error}");
+    }
+}
+
+#[test]
+fn hdl_check_builds_and_warning_fatal_lints_both_designs() {
+    let root = Scratch::new("hdl-check").expect("create repository");
+    hdl_tools(&root);
+
+    let output = invoke(&root, "hdl-check", "ok");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let log = fs::read_to_string(root.root().join("verilator.log")).expect("Verilator log");
+    for top in ["core", "first", "second"] {
+        assert!(log.contains(&format!("--top-module {top}")), "{log}");
+    }
+    assert!(
+        root.root()
+            .join("target/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv")
+            .is_file()
+    );
+    assert_eq!(
+        fs::read_dir(root.root().join("target/tmp"))
+            .expect("temporary directory")
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn hdl_check_rejects_tool_warnings_and_negedge_output() {
+    let root = Scratch::new("hdl-check-errors").expect("create repository");
+    hdl_tools(&root);
+    for (mode, expected) in [
+        ("verilator-warning", "emitted a warning"),
+        ("veryl-warning", "emitted a warning"),
+        ("spade-warning", "emitted a warning"),
+        ("negedge", "all state changes must be on posedge clk"),
+    ] {
+        let output = invoke(&root, "hdl-check", mode);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{mode} unexpectedly passed");
+        assert!(stderr.contains(expected), "{mode}: {stderr}");
     }
 }
