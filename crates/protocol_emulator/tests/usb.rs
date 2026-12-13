@@ -2282,6 +2282,29 @@ fn host_standard_state_requests_read_and_change_configuration_and_interfaces() {
 }
 
 #[test]
+fn host_reads_device_and_interface_status_and_changes_remote_wakeup_state() {
+    let address = Address::new(5).expect("assigned address fits");
+    let mut device = enumerable_device();
+    let mut configuration = configuration_descriptor();
+    configuration[7] = 0xe0;
+    device
+        .configure_configuration_descriptors(device_descriptor(), vec![configuration])
+        .expect("self-powered remote-wakeup configuration is valid");
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("device enumeration succeeds");
+
+    assert_eq!(host.get_device_status(&mut device, address), Ok(1));
+    assert_eq!(host.get_interface_status(&mut device, address, 0), Ok(0));
+    assert_eq!(host.set_remote_wakeup(&mut device, address, true), Ok(()));
+    assert_eq!(host.get_device_status(&mut device, address), Ok(3));
+    assert_eq!(host.set_remote_wakeup(&mut device, address, false), Ok(()));
+    assert_eq!(host.get_device_status(&mut device, address), Ok(1));
+    assert_eq!(host.set_configuration(&mut device, address, 0), Ok(()));
+    assert_eq!(host.get_device_status(&mut device, address), Ok(0));
+}
+
+#[test]
 fn host_interface_change_resets_only_that_interfaces_endpoint_toggles() {
     let address = Address::new(5).expect("assigned address fits");
     let mut device = multi_interface_endpoint_device();
@@ -2546,6 +2569,29 @@ fn interface_requests_stall_for_invalid_alternate_settings_and_fields() {
 
     let mut unconfigured = interface_alternate_device();
     assert_control_request_stalls(&mut unconfigured, SetupPacket::new(0x81, 10, 0, 0, 1));
+}
+
+#[test]
+fn remote_wakeup_feature_stalls_when_not_advertised_by_active_configuration() {
+    let address = Address::new(5).expect("assigned address fits");
+    let mut device = enumerable_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("device enumeration succeeds");
+    assert_eq!(
+        send_setup(
+            &mut device,
+            address.get(),
+            SetupPacket::new(0x00, 3, 1, 0, 0)
+        ),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    let control_in =
+        UsbPacket::token(TokenPid::In, address.get(), 0).expect("control IN token fields fit");
+    assert_eq!(
+        device.handle_packet(&control_in),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall)))
+    );
 }
 
 #[test]

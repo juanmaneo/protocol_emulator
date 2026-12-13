@@ -1083,6 +1083,7 @@ enum ControlStatusAction {
         endpoint: Endpoint,
         direction: EndpointDirection,
     },
+    SetRemoteWakeup(bool),
 }
 
 const CONTROL_ENDPOINT: Endpoint = Endpoint(0);
@@ -1096,6 +1097,7 @@ const REQUEST_SET_CONFIGURATION: u8 = 9;
 const REQUEST_GET_INTERFACE: u8 = 10;
 const REQUEST_SET_INTERFACE: u8 = 11;
 const FEATURE_ENDPOINT_HALT: u16 = 0;
+const FEATURE_DEVICE_REMOTE_WAKEUP: u16 = 1;
 const DESCRIPTOR_DEVICE: u8 = 1;
 const DESCRIPTOR_CONFIGURATION: u8 = 2;
 const DESCRIPTOR_STRING: u8 = 3;
@@ -1337,6 +1339,7 @@ pub struct FullSpeedDevice {
     string_descriptors: Option<Vec<StringDescriptorSet>>,
     configuration: u8,
     interface_alternates: Vec<(u8, u8)>,
+    remote_wakeup_enabled: bool,
     control_transfer: ControlTransferState,
 }
 
@@ -1354,6 +1357,7 @@ impl FullSpeedDevice {
             string_descriptors: None,
             configuration: 0,
             interface_alternates: Vec::new(),
+            remote_wakeup_enabled: false,
             control_transfer: ControlTransferState::Idle,
         }
     }
@@ -1371,6 +1375,7 @@ impl FullSpeedDevice {
         self.address = Address(0);
         self.configuration = 0;
         self.interface_alternates.clear();
+        self.remote_wakeup_enabled = false;
         self.pending_out = None;
         self.pending_in = None;
         self.control_transfer = ControlTransferState::Idle;
@@ -1813,6 +1818,22 @@ impl FullSpeedDevice {
         self.pending_in = None;
     }
 
+    fn is_self_powered(&self) -> bool {
+        self.configuration != 0
+            && self
+                .configuration_descriptors
+                .iter()
+                .find(|descriptor| descriptor.get(5) == Some(&self.configuration))
+                .is_some_and(|descriptor| descriptor[7] & 0x40 != 0)
+    }
+
+    fn active_configuration_supports_remote_wakeup(&self) -> bool {
+        self.configuration_descriptors
+            .iter()
+            .find(|descriptor| descriptor.get(5) == Some(&self.configuration))
+            .is_some_and(|descriptor| descriptor[7] & 0x20 != 0)
+    }
+
     fn active_configuration_interfaces(&self) -> Option<&[UsbInterfaceDescriptor]> {
         let descriptor_index = self
             .configuration_descriptors
@@ -1911,6 +1932,47 @@ impl FullSpeedDevice {
                 }
                 let address = Address(request.value().to_le_bytes()[0]);
                 self.queue_control_status_in(Some(ControlStatusAction::SetAddress(address)))
+            }
+            (REQUEST_TYPE_STANDARD_DEVICE_IN, REQUEST_GET_STATUS) => {
+                if request.value() != 0 || request.index() != 0 || request.length() != 2 {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                }
+                let status =
+                    u8::from(self.is_self_powered()) | (u8::from(self.remote_wakeup_enabled) << 1);
+                self.queue_control_in(&[status, 0], usize::from(request.length()))
+            }
+            (REQUEST_TYPE_STANDARD_INTERFACE_IN, REQUEST_GET_STATUS) => {
+                let Ok(interface_number) = u8::try_from(request.index()) else {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                };
+                if request.value() != 0
+                    || request.length() != 2
+                    || !self
+                        .interface_alternates
+                        .iter()
+                        .any(|(number, _)| *number == interface_number)
+                {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                }
+                self.queue_control_in(&[0, 0], usize::from(request.length()))
+            }
+            (REQUEST_TYPE_STANDARD_DEVICE_OUT, REQUEST_CLEAR_FEATURE | REQUEST_SET_FEATURE)
+                if request.value() == FEATURE_DEVICE_REMOTE_WAKEUP =>
+            {
+                if request.index() != 0
+                    || request.length() != 0
+                    || self.configuration == 0
+                    || !self.active_configuration_supports_remote_wakeup()
+                {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                }
+                self.queue_control_status_in(Some(ControlStatusAction::SetRemoteWakeup(
+                    request.request() == REQUEST_SET_FEATURE,
+                )))
             }
             (REQUEST_TYPE_STANDARD_ENDPOINT_IN, REQUEST_GET_STATUS) => {
                 let Some((endpoint, direction)) = endpoint_address(request.index()) else {
@@ -2106,6 +2168,7 @@ impl FullSpeedDevice {
                     Some(ControlStatusAction::SetAddress(address)) => self.assign_address(address),
                     Some(ControlStatusAction::SetConfiguration(configuration)) => {
                         self.configuration = configuration;
+                        self.remote_wakeup_enabled = false;
                         let default_alternates =
                             self.active_configuration_interfaces().map(|interfaces| {
                                 interfaces
@@ -2152,6 +2215,9 @@ impl FullSpeedDevice {
                             direction,
                         })?
                         .clear_halt(),
+                    Some(ControlStatusAction::SetRemoteWakeup(enabled)) => {
+                        self.remote_wakeup_enabled = enabled;
+                    }
                     None => {}
                 }
                 self.control_transfer = ControlTransferState::Idle;
@@ -2293,7 +2359,7 @@ pub enum StandardRequestError<E: std::error::Error + 'static> {
     /// The device did not return the response expected for a standard request stage.
     #[error("USB standard request received an unexpected response: {0:?}")]
     UnexpectedResponse(HostTransactionResponse),
-    /// A one-byte value or zero-length status packet had the wrong length.
+    /// A standard-request data or status packet had the wrong length.
     #[error("USB standard request expected {expected} bytes but received {actual}")]
     ResponseLengthMismatch { expected: usize, actual: usize },
     /// A packet transport exchange failed.
@@ -2579,6 +2645,27 @@ impl FullSpeedHost {
         Ok(())
     }
 
+    /// Reads the device's two-byte status over endpoint zero.
+    ///
+    /// Bit 0 reports self-powered status for the active configuration and bit 1 reports whether
+    /// remote wakeup is enabled.
+    ///
+    /// # Errors
+    /// Returns [`StandardRequestError::UnexpectedResponse`] if a control stage is not accepted,
+    /// [`StandardRequestError::ResponseLengthMismatch`] if the data stage is not two bytes, or
+    /// [`StandardRequestError::Bus`] if the packet transport fails.
+    pub fn get_device_status<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+    ) -> Result<u16, StandardRequestError<B::Error>> {
+        self.read_standard_word(
+            bus,
+            address,
+            SetupPacket::new(REQUEST_TYPE_STANDARD_DEVICE_IN, REQUEST_GET_STATUS, 0, 0, 2),
+        )
+    }
+
     /// Reads the device's selected configuration value over endpoint zero.
     ///
     /// # Errors
@@ -2644,6 +2731,65 @@ impl FullSpeedHost {
             state.select_configuration(configuration);
         }
         Ok(())
+    }
+
+    /// Reads an interface's two-byte status over endpoint zero.
+    ///
+    /// The currently defined interface status bits are zero.
+    ///
+    /// # Errors
+    /// Returns [`StandardRequestError::UnexpectedResponse`] if a control stage is not accepted,
+    /// [`StandardRequestError::ResponseLengthMismatch`] if the data stage is not two bytes, or
+    /// [`StandardRequestError::Bus`] if the packet transport fails.
+    pub fn get_interface_status<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        interface_number: u8,
+    ) -> Result<u16, StandardRequestError<B::Error>> {
+        self.read_standard_word(
+            bus,
+            address,
+            SetupPacket::new(
+                REQUEST_TYPE_STANDARD_INTERFACE_IN,
+                REQUEST_GET_STATUS,
+                0,
+                u16::from(interface_number),
+                2,
+            ),
+        )
+    }
+
+    /// Enables or disables the configured device's remote-wakeup feature over endpoint zero.
+    ///
+    /// The device applies the setting after acknowledging the status packet. This models the
+    /// Chapter 9 feature state; it does not generate electrical wakeup signaling.
+    ///
+    /// # Errors
+    /// Returns [`StandardRequestError::UnexpectedResponse`] if the device rejects the request or
+    /// a control stage is not accepted, [`StandardRequestError::ResponseLengthMismatch`] if the
+    /// status packet is not empty, or [`StandardRequestError::Bus`] if the transport fails.
+    pub fn set_remote_wakeup<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        enabled: bool,
+    ) -> Result<(), StandardRequestError<B::Error>> {
+        self.send_standard_status_request(
+            bus,
+            address,
+            SetupPacket::new(
+                REQUEST_TYPE_STANDARD_DEVICE_OUT,
+                if enabled {
+                    REQUEST_SET_FEATURE
+                } else {
+                    REQUEST_CLEAR_FEATURE
+                },
+                FEATURE_DEVICE_REMOTE_WAKEUP,
+                0,
+                0,
+            ),
+        )
     }
 
     /// Reads an interface's current alternate setting over endpoint zero.
@@ -3170,19 +3316,38 @@ impl FullSpeedHost {
         address: Address,
         request: SetupPacket,
     ) -> Result<u8, StandardRequestError<B::Error>> {
+        let value = self.read_standard_data(bus, address, request, 1)?;
+        Ok(value[0])
+    }
+
+    fn read_standard_word<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        request: SetupPacket,
+    ) -> Result<u16, StandardRequestError<B::Error>> {
+        let value = self.read_standard_data(bus, address, request, 2)?;
+        Ok(u16::from_le_bytes([value[0], value[1]]))
+    }
+
+    fn read_standard_data<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        request: SetupPacket,
+        expected_length: usize,
+    ) -> Result<Vec<u8>, StandardRequestError<B::Error>> {
         let setup_response = self.send_setup(bus, address, request)?;
         Self::expect_standard_acknowledgement(setup_response)?;
         let data_response = self.receive_in(bus, address, CONTROL_ENDPOINT)?;
         let value = match data_response {
-            HostTransactionResponse::Data(payload) => match payload.as_slice() {
-                [value] => *value,
-                _ => {
-                    return Err(StandardRequestError::ResponseLengthMismatch {
-                        expected: 1,
-                        actual: payload.len(),
-                    });
-                }
-            },
+            HostTransactionResponse::Data(payload) if payload.len() == expected_length => payload,
+            HostTransactionResponse::Data(payload) => {
+                return Err(StandardRequestError::ResponseLengthMismatch {
+                    expected: expected_length,
+                    actual: payload.len(),
+                });
+            }
             response => return Err(StandardRequestError::UnexpectedResponse(response)),
         };
         let status_response = self.send_out(bus, address, CONTROL_ENDPOINT, Vec::new())?;
