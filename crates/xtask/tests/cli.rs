@@ -9,6 +9,7 @@
 use std::process::{Command, Output};
 
 use xtask::diff_traces::DEFAULT_CYCLES;
+use xtask::tt_precheck::Stage;
 use xtask::{Task, USAGE};
 
 /// Turns the string slices of a test into the owned arguments that `Task::parse` takes.
@@ -83,6 +84,27 @@ fn each_command_name_selects_its_task() {
 }
 
 #[test]
+fn tt_precheck_takes_no_stage_or_one_stage() {
+    assert_eq!(
+        Task::parse(&words(&["tt-precheck"])),
+        Some(Task::TtPrecheck(Stage::All))
+    );
+    assert_eq!(
+        Task::parse(&words(&["tt-precheck", "build"])),
+        Some(Task::TtPrecheck(Stage::Build))
+    );
+    assert_eq!(
+        Task::parse(&words(&["tt-precheck", "precheck"])),
+        Some(Task::TtPrecheck(Stage::Precheck))
+    );
+    assert_eq!(Task::parse(&words(&["tt-precheck", "harden"])), None);
+    assert_eq!(
+        Task::parse(&words(&["tt-precheck", "build", "precheck"])),
+        None
+    );
+}
+
+#[test]
 fn benchmark_takes_one_optional_cycle_count() {
     assert_eq!(
         Task::parse(&words(&["benchmark", "123"])),
@@ -137,6 +159,7 @@ fn usage_lists_every_command() {
         "hdl-check",
         "sv-check [cycles]",
         "compiler-matrix [row...]",
+        "tt-precheck [build|precheck]",
         "build-libstdcxx-backtrace <gcc-source-root> <output-dir>",
     ] {
         assert!(USAGE.contains(name), "usage lacks {name}");

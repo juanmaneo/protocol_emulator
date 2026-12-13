@@ -9,7 +9,7 @@ use std::process::Command;
 
 use anyhow::{Context, Result, ensure};
 
-use crate::tools::{Scratch, capture, run};
+use crate::tools::{Scratch, capture, run, user};
 
 const DEV: &str = "protocol-emulator-dev";
 const ROWS: &[(&str, &str, &str, &str)] = &[
@@ -34,15 +34,6 @@ fn mount(command: &mut Command, source: &Path, destination: &str) {
     value.push(":");
     value.push(destination);
     command.arg("-v").arg(value);
-}
-
-fn user() -> Result<String> {
-    let mut ids = Vec::new();
-    for flag in ["-u", "-g"] {
-        let output = capture(Command::new("id").arg(flag))?;
-        ids.push(String::from_utf8(output.stdout)?.trim().parse::<u32>()?);
-    }
-    Ok(format!("{}:{}", ids[0], ids[1]))
 }
 
 fn systemc(engine: &OsStr, out: &Path, user: &str) -> Result<PathBuf> {

@@ -17,6 +17,16 @@ pub(crate) fn run(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
+/// Returns the `uid:gid` of the current user, the form that `docker run --user` takes.
+pub(crate) fn user() -> Result<String> {
+    let mut ids = Vec::new();
+    for flag in ["-u", "-g"] {
+        let output = capture(Command::new("id").arg(flag))?;
+        ids.push(String::from_utf8(output.stdout)?.trim().parse::<u32>()?);
+    }
+    Ok(format!("{}:{}", ids[0], ids[1]))
+}
+
 pub(crate) fn capture(cmd: &mut Command) -> Result<Output> {
     let output = cmd
         .output()

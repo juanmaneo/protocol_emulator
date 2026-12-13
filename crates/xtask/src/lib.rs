@@ -44,6 +44,7 @@ mod lint_stubs;
 mod ocaml_coverage;
 mod sv_check;
 mod tools;
+pub mod tt_precheck;
 
 /// Lists every task on its own line, so a mistyped command shows what can be run.
 pub const USAGE: &str = "usage: cargo xtask <command>
@@ -66,6 +67,7 @@ pub const USAGE: &str = "usage: cargo xtask <command>
   test-veryl-brick [--keep] compare four-state Veryl and RTL brick traces
   test-veryl-checks    verify parameter diagnostics and mutation sensitivity
   compiler-matrix [row...] qualify SystemC compiler-version gates in containers
+  tt-precheck [build|precheck] harden the Tiny Tapeout project and run its precheck
   sv-check [cycles]      lint, synthesize and simulate RTL against the Rust model
   build-libstdcxx-backtrace <gcc-source-root> <output-dir> build stacktrace support
   compiler-matrix-row <row> <cxx> <package> internal container row runner";
@@ -116,6 +118,8 @@ pub enum Task {
     },
     TestVerylChecks,
     CompilerMatrix(Vec<String>),
+    /// Hardens the Tiny Tapeout project, runs its precheck, or runs both.
+    TtPrecheck(tt_precheck::Stage),
     SvCheck(String),
     CompilerMatrixRow {
         name: String,
@@ -160,6 +164,9 @@ impl Task {
             Some((task, [])) if task == "test-veryl-checks" => Some(Self::TestVerylChecks),
             Some((task, rows)) if task == "compiler-matrix" => {
                 Some(Self::CompilerMatrix(rows.to_vec()))
+            }
+            Some((task, args)) if task == "tt-precheck" => {
+                tt_precheck::Stage::from_args(args).map(Self::TtPrecheck)
             }
             Some((task, [])) if task == "sv-check" => Some(Self::SvCheck("200".to_owned())),
             Some((task, [cycles])) if task == "sv-check" => Some(Self::SvCheck(cycles.clone())),
@@ -209,6 +216,7 @@ impl Task {
             Self::TestVerylBrick { keep } => hdl_tests::veryl_brick(root, *keep),
             Self::TestVerylChecks => hdl_tests::veryl_checks(root),
             Self::CompilerMatrix(rows) => compiler_matrix::matrix(root, rows),
+            Self::TtPrecheck(stage) => tt_precheck::run(root, *stage),
             Self::SvCheck(cycles) => sv_check::run(root, cycles),
             Self::CompilerMatrixRow { name, cxx, prep } => compiler_matrix::row(name, cxx, prep),
             Self::BuildLibstdcxxBacktrace { source, output } => {
