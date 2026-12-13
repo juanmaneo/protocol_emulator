@@ -1055,6 +1055,9 @@ pub enum DeviceError {
     /// More string descriptors were supplied than can be addressed by an 8-bit descriptor index.
     #[error("{count} USB string descriptors supplied; maximum is 255")]
     TooManyStringDescriptors { count: usize },
+    /// A class/vendor control response must be an IN request with a nonzero requested length.
+    #[error("USB class/vendor control response requires an IN request with nonzero length")]
+    InvalidClassControlRequest,
     /// A setup-request payload could not be decoded.
     #[error(transparent)]
     SetupPacket(#[from] SetupPacketError),
@@ -1071,6 +1074,11 @@ struct ConfiguredEndpoint {
 struct StringDescriptorSet {
     language_id: u16,
     descriptors: Vec<Vec<u8>>,
+}
+
+struct ConfiguredClassControlIn {
+    request: SetupPacket,
+    response: Vec<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1145,6 +1153,11 @@ const REQUEST_TYPE_STANDARD_ENDPOINT_IN: u8 = 0x82;
 const REQUEST_TYPE_STANDARD_ENDPOINT_OUT: u8 = 0x02;
 const REQUEST_TYPE_STANDARD_INTERFACE_IN: u8 = 0x81;
 const REQUEST_TYPE_STANDARD_INTERFACE_OUT: u8 = 0x01;
+
+const fn is_class_or_vendor_control_in(request: SetupPacket) -> bool {
+    let request_type = request.request_type();
+    request_type & 0x80 != 0 && matches!(request_type & 0x60, 0x20 | 0x40)
+}
 
 fn has_configuration_descriptor_header(descriptor: &[u8]) -> bool {
     descriptor.len() >= 2
@@ -1385,6 +1398,7 @@ pub struct FullSpeedDevice {
     configuration_descriptors: Vec<Vec<u8>>,
     configuration_interfaces: Vec<Vec<UsbInterfaceDescriptor>>,
     string_descriptors: Option<Vec<StringDescriptorSet>>,
+    class_control_in: Vec<ConfiguredClassControlIn>,
     configuration: u8,
     interface_alternates: Vec<(u8, u8)>,
     remote_wakeup_enabled: bool,
@@ -1403,6 +1417,7 @@ impl FullSpeedDevice {
             configuration_descriptors: Vec::new(),
             configuration_interfaces: Vec::new(),
             string_descriptors: None,
+            class_control_in: Vec::new(),
             configuration: 0,
             interface_alternates: Vec::new(),
             remote_wakeup_enabled: false,
@@ -1587,6 +1602,37 @@ impl FullSpeedDevice {
             });
         }
         self.string_descriptors = (!configured_sets.is_empty()).then_some(configured_sets);
+        Ok(())
+    }
+
+    /// Configures the response for one exact class/vendor device-to-host control request.
+    ///
+    /// The request's type bits must identify a class or vendor request, its direction must be IN,
+    /// and `wLength` must be nonzero. A response shorter than `wLength` ends with a short packet;
+    /// a response longer than `wLength` is truncated. Configuring the same request again replaces
+    /// its previous response.
+    ///
+    /// # Errors
+    /// Returns [`DeviceError::InvalidClassControlRequest`] for a standard, OUT, or zero-length
+    /// request.
+    pub fn configure_class_control_in(
+        &mut self,
+        request: SetupPacket,
+        response: Vec<u8>,
+    ) -> Result<(), DeviceError> {
+        if !is_class_or_vendor_control_in(request) || request.length() == 0 {
+            return Err(DeviceError::InvalidClassControlRequest);
+        }
+        if let Some(configured) = self
+            .class_control_in
+            .iter_mut()
+            .find(|configured| configured.request == request)
+        {
+            configured.response = response;
+        } else {
+            self.class_control_in
+                .push(ConfiguredClassControlIn { request, response });
+        }
         Ok(())
     }
 
@@ -2166,6 +2212,19 @@ impl FullSpeedDevice {
                     alternate_setting,
                 }))
             }
+            _ if is_class_or_vendor_control_in(request) => {
+                let response = self
+                    .class_control_in
+                    .iter()
+                    .find(|configured| configured.request == request)
+                    .map(|configured| configured.response.clone());
+                if let Some(response) = response {
+                    self.queue_control_in(&response, usize::from(request.length()))
+                } else {
+                    self.stall_control_endpoints();
+                    Ok(())
+                }
+            }
             _ => {
                 self.stall_control_endpoints();
                 Ok(())
@@ -2428,6 +2487,27 @@ pub enum StartOfFrameError<E: std::error::Error + 'static> {
     #[error("USB device responded to SOF with {0:?}")]
     UnexpectedResponse(UsbPacket),
     /// The packet transport failed.
+    #[error(transparent)]
+    Bus(#[from] E),
+}
+
+/// Reports a failed full-speed class/vendor control IN request.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum ControlRequestError<E: std::error::Error + 'static> {
+    /// The setup request is not a nonzero-length class/vendor device-to-host request.
+    #[error("USB control request must be a nonzero-length class/vendor IN request")]
+    InvalidRequest,
+    /// The control endpoint maximum packet size is not valid for full-speed USB.
+    #[error("USB full-speed control endpoint maximum packet size {0} is invalid")]
+    InvalidMaximumPacketSize(usize),
+    /// The device did not return the response expected for a control-transfer stage.
+    #[error("USB control request received an unexpected response: {0:?}")]
+    UnexpectedResponse(HostTransactionResponse),
+    /// A received data stage exceeded the requested length or endpoint packet size.
+    #[error("USB control request expected at most {expected} bytes but received {actual}")]
+    ResponseTooLong { expected: usize, actual: usize },
+    /// A packet transport exchange failed.
     #[error(transparent)]
     Bus(#[from] E),
 }
@@ -3342,6 +3422,72 @@ impl FullSpeedHost {
         Self::retry_no_response(attempts, || self.send_setup(bus, address, request))
     }
 
+    /// Sends a class/vendor device-to-host control request and completes its status stage.
+    ///
+    /// A short data packet ends the transfer before `wLength`; duplicates are acknowledged and
+    /// ignored. `maximum_packet_size` must be a legal full-speed endpoint-zero size (8, 16, 32, or
+    /// 64 bytes). The returned vector contains the bytes actually received, which may be shorter
+    /// than `wLength` when the device ends the transfer with a short packet.
+    ///
+    /// # Errors
+    /// Returns [`ControlRequestError::InvalidRequest`] for a standard, OUT, or zero-length request,
+    /// [`ControlRequestError::InvalidMaximumPacketSize`] for an invalid endpoint-zero size,
+    /// [`ControlRequestError::UnexpectedResponse`] for an incomplete or stalled stage,
+    /// [`ControlRequestError::ResponseTooLong`] if a data packet exceeds the request or packet
+    /// limit, or [`ControlRequestError::Bus`] if the packet transport fails.
+    pub fn class_control_in<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        request: SetupPacket,
+        maximum_packet_size: usize,
+    ) -> Result<Vec<u8>, ControlRequestError<B::Error>> {
+        if !is_class_or_vendor_control_in(request) || request.length() == 0 {
+            return Err(ControlRequestError::InvalidRequest);
+        }
+        if !matches!(maximum_packet_size, 8 | 16 | 32 | 64) {
+            return Err(ControlRequestError::InvalidMaximumPacketSize(
+                maximum_packet_size,
+            ));
+        }
+
+        let setup_response = self.send_setup(bus, address, request)?;
+        Self::expect_control_acknowledgement(setup_response)?;
+
+        let requested_length = usize::from(request.length());
+        let mut response = Vec::with_capacity(requested_length);
+        while response.len() < requested_length {
+            match self.receive_in(bus, address, CONTROL_ENDPOINT)? {
+                HostTransactionResponse::Data(payload) => {
+                    let actual_length = response.len() + payload.len();
+                    if payload.len() > maximum_packet_size {
+                        return Err(ControlRequestError::ResponseTooLong {
+                            expected: maximum_packet_size,
+                            actual: payload.len(),
+                        });
+                    }
+                    if actual_length > requested_length {
+                        return Err(ControlRequestError::ResponseTooLong {
+                            expected: requested_length,
+                            actual: actual_length,
+                        });
+                    }
+                    let short_packet = payload.len() < maximum_packet_size;
+                    response.extend(payload);
+                    if short_packet {
+                        break;
+                    }
+                }
+                HostTransactionResponse::DuplicateData => {}
+                other => return Err(ControlRequestError::UnexpectedResponse(other)),
+            }
+        }
+
+        let status_response = self.send_out(bus, address, CONTROL_ENDPOINT, Vec::new())?;
+        Self::expect_control_acknowledgement(status_response)?;
+        Ok(response)
+    }
+
     /// Sends an OUT token followed by the endpoint's next DATA packet.
     ///
     /// The host advances its DATA toggle only after ACK; NAK, STALL and no response retain it.
@@ -3513,6 +3659,18 @@ impl FullSpeedHost {
                 })
             }
             response => Err(StandardRequestError::UnexpectedResponse(response)),
+        }
+    }
+
+    fn expect_control_acknowledgement<E>(
+        response: HostTransactionResponse,
+    ) -> Result<(), ControlRequestError<E>>
+    where
+        E: std::error::Error + 'static,
+    {
+        match response {
+            HostTransactionResponse::Acknowledged => Ok(()),
+            response => Err(ControlRequestError::UnexpectedResponse(response)),
         }
     }
 

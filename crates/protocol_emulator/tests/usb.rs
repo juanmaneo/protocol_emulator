@@ -6,7 +6,7 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use protocol_emulator::usb::{
-    Address, DataPid, DeviceError, Endpoint, EndpointDirection, EndpointError,
+    Address, ControlRequestError, DataPid, DeviceError, Endpoint, EndpointDirection, EndpointError,
     EndpointTransferType, EnumerationError, FrameNumber, FullSpeedDevice, FullSpeedEndpoint,
     FullSpeedHost, FullSpeedPacketBus, HandshakePid, HostTransactionResponse, LineState,
     SetupPacket, SetupPacketError, StandardRequestError, StartOfFrameError, TokenPid, UsbPacket,
@@ -2979,6 +2979,131 @@ fn malformed_endpoint_standard_requests_stall() {
     for request in invalid_requests {
         assert_control_request_stalls(&mut device, request);
     }
+}
+
+#[test]
+fn class_vendor_control_in_responses_support_short_and_truncated_mult_packet_data() {
+    let mut device = enumerable_device();
+    let request = SetupPacket::new(0xA1, 0x41, 0x0200, 3, 32);
+    let response: Vec<u8> = (0..20).collect();
+    device
+        .configure_class_control_in(request, response.clone())
+        .expect("class IN request is valid");
+
+    let mut host = FullSpeedHost::new();
+    assert_eq!(
+        host.class_control_in(
+            &mut device,
+            Address::new(0).expect("default address fits"),
+            request,
+            8
+        ),
+        Ok(response)
+    );
+
+    let truncated_request = SetupPacket::new(0xC0, 0x42, 0, 0, 10);
+    device
+        .configure_class_control_in(truncated_request, (0..20).collect())
+        .expect("vendor IN request is valid");
+    assert_eq!(
+        host.class_control_in(
+            &mut device,
+            Address::new(0).expect("default address fits"),
+            truncated_request,
+            8
+        ),
+        Ok((0..10).collect())
+    );
+}
+
+#[test]
+fn class_control_in_rejects_invalid_requests_and_propagates_bus_errors() {
+    let mut host = FullSpeedHost::new();
+    let address = Address::new(0).expect("default address fits");
+    let request = SetupPacket::new(0xA1, 1, 0, 0, 8);
+    let mut bus = ScriptedBus::default();
+
+    assert_eq!(
+        host.class_control_in(&mut bus, address, SetupPacket::new(0x80, 1, 0, 0, 8), 8),
+        Err(ControlRequestError::InvalidRequest)
+    );
+    assert_eq!(
+        host.class_control_in(&mut bus, address, request, 7),
+        Err(ControlRequestError::InvalidMaximumPacketSize(7))
+    );
+    assert!(bus.packets.is_empty());
+
+    bus.fail();
+    assert_eq!(
+        host.class_control_in(&mut bus, address, request, 8),
+        Err(ControlRequestError::Bus(ScriptedBusError))
+    );
+}
+
+#[test]
+fn class_control_in_rejects_oversized_data_and_incomplete_status_stages() {
+    let address = Address::new(0).expect("default address fits");
+    let request = SetupPacket::new(0xA1, 1, 0, 0, 8);
+    let mut host = FullSpeedHost::new();
+    let mut oversized_bus = ScriptedBus::default();
+    oversized_bus.setup_acknowledged();
+    oversized_bus.respond(Some(UsbPacket::data(DataPid::Data1, vec![0; 9])));
+    oversized_bus.respond(None);
+    assert_eq!(
+        host.class_control_in(&mut oversized_bus, address, request, 8),
+        Err(ControlRequestError::ResponseTooLong {
+            expected: 8,
+            actual: 9
+        })
+    );
+
+    let mut no_data_bus = ScriptedBus::default();
+    no_data_bus.setup_acknowledged();
+    no_data_bus.respond(None);
+    assert_eq!(
+        host.class_control_in(&mut no_data_bus, address, request, 8),
+        Err(ControlRequestError::UnexpectedResponse(
+            HostTransactionResponse::NoResponse
+        ))
+    );
+
+    let mut rejected_status_bus = ScriptedBus::default();
+    rejected_status_bus.setup_acknowledged();
+    rejected_status_bus.in_data_acknowledged(DataPid::Data1, vec![1]);
+    rejected_status_bus.respond(None);
+    rejected_status_bus.respond(Some(UsbPacket::handshake(HandshakePid::Nak)));
+    assert_eq!(
+        host.class_control_in(&mut rejected_status_bus, address, request, 8),
+        Err(ControlRequestError::UnexpectedResponse(
+            HostTransactionResponse::Nak
+        ))
+    );
+}
+
+#[test]
+fn class_control_in_configuration_rejects_invalid_types_and_unconfigured_requests_stall() {
+    let mut device = enumerable_device();
+    for invalid in [
+        SetupPacket::new(0x80, 1, 0, 0, 8),
+        SetupPacket::new(0x41, 1, 0, 0, 8),
+        SetupPacket::new(0xC0, 1, 0, 0, 0),
+    ] {
+        assert_eq!(
+            device.configure_class_control_in(invalid, Vec::new()),
+            Err(DeviceError::InvalidClassControlRequest)
+        );
+    }
+
+    let request = SetupPacket::new(0xA1, 0x42, 0, 1, 8);
+    assert_eq!(
+        send_setup(&mut device, 0, request),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    let input = UsbPacket::token(TokenPid::In, 0, 0).expect("IN token fields fit");
+    assert_eq!(
+        device.handle_packet(&input),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall)))
+    );
 }
 
 #[test]
