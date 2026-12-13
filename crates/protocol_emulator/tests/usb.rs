@@ -9,8 +9,8 @@ use protocol_emulator::usb::{
     Address, ControlRequestError, DataPid, DeviceError, Endpoint, EndpointDirection, EndpointError,
     EndpointTransferType, EnumerationError, FrameNumber, FullSpeedDevice, FullSpeedEndpoint,
     FullSpeedHost, FullSpeedPacketBus, HandshakePid, HostTransactionResponse,
-    InterruptTransferError, LineState, SetupPacket, SetupPacketError, StandardRequestError,
-    StartOfFrameError, TokenPid, UsbPacket,
+    InterruptTransferError, IsochronousTransferError, LineState, SetupPacket, SetupPacketError,
+    StandardRequestError, StartOfFrameError, TokenPid, UsbPacket,
 };
 use std::collections::VecDeque;
 use std::error::Error;
@@ -109,10 +109,39 @@ fn configuration_with_descriptors(interface_count: u8, descriptors: &[u8]) -> Ve
 }
 
 fn isochronous_configuration_descriptor() -> Vec<u8> {
+    isochronous_configuration_descriptor_with_intervals(2, 3)
+}
+
+fn isochronous_configuration_descriptor_with_intervals(
+    out_interval: u8,
+    in_interval: u8,
+) -> Vec<u8> {
     configuration_with_descriptors(
         1,
         &[
-            9, 4, 0, 0, 2, 0xff, 0, 0, 0, 7, 5, 0x01, 1, 64, 0, 1, 7, 5, 0x82, 1, 64, 0, 1,
+            9,
+            4,
+            0,
+            0,
+            2,
+            0xff,
+            0,
+            0,
+            0,
+            7,
+            5,
+            0x01,
+            1,
+            64,
+            0,
+            out_interval,
+            7,
+            5,
+            0x82,
+            1,
+            64,
+            0,
+            in_interval,
         ],
     )
 }
@@ -512,7 +541,15 @@ fn active_duplex_endpoint_device() -> FullSpeedDevice {
 }
 
 fn isochronous_endpoint_device() -> FullSpeedDevice {
-    let configuration = isochronous_configuration_descriptor();
+    isochronous_endpoint_device_with_intervals(2, 3)
+}
+
+fn isochronous_endpoint_device_with_intervals(
+    out_interval: u8,
+    in_interval: u8,
+) -> FullSpeedDevice {
+    let configuration =
+        isochronous_configuration_descriptor_with_intervals(out_interval, in_interval);
     let mut device = enumerable_device();
     device
         .configure_descriptors(device_descriptor(), configuration)
@@ -1217,6 +1254,223 @@ fn interrupt_in_interval_remains_correct_across_frame_wrap() {
             );
         }
     }
+}
+
+#[test]
+fn isochronous_in_polling_uses_exponential_interval_and_consumes_empty_frame() {
+    let address = Address::new(5).expect("assigned address fits");
+    let endpoint = Endpoint::new(2).expect("isochronous IN endpoint fits");
+    let mut device = isochronous_endpoint_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("isochronous device enumerates");
+
+    let first_frame = host
+        .send_start_of_frame(&mut device)
+        .expect("first SOF succeeds");
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, endpoint, first_frame),
+        Ok(Some(HostTransactionResponse::NoResponse)),
+        "an empty due IN interval should consume its schedule"
+    );
+    device
+        .queue_in_payload(endpoint, vec![0x33])
+        .expect("payload fits isochronous endpoint");
+
+    for expected_frame in 1..=3 {
+        let frame = host.send_start_of_frame(&mut device).expect("SOF succeeds");
+        assert_eq!(frame.get(), expected_frame);
+        assert_eq!(
+            host.poll_isochronous_in(&mut device, address, endpoint, frame),
+            Ok(None),
+            "bInterval 3 means one poll every four full-speed frames"
+        );
+    }
+
+    let due_frame = host.send_start_of_frame(&mut device).expect("SOF succeeds");
+    assert_eq!(due_frame.get(), 4);
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, endpoint, due_frame),
+        Ok(Some(HostTransactionResponse::IsochronousData(vec![0x33]))),
+        "queued data is delivered on the next due frame"
+    );
+}
+
+#[test]
+fn isochronous_out_sends_once_at_each_exponential_interval() {
+    let address = Address::new(5).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("isochronous OUT endpoint fits");
+    let mut device = isochronous_endpoint_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("isochronous device enumerates");
+
+    let first_frame = host
+        .send_start_of_frame(&mut device)
+        .expect("first SOF succeeds");
+    assert_eq!(
+        host.send_isochronous_out(&mut device, address, endpoint, first_frame, vec![0x11]),
+        Ok(Some(HostTransactionResponse::IsochronousOut))
+    );
+    let early_frame = host.send_start_of_frame(&mut device).expect("SOF succeeds");
+    assert_eq!(early_frame.get(), 1);
+    assert_eq!(
+        host.send_isochronous_out(&mut device, address, endpoint, early_frame, vec![0x22]),
+        Ok(None),
+        "bInterval 2 means one transfer every two full-speed frames"
+    );
+    assert_eq!(
+        device.received_out_payloads(endpoint),
+        Some(&[vec![0x11]][..])
+    );
+
+    let due_frame = host.send_start_of_frame(&mut device).expect("SOF succeeds");
+    assert_eq!(due_frame.get(), 2);
+    assert_eq!(
+        host.send_isochronous_out(&mut device, address, endpoint, due_frame, vec![0x22]),
+        Ok(Some(HostTransactionResponse::IsochronousOut))
+    );
+    assert_eq!(
+        device.received_out_payloads(endpoint),
+        Some(&[vec![0x11], vec![0x22]][..]),
+        "each due isochronous OUT payload is delivered once"
+    );
+}
+
+#[test]
+fn isochronous_intervals_remain_correct_across_multiple_sof_wraps() {
+    let address = Address::new(5).expect("assigned address fits");
+    let endpoint = Endpoint::new(2).expect("isochronous IN endpoint fits");
+    let mut device = isochronous_endpoint_device_with_intervals(1, 13);
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("isochronous device enumerates");
+
+    let first_frame = host
+        .send_start_of_frame(&mut device)
+        .expect("first SOF succeeds");
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, endpoint, first_frame),
+        Ok(Some(HostTransactionResponse::NoResponse))
+    );
+
+    for expected_frame in 1..=4095 {
+        let frame = host.send_start_of_frame(&mut device).expect("SOF succeeds");
+        assert_eq!(frame.get(), expected_frame % 2048);
+    }
+    let early_frame = FrameNumber::new(2047).expect("frame number fits");
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, endpoint, early_frame),
+        Ok(None),
+        "bInterval 13 is not due before 4096 frames"
+    );
+
+    let due_frame = host
+        .send_start_of_frame(&mut device)
+        .expect("SOF succeeds after wrap");
+    assert_eq!(due_frame.get(), 0);
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, endpoint, due_frame),
+        Ok(Some(HostTransactionResponse::NoResponse)),
+        "the interval expires after two complete 11-bit frame-number wraps"
+    );
+}
+
+#[test]
+fn isochronous_scheduling_rejects_invalid_endpoints_and_oversized_payloads() {
+    let address = Address::new(5).expect("assigned address fits");
+    let inactive_endpoint = Endpoint::new(3).expect("endpoint fits");
+    let isochronous_out = Endpoint::new(1).expect("isochronous OUT endpoint fits");
+    let frame = FrameNumber::new(0).expect("frame number fits");
+    let mut device = isochronous_endpoint_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("isochronous device enumerates");
+
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, inactive_endpoint, frame),
+        Err(IsochronousTransferError::EndpointNotActive {
+            endpoint: inactive_endpoint,
+            direction: EndpointDirection::In,
+        })
+    );
+    assert_eq!(
+        host.send_isochronous_out(&mut device, address, inactive_endpoint, frame, Vec::new()),
+        Err(IsochronousTransferError::EndpointNotActive {
+            endpoint: inactive_endpoint,
+            direction: EndpointDirection::Out,
+        })
+    );
+    assert_eq!(
+        host.send_isochronous_out(&mut device, address, isochronous_out, frame, vec![0; 65]),
+        Err(IsochronousTransferError::PayloadTooLarge {
+            length: 65,
+            maximum: 64,
+        })
+    );
+
+    let mut bulk_device = duplex_endpoint_device();
+    let mut bulk_host = FullSpeedHost::new();
+    bulk_host
+        .enumerate(&mut bulk_device, address)
+        .expect("bulk device enumerates");
+    let bulk_endpoint = Endpoint::new(1).expect("bulk endpoint fits");
+    assert_eq!(
+        bulk_host.poll_isochronous_in(&mut bulk_device, address, bulk_endpoint, frame),
+        Err(IsochronousTransferError::NotIsochronousEndpoint {
+            endpoint: bulk_endpoint,
+            direction: EndpointDirection::In,
+        })
+    );
+    assert_eq!(
+        bulk_host
+            .send_isochronous_out(&mut bulk_device, address, bulk_endpoint, frame, Vec::new(),),
+        Err(IsochronousTransferError::NotIsochronousEndpoint {
+            endpoint: bulk_endpoint,
+            direction: EndpointDirection::Out,
+        })
+    );
+}
+
+#[test]
+fn isochronous_scheduling_propagates_bus_errors_without_consuming_intervals() {
+    let address = Address::new(5).expect("assigned address fits");
+    let in_endpoint = Endpoint::new(2).expect("isochronous IN endpoint fits");
+    let out_endpoint = Endpoint::new(1).expect("isochronous OUT endpoint fits");
+    let mut bus = ScriptedBus::default();
+    bus.complete_enumeration_for(isochronous_configuration_descriptor());
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut bus, address)
+        .expect("isochronous device enumerates");
+    bus.responses.clear();
+    bus.packets.clear();
+    bus.respond(None);
+    let frame = host.send_start_of_frame(&mut bus).expect("SOF succeeds");
+
+    bus.fail();
+    assert_eq!(
+        host.poll_isochronous_in(&mut bus, address, in_endpoint, frame),
+        Err(IsochronousTransferError::Bus(ScriptedBusError))
+    );
+    bus.respond(Some(UsbPacket::data(DataPid::Data0, vec![0x33])));
+    assert_eq!(
+        host.poll_isochronous_in(&mut bus, address, in_endpoint, frame),
+        Ok(Some(HostTransactionResponse::IsochronousData(vec![0x33]))),
+        "a failed IN exchange leaves the current frame due"
+    );
+
+    bus.fail();
+    assert_eq!(
+        host.send_isochronous_out(&mut bus, address, out_endpoint, frame, vec![0x44]),
+        Err(IsochronousTransferError::Bus(ScriptedBusError))
+    );
+    bus.respond(None);
+    bus.respond(None);
+    assert_eq!(
+        host.send_isochronous_out(&mut bus, address, out_endpoint, frame, vec![0x44]),
+        Ok(Some(HostTransactionResponse::IsochronousOut)),
+        "a failed OUT exchange leaves the current frame due"
+    );
 }
 
 #[test]
