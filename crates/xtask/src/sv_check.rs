@@ -69,7 +69,13 @@ impl Check<'_> {
         let mut command = Command::new("iverilog");
         command
             .current_dir(self.root)
-            .args(["-g2012", "-Wall", "-c", "systemverilog/tools/timescale.f", "-s"])
+            .args([
+                "-g2012",
+                "-Wall",
+                "-c",
+                "systemverilog/tools/timescale.f",
+                "-s",
+            ])
             .arg(top)
             .arg("-o")
             .arg(&binary)
@@ -599,4 +605,3 @@ pub(crate) fn run(root: &Path, cycles: &str) -> Result<()> {
     );
     Ok(())
 }
-
