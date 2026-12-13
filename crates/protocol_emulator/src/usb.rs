@@ -861,6 +861,11 @@ impl FullSpeedEndpoint {
         self.transmit_queue.clear();
         self.pending_in = None;
     }
+
+    const fn clear_halt(&mut self) {
+        self.halted = false;
+        self.next_pid = DataToggle::Zero;
+    }
 }
 
 /// Reports invalid configuration or packet order for a full-speed USB device.
@@ -932,13 +937,25 @@ enum ControlTransferState {
 enum ControlStatusAction {
     SetAddress(Address),
     SetConfiguration(u8),
+    SetEndpointHalt {
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    },
+    ClearEndpointHalt {
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    },
 }
 
 const CONTROL_ENDPOINT: Endpoint = Endpoint(0);
+const REQUEST_GET_STATUS: u8 = 0;
+const REQUEST_CLEAR_FEATURE: u8 = 1;
+const REQUEST_SET_FEATURE: u8 = 3;
 const REQUEST_GET_DESCRIPTOR: u8 = 6;
 const REQUEST_SET_ADDRESS: u8 = 5;
 const REQUEST_GET_CONFIGURATION: u8 = 8;
 const REQUEST_SET_CONFIGURATION: u8 = 9;
+const FEATURE_ENDPOINT_HALT: u16 = 0;
 const DESCRIPTOR_DEVICE: u8 = 1;
 const DESCRIPTOR_CONFIGURATION: u8 = 2;
 const DEVICE_DESCRIPTOR_LENGTH: usize = 18;
@@ -947,13 +964,29 @@ const DEVICE_DESCRIPTOR_LENGTH_U16: u16 = DEVICE_DESCRIPTOR_LENGTH as u16;
 const CONFIGURATION_DESCRIPTOR_LENGTH_U16: u16 = CONFIGURATION_DESCRIPTOR_LENGTH as u16;
 const REQUEST_TYPE_STANDARD_DEVICE_IN: u8 = 0x80;
 const REQUEST_TYPE_STANDARD_DEVICE_OUT: u8 = 0x00;
+const REQUEST_TYPE_STANDARD_ENDPOINT_IN: u8 = 0x82;
+const REQUEST_TYPE_STANDARD_ENDPOINT_OUT: u8 = 0x02;
+
+const fn endpoint_address(index: u16) -> Option<(Endpoint, EndpointDirection)> {
+    if index & 0xff70 != 0 {
+        return None;
+    }
+    let endpoint = Endpoint((index & 0x0f) as u8);
+    let direction = if index & 0x80 == 0 {
+        EndpointDirection::Out
+    } else {
+        EndpointDirection::In
+    };
+    Some((endpoint, direction))
+}
 
 /// Routes full-speed host packets to one addressed device and its configured endpoints.
 ///
 /// OUT and SETUP tokens are paired with the following DATA packet. IN tokens return queued endpoint
 /// data or NAK/STALL, and a later host ACK retires the pending IN packet. It serves one configured
 /// device descriptor and one configuration descriptor, plus SET_ADDRESS and configuration requests.
-/// An unaddressed token gets no response; strings, class requests and bus reset are not modeled.
+/// An unaddressed token gets no response. Endpoint status and halt-feature control requests are
+/// modeled; strings, class requests and bus reset are not.
 pub struct FullSpeedDevice {
     address: Address,
     endpoints: Vec<ConfiguredEndpoint>,
@@ -1303,7 +1336,7 @@ impl FullSpeedDevice {
             })?
             .acknowledge_in_packet(handshake)?;
         if number == CONTROL_ENDPOINT {
-            self.finish_control_in_acknowledgement();
+            self.finish_control_in_acknowledgement()?;
         }
         Ok(())
     }
@@ -1341,6 +1374,51 @@ impl FullSpeedDevice {
                 }
                 let address = Address(request.value().to_le_bytes()[0]);
                 self.queue_control_status_in(Some(ControlStatusAction::SetAddress(address)))
+            }
+            (REQUEST_TYPE_STANDARD_ENDPOINT_IN, REQUEST_GET_STATUS) => {
+                let Some((endpoint, direction)) = endpoint_address(request.index()) else {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                };
+                if request.value() != 0 || request.length() != 2 {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                }
+                let halted = if endpoint == CONTROL_ENDPOINT {
+                    false
+                } else if let Some(configured) = self.endpoint(endpoint, direction) {
+                    configured.halted
+                } else {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                };
+                self.queue_control_in(&[u8::from(halted), 0], usize::from(request.length()))
+            }
+            (REQUEST_TYPE_STANDARD_ENDPOINT_OUT, REQUEST_CLEAR_FEATURE | REQUEST_SET_FEATURE) => {
+                let Some((endpoint, direction)) = endpoint_address(request.index()) else {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                };
+                if request.value() != FEATURE_ENDPOINT_HALT || request.length() != 0 {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                }
+                if endpoint == CONTROL_ENDPOINT || self.endpoint(endpoint, direction).is_none() {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                }
+                let action = if request.request() == REQUEST_SET_FEATURE {
+                    ControlStatusAction::SetEndpointHalt {
+                        endpoint,
+                        direction,
+                    }
+                } else {
+                    ControlStatusAction::ClearEndpointHalt {
+                        endpoint,
+                        direction,
+                    }
+                };
+                self.queue_control_status_in(Some(action))
             }
             (REQUEST_TYPE_STANDARD_DEVICE_IN, REQUEST_GET_CONFIGURATION)
                 if request.value() == 0 && request.index() == 0 =>
@@ -1424,7 +1502,7 @@ impl FullSpeedDevice {
         self.control_transfer = ControlTransferState::Idle;
     }
 
-    const fn finish_control_in_acknowledgement(&mut self) {
+    fn finish_control_in_acknowledgement(&mut self) -> Result<(), DeviceError> {
         match self.control_transfer {
             ControlTransferState::DataIn { packets_remaining } if packets_remaining > 1 => {
                 self.control_transfer = ControlTransferState::DataIn {
@@ -1440,12 +1518,27 @@ impl FullSpeedDevice {
                     Some(ControlStatusAction::SetConfiguration(configuration)) => {
                         self.configuration = configuration;
                     }
+                    Some(ControlStatusAction::SetEndpointHalt {
+                        endpoint,
+                        direction,
+                    }) => self.set_endpoint_halted(endpoint, direction, true)?,
+                    Some(ControlStatusAction::ClearEndpointHalt {
+                        endpoint,
+                        direction,
+                    }) => self
+                        .endpoint_mut(endpoint, direction)
+                        .ok_or(DeviceError::EndpointNotConfigured {
+                            endpoint,
+                            direction,
+                        })?
+                        .clear_halt(),
                     None => {}
                 }
                 self.control_transfer = ControlTransferState::Idle;
             }
             ControlTransferState::Idle | ControlTransferState::StatusOut => {}
         }
+        Ok(())
     }
 
     fn endpoint(

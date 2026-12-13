@@ -214,6 +214,72 @@ fn send_setup(
     device.handle_packet(&UsbPacket::data(DataPid::Data0, setup.to_bytes().to_vec()))
 }
 
+fn assert_endpoint_status(device: &mut FullSpeedDevice, endpoint_address: u16, halted: bool) {
+    assert_eq!(
+        send_setup(device, 0, SetupPacket::new(0x82, 0, 0, endpoint_address, 2)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "GET_STATUS setup should be accepted"
+    );
+    let control_in = UsbPacket::token(TokenPid::In, 0, 0).expect("control IN token fields fit");
+    assert_eq!(
+        device.handle_packet(&control_in),
+        Ok(Some(UsbPacket::data(
+            DataPid::Data1,
+            vec![u8::from(halted), 0]
+        ))),
+        "GET_STATUS should report the selected endpoint halt bit"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "host should ACK the endpoint status data"
+    );
+    let control_out = UsbPacket::token(TokenPid::Out, 0, 0).expect("control OUT token fields fit");
+    assert_eq!(device.handle_packet(&control_out), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data1, Vec::new())),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "host should complete the GET_STATUS status stage"
+    );
+}
+
+fn complete_endpoint_feature(device: &mut FullSpeedDevice, request: u8, endpoint_address: u16) {
+    assert_eq!(
+        send_setup(
+            device,
+            0,
+            SetupPacket::new(0x02, request, 0, endpoint_address, 0)
+        ),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "endpoint feature setup should be accepted"
+    );
+    let control_in = UsbPacket::token(TokenPid::In, 0, 0).expect("control IN token fields fit");
+    assert_eq!(
+        device.handle_packet(&control_in),
+        Ok(Some(UsbPacket::data(DataPid::Data1, Vec::new()))),
+        "endpoint feature request should return a zero-length status packet"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "feature change should commit after the status ACK"
+    );
+}
+
+fn assert_control_request_stalls(device: &mut FullSpeedDevice, setup: SetupPacket) {
+    assert_eq!(
+        send_setup(device, 0, setup),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "device should ACK the SETUP packet before rejecting an unsupported request"
+    );
+    let control_in = UsbPacket::token(TokenPid::In, 0, 0).expect("control IN token fields fit");
+    assert_eq!(
+        device.handle_packet(&control_in),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall))),
+        "invalid endpoint control request should stall"
+    );
+}
+
 fn line_states_from_bytes(bytes: &[u8]) -> Vec<LineState> {
     let mut bits = vec![false, false, false, false, false, false, false, true];
     for &byte in bytes {
@@ -1058,6 +1124,159 @@ fn configuration_requests_apply_after_status_and_report_current_value() {
         device.handle_packet(&UsbPacket::data(DataPid::Data1, Vec::new())),
         Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
     );
+}
+
+#[test]
+fn endpoint_get_status_reports_halt_for_each_direction() {
+    let mut device = enumerable_device();
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    device
+        .configure_endpoint(endpoint, EndpointDirection::Out, 64)
+        .expect("OUT endpoint is valid");
+    device
+        .configure_endpoint(endpoint, EndpointDirection::In, 64)
+        .expect("IN endpoint is valid");
+    device
+        .set_endpoint_halted(endpoint, EndpointDirection::Out, true)
+        .expect("OUT endpoint is configured");
+
+    assert_endpoint_status(&mut device, 1, true);
+    assert_endpoint_status(&mut device, 0x81, false);
+    assert_endpoint_status(&mut device, 0, false);
+    assert_endpoint_status(&mut device, 0x80, false);
+}
+
+#[test]
+fn endpoint_halt_features_wait_for_status_ack_and_clear_toggles() {
+    let mut device = enumerable_device();
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    device
+        .configure_endpoint(endpoint, EndpointDirection::Out, 64)
+        .expect("OUT endpoint is valid");
+    device
+        .configure_endpoint(endpoint, EndpointDirection::In, 64)
+        .expect("IN endpoint is valid");
+    let endpoint_out = UsbPacket::token(TokenPid::Out, 0, 1).expect("OUT token fields fit");
+    let endpoint_in = UsbPacket::token(TokenPid::In, 0, 1).expect("IN token fields fit");
+
+    assert_eq!(device.handle_packet(&endpoint_out), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, vec![0x10])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    assert_eq!(
+        send_setup(&mut device, 0, SetupPacket::new(0x02, 3, 0, 1, 0)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    let control_in = UsbPacket::token(TokenPid::In, 0, 0).expect("control IN token fields fit");
+    assert_eq!(
+        device.handle_packet(&control_in),
+        Ok(Some(UsbPacket::data(DataPid::Data1, Vec::new())))
+    );
+    assert_endpoint_status(&mut device, 1, false);
+    complete_endpoint_feature(&mut device, 3, 1);
+    assert_endpoint_status(&mut device, 1, true);
+    assert_eq!(device.handle_packet(&endpoint_out), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data1, vec![0x11])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall))),
+        "SET_FEATURE should halt the OUT endpoint after its status ACK"
+    );
+
+    assert_eq!(
+        send_setup(&mut device, 0, SetupPacket::new(0x02, 1, 0, 1, 0)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    assert_eq!(
+        device.handle_packet(&control_in),
+        Ok(Some(UsbPacket::data(DataPid::Data1, Vec::new())))
+    );
+    assert_endpoint_status(&mut device, 1, true);
+    complete_endpoint_feature(&mut device, 1, 1);
+    assert_endpoint_status(&mut device, 1, false);
+    assert_eq!(device.handle_packet(&endpoint_out), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, vec![0x12])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "CLEAR_FEATURE should reset the OUT data toggle to DATA0"
+    );
+    assert_eq!(
+        device.received_out_payloads(endpoint),
+        Some(&[vec![0x10], vec![0x12]][..]),
+        "halted OUT data should not be delivered"
+    );
+
+    device
+        .queue_in_payload(endpoint, vec![0x20])
+        .expect("IN payload fits endpoint");
+    assert_eq!(
+        device.handle_packet(&endpoint_in),
+        Ok(Some(UsbPacket::data(DataPid::Data0, vec![0x20])))
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None)
+    );
+    assert_eq!(
+        send_setup(&mut device, 0, SetupPacket::new(0x02, 3, 0, 0x81, 0)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    assert_eq!(
+        device.handle_packet(&control_in),
+        Ok(Some(UsbPacket::data(DataPid::Data1, Vec::new())))
+    );
+    assert_endpoint_status(&mut device, 0x81, false);
+    complete_endpoint_feature(&mut device, 3, 0x81);
+    assert_endpoint_status(&mut device, 0x81, true);
+    device
+        .queue_in_payload(endpoint, vec![0x21])
+        .expect("IN payload fits endpoint");
+    assert_eq!(
+        device.handle_packet(&endpoint_in),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall)))
+    );
+
+    assert_eq!(
+        send_setup(&mut device, 0, SetupPacket::new(0x02, 1, 0, 0x81, 0)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    assert_eq!(
+        device.handle_packet(&control_in),
+        Ok(Some(UsbPacket::data(DataPid::Data1, Vec::new())))
+    );
+    assert_endpoint_status(&mut device, 0x81, true);
+    complete_endpoint_feature(&mut device, 1, 0x81);
+    assert_endpoint_status(&mut device, 0x81, false);
+    assert_eq!(
+        device.handle_packet(&endpoint_in),
+        Ok(Some(UsbPacket::data(DataPid::Data0, vec![0x21]))),
+        "CLEAR_FEATURE should reset the IN data toggle to DATA0"
+    );
+}
+
+#[test]
+fn malformed_endpoint_standard_requests_stall() {
+    let mut device = enumerable_device();
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    device
+        .configure_endpoint(endpoint, EndpointDirection::Out, 64)
+        .expect("OUT endpoint is valid");
+    let invalid_requests = [
+        SetupPacket::new(0x80, 0, 0, 1, 2),
+        SetupPacket::new(0x82, 0, 1, 1, 2),
+        SetupPacket::new(0x82, 0, 0, 1, 1),
+        SetupPacket::new(0x82, 0, 0, 0x11, 2),
+        SetupPacket::new(0x82, 0, 0, 0x0101, 2),
+        SetupPacket::new(0x82, 0, 0, 2, 2),
+        SetupPacket::new(0x02, 3, 1, 1, 0),
+        SetupPacket::new(0x02, 3, 0, 1, 1),
+        SetupPacket::new(0x02, 3, 0, 0x11, 0),
+        SetupPacket::new(0x02, 3, 0, 0, 0),
+        SetupPacket::new(0x02, 3, 0, 2, 0),
+    ];
+    for request in invalid_requests {
+        assert_control_request_stalls(&mut device, request);
+    }
 }
 
 #[test]
