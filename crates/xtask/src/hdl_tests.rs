@@ -62,7 +62,7 @@ fn compile(root: &Path, top: &str, output: &Path) -> Command {
             "-g2012",
             "-Wall",
             "-c",
-            "scripts/timescale.f",
+            "systemverilog/tools/timescale.f",
             "-s",
             top,
             "-o",

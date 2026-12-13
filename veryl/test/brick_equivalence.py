@@ -94,7 +94,7 @@ def compile_design(design: Path, work: Path, label: str) -> Path:
     run(
         [
             "iverilog", "-g2012", "-s", "tb_brick_equivalence", "-o", binary,
-            ROOT / "scripts/timeunit.sv", *sources, TESTBENCH,
+            ROOT / "systemverilog/tools/timeunit.sv", *sources, TESTBENCH,
             ROOT / "systemverilog/testbench/macro/RM_IHPSG13_1P_64x16_c2_sim.sv",
         ],
         ROOT,

@@ -69,13 +69,13 @@ impl Check<'_> {
         let mut command = Command::new("iverilog");
         command
             .current_dir(self.root)
-            .args(["-g2012", "-Wall", "-c", "scripts/timescale.f", "-s"])
+            .args(["-g2012", "-Wall", "-c", "systemverilog/tools/timescale.f", "-s"])
             .arg(top)
             .arg("-o")
             .arg(&binary)
             .args(options);
         if pdk {
-            command.args(["-DFUNCTIONAL", "scripts/timeunit.sv"]);
+            command.args(["-DFUNCTIONAL", "systemverilog/tools/timeunit.sv"]);
         }
         command.args(files).arg(bench);
         if pdk {
@@ -126,6 +126,16 @@ fn pass_line(bytes: &[u8]) -> bool {
     bytes
         .split(|&byte| byte == b'\n')
         .any(|line| line == b"PASS")
+}
+
+/// Returns the output without its `PASS` line, so a testbench's own verdict is not compared as trace.
+fn without_pass_line(bytes: &[u8]) -> Vec<u8> {
+    bytes
+        .split_inclusive(|&byte| byte == b'\n')
+        .filter(|line| *line != b"PASS\n" && *line != b"PASS")
+        .flatten()
+        .copied()
+        .collect()
 }
 
 struct Benches {
@@ -442,13 +452,7 @@ fn examples(
                     "events testbench did not print PASS for {name}:\n{}",
                     String::from_utf8_lossy(&events.stdout)
                 );
-                events.stdout = events
-                    .stdout
-                    .split_inclusive(|&byte| byte == b'\n')
-                    .filter(|line| *line != b"PASS\n" && *line != b"PASS")
-                    .flatten()
-                    .copied()
-                    .collect();
+                events.stdout = without_pass_line(&events.stdout);
                 results.trace(
                     &format!("32-bit CPU events {name}"),
                     (&expected.stdout, &expected.stderr),
@@ -461,17 +465,24 @@ fn examples(
             } else {
                 let core = model(check.root, rust, &[], &hex, cycles, pins)?;
                 let cpu32 = model(check.root, rust, &["--slices", "8"], &hex, cycles, pins)?;
-                for (label, binary, expected) in [
-                    ("core", &benches.core, &core),
-                    ("32-bit CPU", &benches.cpu32, &cpu32),
-                ] {
-                    let actual = check.sim(binary, &padded_args)?;
-                    results.trace(
-                        &format!("{label} {name}"),
-                        (&expected.stdout, &expected.stderr),
-                        &actual,
-                    );
-                }
+                let mut core_run = check.sim(&benches.core, &padded_args)?;
+                ensure!(
+                    pass_line(&core_run.stdout),
+                    "core testbench did not print PASS for {name}:\n{}",
+                    String::from_utf8_lossy(&core_run.stdout)
+                );
+                core_run.stdout = without_pass_line(&core_run.stdout);
+                results.trace(
+                    &format!("core {name}"),
+                    (&core.stdout, &core.stderr),
+                    &core_run,
+                );
+                let cpu32_run = check.sim(&benches.cpu32, &padded_args)?;
+                results.trace(
+                    &format!("32-bit CPU {name}"),
+                    (&cpu32.stdout, &cpu32.stderr),
+                    &cpu32_run,
+                );
                 let tt = check.sim(&benches.tt, &padded_args)?;
                 results.trace(&format!("Tiny Tapeout {name}"), (&cpu32.stdout, b""), &tt);
             }

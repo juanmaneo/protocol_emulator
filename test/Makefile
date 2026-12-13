@@ -66,7 +66,7 @@ sram-pdk:
 	$(MAKE) sim SIM_BUILD=sim_build/sram_pdk TOPLEVEL=$(SRAM_TOP) COCOTB_TEST_MODULES=test_sram_macro COCOTB_RESULTS_FILE=results_sram_pdk.xml VERILOG_SOURCES="$(SRAM_PDK_FILES) tb_sram_macro.sv"
 
 wrapper-pdk:
-	$(MAKE) sim SIM_BUILD=sim_build/pdk_wrapper COCOTB_RESULTS_FILE=results_pdk_wrapper.xml VERILOG_SOURCES="../scripts/timeunit.sv $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES)) $(SRAM_PDK_FILES) tb.v"
+	$(MAKE) sim SIM_BUILD=sim_build/pdk_wrapper COCOTB_RESULTS_FILE=results_pdk_wrapper.xml VERILOG_SOURCES="../systemverilog/tools/timeunit.sv $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES)) $(SRAM_PDK_FILES) tb.v"
 
 all: sram
 ifeq (2,$(words $(SRAM_PDK_FILES)))

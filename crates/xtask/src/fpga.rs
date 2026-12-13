@@ -82,7 +82,7 @@ pub(crate) fn test(root: &Path) -> Result<()> {
         Command::new("iverilog")
             .current_dir(root)
             .args(["-g2012", "-Wall", "-c"])
-            .arg(root.join("scripts/timescale.f"))
+            .arg(root.join("systemverilog/tools/timescale.f"))
             .args(["-s", "tb_arty_a7_top", "-o"])
             .arg(out.join("tb_arty_a7_top.vvp"))
             .args(SOURCES.iter().map(|file| root.join(file)))

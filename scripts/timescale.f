@@ -1,1 +1,0 @@
-../systemverilog/tools/timescale.f

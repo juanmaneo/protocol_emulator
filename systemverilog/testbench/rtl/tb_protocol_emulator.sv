@@ -128,6 +128,7 @@ module tb_protocol_emulator;
       $display("%0d %c%c %c%c", cyc, hex_digit({2'b00, pc[5:4]}), hex_digit(pc[3:0]),
                hex_digit(pins_out[7:4]), hex_digit(pins_out[3:0]));
     end
+    $display("PASS");
     $finish(0);
   end
 endmodule
