@@ -42,7 +42,7 @@ for how to run the flow.
 
 ## Protocols
 
-- Full-Speed packet-level host/device support exists. Firmware can be generated for supported packets when the unrolled image fits 64 words; runtime-variable transfers and packet reception remain open. SOF cadence and electrical timing/compliance are not modeled.
+- Full-Speed packet-level host/device support includes bulk multi-packet transfers. Generated CPU programs still only send fixed packets when their unrolled image fits 64 words; runtime-variable CPU firmware and pin-sampled packet reception remain open. SOF cadence and electrical timing/compliance are not modeled.
 - USB 2.0 High-Speed negotiation, timing and PHY behavior are unimplemented. USB 3.x/USB4 software contains coding primitives, not complete links: ordered-set handling, link training/state, physical signaling, USB4 routing and USB3/PCIe/DisplayPort tunneling remain open. These paths do not run at line rate on the 96 MHz CPU ([protocols](protocols.md)).
 - ULPI/eFPGA feasibility and the brick's clock/floorplan targets need re-evaluation against the current architecture.
 

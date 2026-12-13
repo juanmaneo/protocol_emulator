@@ -6,11 +6,11 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use protocol_emulator::usb::{
-    Address, ControlRequestError, DataPid, DeviceError, Endpoint, EndpointDirection, EndpointError,
-    EndpointTransferType, EnumerationError, FrameNumber, FullSpeedDevice, FullSpeedEndpoint,
-    FullSpeedHost, FullSpeedPacketBus, HandshakePid, HostTransactionResponse,
-    InterruptTransferError, IsochronousTransferError, LineState, SetupPacket, SetupPacketError,
-    StandardRequestError, StartOfFrameError, TokenPid, UsbPacket,
+    Address, BulkTransferError, ControlRequestError, DataPid, DeviceError, Endpoint,
+    EndpointDirection, EndpointError, EndpointTransferType, EnumerationError, FrameNumber,
+    FullSpeedDevice, FullSpeedEndpoint, FullSpeedHost, FullSpeedPacketBus, HandshakePid,
+    HostTransactionResponse, InterruptTransferError, IsochronousTransferError, LineState,
+    SetupPacket, SetupPacketError, StandardRequestError, StartOfFrameError, TokenPid, UsbPacket,
 };
 use std::collections::VecDeque;
 use std::error::Error;
@@ -224,6 +224,25 @@ fn enumerable_device() -> FullSpeedDevice {
     device
         .configure_descriptors(device_descriptor(), configuration_descriptor())
         .expect("descriptors match the control endpoint");
+    device
+}
+
+fn bulk_duplex_device() -> FullSpeedDevice {
+    let configuration = configuration_with_descriptors(
+        1,
+        &[
+            9, 4, 0, 0, 2, 0xff, 0, 0, 0, 7, 5, 0x81, 2, 8, 0, 0, 7, 5, 0x01, 2, 8, 0, 0,
+        ],
+    );
+    let mut device = enumerable_device();
+    device
+        .configure_descriptors(device_descriptor(), configuration)
+        .expect("bulk endpoint descriptors are valid");
+    for direction in [EndpointDirection::In, EndpointDirection::Out] {
+        device
+            .configure_endpoint(Endpoint::new(1).expect("bulk endpoint fits"), direction, 8)
+            .expect("bulk endpoint is valid");
+    }
     device
 }
 
@@ -866,6 +885,265 @@ fn packet_level_host_tracks_out_toggles_and_device_handshakes() {
     assert_eq!(
         device.received_out_payloads(endpoint),
         Some(&[vec![0x12], vec![0x34]][..])
+    );
+}
+
+#[test]
+fn host_sends_bulk_out_in_maximum_packets_and_a_zero_length_packet() {
+    let mut device = bulk_duplex_device();
+    let mut host = FullSpeedHost::new();
+    let address = Address::new(5).expect("assigned address fits");
+    host.enumerate(&mut device, address)
+        .expect("bulk device enumerates");
+    let endpoint = Endpoint::new(1).expect("bulk endpoint fits");
+    let payload = (0..17).collect::<Vec<u8>>();
+
+    host.send_bulk_out(
+        &mut device,
+        address,
+        endpoint,
+        &payload,
+        NonZeroUsize::new(2).expect("retry count is nonzero"),
+    )
+    .expect("bulk OUT transfer is acknowledged");
+    host.send_bulk_out(
+        &mut device,
+        address,
+        endpoint,
+        &[],
+        NonZeroUsize::new(2).expect("retry count is nonzero"),
+    )
+    .expect("zero-length bulk OUT transfer is acknowledged");
+    assert_eq!(
+        device.received_out_payloads(endpoint),
+        Some(
+            &[
+                payload[..8].to_vec(),
+                payload[8..16].to_vec(),
+                payload[16..].to_vec(),
+                vec![]
+            ][..]
+        )
+    );
+}
+
+#[test]
+fn host_receives_bulk_in_through_short_packets_or_the_requested_length() {
+    let mut device = bulk_duplex_device();
+    let mut host = FullSpeedHost::new();
+    let address = Address::new(5).expect("assigned address fits");
+    host.enumerate(&mut device, address)
+        .expect("bulk device enumerates");
+    let endpoint = Endpoint::new(1).expect("bulk endpoint fits");
+    for payload in [vec![0xA5; 8], vec![0x5A; 8], vec![0x11; 2]] {
+        device
+            .queue_in_payload(endpoint, payload)
+            .expect("IN packet fits endpoint");
+    }
+    assert_eq!(
+        host.receive_bulk_in(
+            &mut device,
+            address,
+            endpoint,
+            64,
+            NonZeroUsize::new(2).expect("retry count is nonzero"),
+        ),
+        Ok([vec![0xA5; 8], vec![0x5A; 8], vec![0x11; 2]].concat())
+    );
+
+    for payload in [vec![0x22; 8], vec![0x33; 8]] {
+        device
+            .queue_in_payload(endpoint, payload)
+            .expect("IN packet fits endpoint");
+    }
+    assert_eq!(
+        host.receive_bulk_in(
+            &mut device,
+            address,
+            endpoint,
+            16,
+            NonZeroUsize::new(2).expect("retry count is nonzero"),
+        ),
+        Ok([vec![0x22; 8], vec![0x33; 8]].concat())
+    );
+    assert_eq!(
+        host.receive_in(&mut device, address, endpoint),
+        Ok(HostTransactionResponse::Nak),
+        "a full requested length ends without polling for an extra packet"
+    );
+}
+
+#[test]
+fn host_bulk_transfers_check_endpoint_type_and_response_limits() {
+    let address = Address::new(5).expect("assigned address fits");
+    let bulk_endpoint = Endpoint::new(1).expect("bulk endpoint fits");
+    let mut device = bulk_duplex_device();
+    let mut host = FullSpeedHost::new();
+    assert!(matches!(
+        host.send_bulk_out(&mut device, address, bulk_endpoint, &[1], NonZeroUsize::MIN),
+        Err(BulkTransferError::EndpointNotActive { .. })
+    ));
+    assert!(matches!(
+        host.receive_bulk_in(&mut device, address, bulk_endpoint, 8, NonZeroUsize::MIN),
+        Err(BulkTransferError::EndpointNotActive { .. })
+    ));
+    host.enumerate(&mut device, address)
+        .expect("bulk device enumerates");
+    assert_eq!(
+        host.receive_bulk_in(&mut device, address, bulk_endpoint, 0, NonZeroUsize::MIN),
+        Ok(Vec::new()),
+        "a zero-length request does not poll the endpoint"
+    );
+    assert!(matches!(
+        host.receive_bulk_in(&mut device, address, bulk_endpoint, 8, NonZeroUsize::MIN),
+        Err(BulkTransferError::UnexpectedResponse(
+            HostTransactionResponse::Nak
+        ))
+    ));
+
+    device
+        .queue_in_payload(bulk_endpoint, vec![0xFF; 8])
+        .expect("IN packet fits endpoint");
+    device
+        .queue_in_payload(bulk_endpoint, vec![0xEE; 8])
+        .expect("IN packet fits endpoint");
+    assert_eq!(
+        host.receive_bulk_in(&mut device, address, bulk_endpoint, 10, NonZeroUsize::MIN),
+        Err(BulkTransferError::ResponseTooLong {
+            expected: 10,
+            actual: 16,
+        })
+    );
+    device
+        .set_endpoint_halted(bulk_endpoint, EndpointDirection::Out, true)
+        .expect("bulk OUT endpoint is configured");
+    assert_eq!(
+        host.send_bulk_out(&mut device, address, bulk_endpoint, &[1], NonZeroUsize::MIN),
+        Err(BulkTransferError::UnexpectedResponse(
+            HostTransactionResponse::Stall
+        ))
+    );
+
+    let mut interrupt_device = interrupt_device();
+    let mut interrupt_host = FullSpeedHost::new();
+    interrupt_host
+        .enumerate(&mut interrupt_device, address)
+        .expect("interrupt device enumerates");
+    assert!(matches!(
+        interrupt_host.receive_bulk_in(
+            &mut interrupt_device,
+            address,
+            Endpoint::new(1).expect("interrupt endpoint fits"),
+            8,
+            NonZeroUsize::MIN
+        ),
+        Err(BulkTransferError::NotBulkEndpoint {
+            direction: EndpointDirection::In,
+            ..
+        })
+    ));
+    assert!(matches!(
+        interrupt_host.send_bulk_out(
+            &mut interrupt_device,
+            address,
+            Endpoint::new(2).expect("interrupt endpoint fits"),
+            &[1],
+            NonZeroUsize::MIN
+        ),
+        Err(BulkTransferError::NotBulkEndpoint {
+            direction: EndpointDirection::Out,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn bulk_in_skips_duplicate_packets_and_rejects_oversized_packet_data() {
+    let address = Address::new(5).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("bulk endpoint fits");
+    let mut device = bulk_duplex_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("bulk device enumerates");
+
+    let mut duplicate_bus = ScriptedBus::default();
+    duplicate_bus.in_data_acknowledged(DataPid::Data0, vec![0xA5; 8]);
+    duplicate_bus.in_data_acknowledged(DataPid::Data0, vec![0xA5; 8]);
+    duplicate_bus.in_data_acknowledged(DataPid::Data1, vec![0x5A; 8]);
+    assert_eq!(
+        host.receive_bulk_in(&mut duplicate_bus, address, endpoint, 16, NonZeroUsize::MIN,),
+        Ok([vec![0xA5; 8], vec![0x5A; 8]].concat())
+    );
+
+    let mut duplicate_limit_device = bulk_duplex_device();
+    let mut duplicate_limit_host = FullSpeedHost::new();
+    duplicate_limit_host
+        .enumerate(&mut duplicate_limit_device, address)
+        .expect("bulk device enumerates");
+    let mut repeated_duplicate_bus = ScriptedBus::default();
+    repeated_duplicate_bus.in_data_acknowledged(DataPid::Data0, vec![0xA5; 8]);
+    repeated_duplicate_bus.in_data_acknowledged(DataPid::Data0, vec![0xA5; 8]);
+    repeated_duplicate_bus.in_data_acknowledged(DataPid::Data0, vec![0xA5; 8]);
+    assert_eq!(
+        duplicate_limit_host.receive_bulk_in(
+            &mut repeated_duplicate_bus,
+            address,
+            endpoint,
+            16,
+            NonZeroUsize::MIN,
+        ),
+        Err(BulkTransferError::UnexpectedResponse(
+            HostTransactionResponse::DuplicateData
+        ))
+    );
+
+    let mut oversized_bus = ScriptedBus::default();
+    oversized_bus.in_data_acknowledged(DataPid::Data0, vec![0xFF; 9]);
+    assert_eq!(
+        host.receive_bulk_in(&mut oversized_bus, address, endpoint, 16, NonZeroUsize::MIN,),
+        Err(BulkTransferError::PacketTooLarge {
+            length: 9,
+            maximum: 8,
+        })
+    );
+}
+
+#[test]
+fn bulk_out_propagates_unacknowledged_and_transport_failures() {
+    let address = Address::new(5).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("bulk endpoint fits");
+    let mut device = bulk_duplex_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("bulk device enumerates");
+
+    let mut unacknowledged_bus = ScriptedBus::default();
+    unacknowledged_bus.respond(None);
+    unacknowledged_bus.respond(None);
+    assert_eq!(
+        host.send_bulk_out(
+            &mut unacknowledged_bus,
+            address,
+            endpoint,
+            &[0xA5],
+            NonZeroUsize::MIN,
+        ),
+        Err(BulkTransferError::UnexpectedResponse(
+            HostTransactionResponse::NoResponse
+        ))
+    );
+
+    let mut failed_bus = ScriptedBus::default();
+    failed_bus.fail();
+    assert_eq!(
+        host.send_bulk_out(
+            &mut failed_bus,
+            address,
+            endpoint,
+            &[0xA5],
+            NonZeroUsize::MIN,
+        ),
+        Err(BulkTransferError::Bus(ScriptedBusError))
     );
 }
 

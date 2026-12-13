@@ -2822,6 +2822,36 @@ pub enum InterruptTransferError<E: std::error::Error + 'static> {
     Bus(#[from] E),
 }
 
+/// Reports a failed full-speed bulk transfer.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum BulkTransferError<E: std::error::Error + 'static> {
+    /// The endpoint is not active in the selected configuration and alternate setting.
+    #[error("USB endpoint {endpoint:?} {direction:?} is not active")]
+    EndpointNotActive {
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    },
+    /// The active endpoint is not a bulk endpoint.
+    #[error("USB endpoint {endpoint:?} {direction:?} is not a bulk endpoint")]
+    NotBulkEndpoint {
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    },
+    /// An IN data packet is larger than the endpoint's advertised maximum packet size.
+    #[error("USB bulk IN packet length {length} exceeds endpoint maximum {maximum}")]
+    PacketTooLarge { length: usize, maximum: usize },
+    /// An IN packet would exceed the transfer's caller-supplied maximum length.
+    #[error("USB bulk IN transfer expected at most {expected} bytes but received {actual}")]
+    ResponseTooLong { expected: usize, actual: usize },
+    /// A packet did not receive the expected bulk handshake or data response.
+    #[error("USB bulk transfer received an unexpected response: {0:?}")]
+    UnexpectedResponse(HostTransactionResponse),
+    /// The packet transport failed.
+    #[error(transparent)]
+    Bus(#[from] E),
+}
+
 /// Reports an invalid endpoint or transport failure while scheduling an isochronous transfer.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -4227,6 +4257,142 @@ impl FullSpeedHost {
             }),
             response => Err(ControlRequestError::UnexpectedResponse(response)),
         }
+    }
+
+    /// Sends a bulk OUT transfer as DATA packets no larger than the endpoint maximum.
+    ///
+    /// The host waits for ACK for every packet and advances DATA0/DATA1 after each acknowledged
+    /// packet. An empty payload is sent as a zero-length DATA packet. `attempts` bounds retries when
+    /// the device does not respond; NAK, STALL and other unexpected responses are returned as errors.
+    ///
+    /// # Errors
+    /// Returns [`BulkTransferError::EndpointNotActive`] or [`BulkTransferError::NotBulkEndpoint`]
+    /// if the endpoint is unavailable or is not bulk, [`BulkTransferError::UnexpectedResponse`] if
+    /// a packet is not acknowledged, or [`BulkTransferError::Bus`] if the transport fails.
+    pub fn send_bulk_out<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        endpoint: Endpoint,
+        payload: &[u8],
+        attempts: NonZeroUsize,
+    ) -> Result<(), BulkTransferError<B::Error>> {
+        let Some(descriptor) = self.endpoint_descriptor(address, endpoint, EndpointDirection::Out)
+        else {
+            return Err(BulkTransferError::EndpointNotActive {
+                endpoint,
+                direction: EndpointDirection::Out,
+            });
+        };
+        if descriptor.transfer_type() != EndpointTransferType::Bulk {
+            return Err(BulkTransferError::NotBulkEndpoint {
+                endpoint,
+                direction: EndpointDirection::Out,
+            });
+        }
+
+        let maximum_packet_size = usize::from(descriptor.maximum_packet_size());
+        if payload.is_empty() {
+            let response =
+                self.send_out_with_retries(bus, address, endpoint, Vec::new(), attempts)?;
+            return Self::require_bulk_out_acknowledgement(response);
+        }
+        for packet_payload in payload.chunks(maximum_packet_size) {
+            let response = self.send_out_with_retries(
+                bus,
+                address,
+                endpoint,
+                packet_payload.to_vec(),
+                attempts,
+            )?;
+            Self::require_bulk_out_acknowledgement(response)?;
+        }
+        Ok(())
+    }
+
+    fn require_bulk_out_acknowledgement<E: std::error::Error + 'static>(
+        response: HostTransactionResponse,
+    ) -> Result<(), BulkTransferError<E>> {
+        match response {
+            HostTransactionResponse::Acknowledged => Ok(()),
+            response => Err(BulkTransferError::UnexpectedResponse(response)),
+        }
+    }
+
+    /// Receives bulk IN packets until a short packet or `maximum_length` bytes have arrived.
+    ///
+    /// Non-isochronous packets are ACKed by [`Self::receive_in`]. A zero-length packet ends the
+    /// transfer; a full-sized final packet does not require an extra poll once the requested maximum
+    /// is reached. `attempts` bounds retries when a device does not respond and duplicate DATA
+    /// packets suppressed after a lost ACK. NAK and STALL are returned as errors rather than polled
+    /// again because this packet API does not model frame timing.
+    ///
+    /// # Errors
+    /// Returns [`BulkTransferError::EndpointNotActive`] or [`BulkTransferError::NotBulkEndpoint`]
+    /// if the endpoint is unavailable or is not bulk, [`BulkTransferError::PacketTooLarge`] for an
+    /// oversized packet, [`BulkTransferError::ResponseTooLong`] if a packet exceeds the requested
+    /// maximum, [`BulkTransferError::UnexpectedResponse`] for NAK, STALL, no response or invalid
+    /// packet ordering, or [`BulkTransferError::Bus`] if the transport fails.
+    pub fn receive_bulk_in<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        endpoint: Endpoint,
+        maximum_length: usize,
+        attempts: NonZeroUsize,
+    ) -> Result<Vec<u8>, BulkTransferError<B::Error>> {
+        let Some(descriptor) = self.endpoint_descriptor(address, endpoint, EndpointDirection::In)
+        else {
+            return Err(BulkTransferError::EndpointNotActive {
+                endpoint,
+                direction: EndpointDirection::In,
+            });
+        };
+        if descriptor.transfer_type() != EndpointTransferType::Bulk {
+            return Err(BulkTransferError::NotBulkEndpoint {
+                endpoint,
+                direction: EndpointDirection::In,
+            });
+        }
+
+        let maximum_packet_size = usize::from(descriptor.maximum_packet_size());
+        let mut payload = Vec::new();
+        let mut duplicate_packets = 0_usize;
+        while payload.len() < maximum_length {
+            match self.receive_in_with_retries(bus, address, endpoint, attempts)? {
+                HostTransactionResponse::Data(packet_payload) => {
+                    if packet_payload.len() > maximum_packet_size {
+                        return Err(BulkTransferError::PacketTooLarge {
+                            length: packet_payload.len(),
+                            maximum: maximum_packet_size,
+                        });
+                    }
+                    let available = maximum_length - payload.len();
+                    if packet_payload.len() > available {
+                        return Err(BulkTransferError::ResponseTooLong {
+                            expected: maximum_length,
+                            actual: payload.len().saturating_add(packet_payload.len()),
+                        });
+                    }
+                    let is_short_packet = packet_payload.len() < maximum_packet_size;
+                    payload.extend(packet_payload);
+                    duplicate_packets = 0;
+                    if is_short_packet || payload.len() == maximum_length {
+                        return Ok(payload);
+                    }
+                }
+                HostTransactionResponse::DuplicateData => {
+                    duplicate_packets = duplicate_packets.saturating_add(1);
+                    if duplicate_packets > attempts.get() {
+                        return Err(BulkTransferError::UnexpectedResponse(
+                            HostTransactionResponse::DuplicateData,
+                        ));
+                    }
+                }
+                response => return Err(BulkTransferError::UnexpectedResponse(response)),
+            }
+        }
+        Ok(payload)
     }
 
     /// Sends an OUT token followed by the endpoint's next DATA packet.
