@@ -1,8 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 //! Builds USB 1.x and USB 2.0 packet waveforms and models packet-level USB transactions.
-//! Full-Speed host/device transfers and High-Speed bulk OUT endpoint flow control are modeled, but
-//! electrical PHY behavior, receiver sampling tolerance, bus timing, and link negotiation are not.
+//! Full-Speed host/device transfers and packet-level High-Speed bulk OUT endpoint behavior are
+//! modeled, but electrical PHY behavior, receiver sampling tolerance, bus timing, and link negotiation
+//! are not.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
@@ -302,7 +303,7 @@ enum PacketKind {
 }
 
 impl UsbPacket {
-    /// Creates an OUT, IN or SETUP token packet.
+    /// Creates an OUT, IN, SETUP or High-Speed PING token packet.
     ///
     /// # Errors
     /// Returns an error if `address` or `endpoint` is outside its USB field width.

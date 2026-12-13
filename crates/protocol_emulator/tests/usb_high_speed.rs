@@ -6,12 +6,17 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use protocol_emulator::usb::high_speed::{
-    HIGH_SPEED_BULK_MAX_PACKET_SIZE, HighSpeedBulkOutEndpoint, HighSpeedBulkOutError,
+    HIGH_SPEED_BULK_MAX_PACKET_SIZE, HighSpeedBulkOutDevice, HighSpeedBulkOutDeviceError,
+    HighSpeedBulkOutEndpoint, HighSpeedBulkOutError,
 };
 use protocol_emulator::usb::{DataPid, HandshakePid, TokenPid, UsbPacket};
 
+fn token(pid: TokenPid, address: u8, endpoint: u8) -> UsbPacket {
+    UsbPacket::token(pid, address, endpoint).expect("valid token fields")
+}
+
 fn ping() -> UsbPacket {
-    UsbPacket::token(TokenPid::Ping, 3, 2).expect("valid PING token fields")
+    token(TokenPid::Ping, 3, 2)
 }
 
 const fn data(pid: DataPid, payload: Vec<u8>) -> UsbPacket {
@@ -177,5 +182,161 @@ fn endpoint_rejects_wrong_packet_kinds_unsupported_pids_and_oversized_data() {
             maximum: HIGH_SPEED_BULK_MAX_PACKET_SIZE,
         }),
         "payloads larger than the High-Speed bulk limit are rejected"
+    );
+}
+
+#[test]
+fn device_validates_its_address_endpoint_and_buffer_capacity() {
+    assert_eq!(
+        HighSpeedBulkOutDevice::new(128, 2, 1).err(),
+        Some(HighSpeedBulkOutDeviceError::Packet(
+            protocol_emulator::usb::PacketError::AddressOutOfRange(128)
+        )),
+        "device addresses must fit the seven-bit token field"
+    );
+    assert_eq!(
+        HighSpeedBulkOutDevice::new(7, 16, 1).err(),
+        Some(HighSpeedBulkOutDeviceError::Packet(
+            protocol_emulator::usb::PacketError::EndpointOutOfRange(16)
+        )),
+        "endpoint numbers must fit the four-bit token field"
+    );
+    assert_eq!(
+        HighSpeedBulkOutDevice::new(7, 2, 0).err(),
+        Some(HighSpeedBulkOutDeviceError::Endpoint(
+            HighSpeedBulkOutError::InvalidBufferCapacity
+        )),
+        "the device requires receive-buffer capacity"
+    );
+}
+
+#[test]
+fn device_pairs_out_tokens_and_data_and_handles_ping_readiness() {
+    let mut device = HighSpeedBulkOutDevice::new(7, 2, 1).expect("valid endpoint configuration");
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Out, 8, 2)),
+        Ok(None),
+        "the device ignores an OUT token addressed elsewhere"
+    );
+    assert_eq!(
+        device.handle_packet(&data(DataPid::Data0, vec![0xA5])),
+        Err(HighSpeedBulkOutDeviceError::DataWithoutOutToken),
+        "data without a matching OUT token is rejected"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Ping, 7, 3)),
+        Ok(None),
+        "the device ignores PING for another endpoint"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Ping, 7, 2)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "the addressed PING reports that the endpoint is ready"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Out, 7, 2)),
+        Ok(None),
+        "an OUT token waits for its DATA packet"
+    );
+    assert_eq!(
+        device.handle_packet(&data(DataPid::Data0, vec![0xA5])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Nyet))),
+        "the accepted packet fills the buffer and returns NYET"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Ping, 7, 2)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Nak))),
+        "PING reports that the endpoint buffer is full"
+    );
+    assert_eq!(device.handle_packet(&token(TokenPid::Out, 7, 2)), Ok(None));
+    assert_eq!(
+        device.handle_packet(&data(DataPid::Data0, vec![0xA5])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "a retry of the accepted packet is acknowledged"
+    );
+    assert_eq!(device.buffered_packet_count(), 1);
+    assert_eq!(device.pop_received_payload(), Some(vec![0xA5]));
+}
+
+#[test]
+fn device_stalls_ping_and_out_data_when_halted() {
+    let mut device = HighSpeedBulkOutDevice::new(7, 2, 1).expect("valid endpoint configuration");
+    device.set_halted(true);
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Ping, 7, 2)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall))),
+        "a halted endpoint responds to PING with STALL"
+    );
+    assert_eq!(device.handle_packet(&token(TokenPid::Out, 7, 2)), Ok(None));
+    assert_eq!(
+        device.handle_packet(&data(DataPid::Data0, vec![0xA5])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall))),
+        "a halted endpoint responds to OUT data with STALL"
+    );
+    device.set_halted(false);
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Ping, 7, 2)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "clearing halt restores readiness"
+    );
+}
+
+#[test]
+fn device_ignores_unhandled_packets_and_cancels_an_incomplete_out_transaction() {
+    let mut device = HighSpeedBulkOutDevice::new(7, 2, 1).expect("valid endpoint configuration");
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 2)),
+        Ok(None),
+        "this OUT-only device does not respond to IN tokens"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Setup, 7, 2)),
+        Ok(None),
+        "this bulk endpoint does not respond to SETUP tokens"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::sof(1).expect("valid frame")),
+        Ok(None)
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None)
+    );
+    assert_eq!(device.handle_packet(&token(TokenPid::Out, 7, 2)), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::sof(2).expect("valid frame")),
+        Ok(None)
+    );
+    assert_eq!(
+        device.handle_packet(&data(DataPid::Data0, vec![])),
+        Err(HighSpeedBulkOutDeviceError::DataWithoutOutToken),
+        "an unrelated packet cancels the pending OUT token"
+    );
+}
+
+#[test]
+fn device_propagates_invalid_data_pid_and_payload_errors() {
+    let mut device = HighSpeedBulkOutDevice::new(7, 2, 1).expect("valid endpoint configuration");
+    assert_eq!(device.handle_packet(&token(TokenPid::Out, 7, 2)), Ok(None));
+    assert_eq!(
+        device.handle_packet(&data(DataPid::Data2, vec![])),
+        Err(HighSpeedBulkOutDeviceError::Endpoint(
+            HighSpeedBulkOutError::UnsupportedDataPid(DataPid::Data2)
+        )),
+        "the device reports unsupported data PIDs from its endpoint"
+    );
+    assert_eq!(device.handle_packet(&token(TokenPid::Out, 7, 2)), Ok(None));
+    assert_eq!(
+        device.handle_packet(&data(
+            DataPid::Data0,
+            vec![0; HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1],
+        )),
+        Err(HighSpeedBulkOutDeviceError::Endpoint(
+            HighSpeedBulkOutError::PayloadTooLarge {
+                length: HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1,
+                maximum: HIGH_SPEED_BULK_MAX_PACKET_SIZE,
+            }
+        )),
+        "the device reports packets larger than the endpoint maximum"
     );
 }
