@@ -40,7 +40,7 @@ let single_sram_map () =
   check_int "invalid word reads zero" ~expected:0 (Brick.word brick 32);
   check_int "invalid word does not alias word zero" ~expected:0 (Brick.word brick 0);
   check_int "valid store" ~expected:0x77 (Brick.word brick 30);
-  check_int "invalid store has no SRAM effect" ~expected:0 (Brick.sram brick 63);
+  check_int "invalid store preserves SRAM word 63" ~expected:0xABCD (Brick.sram brick 63);
   check_int "loaded valid word" ~expected:0xABCD1234 (Brick_cpu.reg cpu 2);
   check_int "loaded invalid word" ~expected:0 (Brick_cpu.reg cpu 3);
   let stores =
