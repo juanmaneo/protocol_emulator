@@ -2073,11 +2073,6 @@ pub enum HighSpeedBulkDeviceError {
         endpoint: u8,
         direction: EndpointDirection,
     },
-    /// A selected High-Speed interrupt endpoint requests multiple transactions per microframe.
-    #[error(
-        "High-Speed interrupt endpoint {endpoint} requires unsupported high-bandwidth transactions"
-    )]
-    UnsupportedHighBandwidthInterrupt { endpoint: u8 },
     /// A selected High-Speed isochronous endpoint requests multiple transactions per microframe.
     #[error(
         "High-Speed isochronous endpoint {endpoint} requires unsupported high-bandwidth transactions"
@@ -2100,18 +2095,12 @@ pub enum HighSpeedBulkDeviceError {
     InEndpoint(#[from] HighSpeedBulkInDeviceError),
 }
 
-fn descriptor_interrupt_packet_size(
-    encoded_packet_size: u16,
-    endpoint: Endpoint,
-) -> Result<usize, HighSpeedBulkDeviceError> {
-    if (encoded_packet_size >> 11) & 0x03 != 0 {
-        return Err(
-            HighSpeedBulkDeviceError::UnsupportedHighBandwidthInterrupt {
-                endpoint: endpoint.get(),
-            },
-        );
-    }
-    Ok(usize::from(encoded_packet_size & 0x07ff))
+const fn descriptor_interrupt_packet_size(encoded_packet_size: u16) -> usize {
+    (encoded_packet_size & 0x07ff) as usize
+}
+
+const fn descriptor_interrupt_transactions(encoded_packet_size: u16) -> u8 {
+    (((encoded_packet_size >> 11) & 0x03) as u8) + 1
 }
 
 fn descriptor_isochronous_packet_size(
@@ -2209,9 +2198,9 @@ impl HighSpeedBulkDevice {
     /// Configures supported endpoints declared by a selected High-Speed configuration descriptor.
     ///
     /// Only alternate setting zero is active after configuration. Bulk, interrupt and isochronous
-    /// IN/OUT endpoints are modeled. Bulk endpoints require a 512-byte maximum packet size; periodic
-    /// endpoints must use one transaction per microframe. This replaces all configured endpoints and
-    /// resets their queues, toggles and halt states.
+    /// IN/OUT endpoints are modeled. Bulk endpoints require a 512-byte maximum packet size; high-
+    /// bandwidth interrupt descriptors retain their transaction count for host scheduling. This
+    /// replaces all configured endpoints and resets their queues, toggles and halt states.
     ///
     /// # Errors
     /// Returns [`HighSpeedBulkDeviceError::InvalidConfigurationDescriptor`] for a malformed
@@ -2233,9 +2222,9 @@ impl HighSpeedBulkDevice {
     ///
     /// Each pair is `(interface_number, alternate_setting)`. Interfaces omitted from the slice use
     /// alternate setting zero. Bulk, interrupt and isochronous IN/OUT endpoints are modeled. Bulk
-    /// endpoints require 512-byte packets; periodic endpoints with multiple transactions per
-    /// microframe are rejected. This replaces all configured endpoints and resets their queues,
-    /// toggles and halt states.
+    /// endpoints require 512-byte packets. High-bandwidth interrupt transaction counts are retained
+    /// for host scheduling; high-bandwidth isochronous endpoints remain unsupported. This replaces
+    /// all configured endpoints and resets their queues, toggles and halt states.
     ///
     /// # Errors
     /// Returns [`HighSpeedBulkDeviceError::InvalidConfigurationDescriptor`] for malformed
@@ -2306,10 +2295,8 @@ impl HighSpeedBulkDevice {
                         }
                     }
                     (EndpointTransferType::Interrupt, EndpointDirection::In) => {
-                        let maximum_packet_size = descriptor_interrupt_packet_size(
-                            endpoint.maximum_packet_size(),
-                            number,
-                        )?;
+                        let maximum_packet_size =
+                            descriptor_interrupt_packet_size(endpoint.maximum_packet_size());
                         ConfiguredHighSpeedBulkEndpoint::InterruptIn {
                             number,
                             device: HighSpeedInterruptInDevice::with_maximum_packet_size(
@@ -2321,10 +2308,8 @@ impl HighSpeedBulkDevice {
                         }
                     }
                     (EndpointTransferType::Interrupt, EndpointDirection::Out) => {
-                        let maximum_packet_size = descriptor_interrupt_packet_size(
-                            endpoint.maximum_packet_size(),
-                            number,
-                        )?;
+                        let maximum_packet_size =
+                            descriptor_interrupt_packet_size(endpoint.maximum_packet_size());
                         ConfiguredHighSpeedBulkEndpoint::InterruptOut {
                             number,
                             device: HighSpeedInterruptOutDevice::with_maximum_packet_size(
@@ -3247,6 +3232,12 @@ enum PeriodicTransfer {
 
 type PeriodicEndpointKey = (super::Address, super::Endpoint, super::EndpointDirection);
 
+#[derive(Clone, Copy)]
+struct PeriodicTransferSchedule {
+    microframe: HighSpeedMicroframe,
+    transactions: u8,
+}
+
 const fn periodic_interval_microframes(b_interval: u8) -> u64 {
     1_u64 << (b_interval - 1)
 }
@@ -3268,7 +3259,7 @@ fn periodic_response_payload_length(response: &super::HostTransactionResponse) -
 #[derive(Default)]
 pub struct HighSpeedHost {
     host: super::FullSpeedHost,
-    periodic_transfers: HashMap<PeriodicEndpointKey, HighSpeedMicroframe>,
+    periodic_transfers: HashMap<PeriodicEndpointKey, PeriodicTransferSchedule>,
     last_microframe: Option<HighSpeedMicroframe>,
 }
 
@@ -3289,9 +3280,14 @@ impl HighSpeedHost {
         key: PeriodicEndpointKey,
         microframe: HighSpeedMicroframe,
         interval_microframes: u64,
+        maximum_transactions: u8,
     ) -> bool {
-        self.periodic_transfers.get(&key).is_none_or(|previous| {
-            microframe.ordinal() - previous.ordinal() >= interval_microframes
+        self.periodic_transfers.get(&key).is_none_or(|schedule| {
+            if schedule.microframe == microframe {
+                schedule.transactions < maximum_transactions
+            } else {
+                microframe.ordinal() - schedule.microframe.ordinal() >= interval_microframes
+            }
         })
     }
 
@@ -3300,7 +3296,18 @@ impl HighSpeedHost {
         key: PeriodicEndpointKey,
         microframe: HighSpeedMicroframe,
     ) {
-        self.periodic_transfers.insert(key, microframe);
+        let transactions = self
+            .periodic_transfers
+            .get(&key)
+            .filter(|schedule| schedule.microframe == microframe)
+            .map_or(1, |schedule| schedule.transactions + 1);
+        self.periodic_transfers.insert(
+            key,
+            PeriodicTransferSchedule {
+                microframe,
+                transactions,
+            },
+        );
         self.last_microframe = Some(microframe);
     }
 
@@ -3355,6 +3362,12 @@ impl HighSpeedHost {
             });
         }
         let maximum_packet_size = usize::from(descriptor.maximum_packet_size() & 0x07ff);
+        let maximum_transactions = match transfer_type {
+            PeriodicTransferType::Interrupt => {
+                descriptor_interrupt_transactions(descriptor.maximum_packet_size())
+            }
+            PeriodicTransferType::Isochronous => 1,
+        };
         let interval_microframes = periodic_interval_microframes(descriptor.interval());
         if let PeriodicTransfer::Out(payload) = &transfer {
             if payload.len() > maximum_packet_size {
@@ -3371,7 +3384,12 @@ impl HighSpeedHost {
             });
         }
         let key = (address, endpoint, direction);
-        if !self.periodic_transfer_is_due(key, microframe, interval_microframes) {
+        if !self.periodic_transfer_is_due(
+            key,
+            microframe,
+            interval_microframes,
+            maximum_transactions,
+        ) {
             self.record_microframe(microframe);
             return Ok(None);
         }
@@ -3593,8 +3611,10 @@ impl HighSpeedHost {
 
     /// Polls an active interrupt IN endpoint when its descriptor interval is due.
     ///
-    /// The first poll is immediately due. Later polls use `2^(bInterval - 1)` microframes. A due
-    /// opportunity is consumed even when the device returns no data. `microframe` must not precede
+    /// The first poll is immediately due. Later poll opportunities use `2^(bInterval - 1)` microframes.
+    /// A high-bandwidth interrupt descriptor permits up to its advertised one to three transactions
+    /// in the same microframe; repeat the call with the same ordinal to use those opportunities. A
+    /// due opportunity is consumed even when the device returns no data. `microframe` must not precede
     /// any microframe previously supplied to this host. Returns `None` without bus traffic when not
     /// due.
     ///
@@ -3624,10 +3644,12 @@ impl HighSpeedHost {
 
     /// Sends an interrupt OUT payload when its descriptor interval is due.
     ///
-    /// The first transfer is immediately due. Later transfers use `2^(bInterval - 1)` microframes.
-    /// A due opportunity is consumed after a successful packet exchange. The host applies the
-    /// endpoint DATA toggle and ACK handling; `microframe` must not regress. Returns `None` without
-    /// bus traffic when not due.
+    /// The first transfer is immediately due. Later opportunities use `2^(bInterval - 1)` microframes.
+    /// A high-bandwidth interrupt descriptor permits up to its advertised one to three transactions
+    /// in the same microframe; repeat the call with the same ordinal to use those opportunities. A
+    /// due opportunity is consumed after a successful packet exchange. The host applies the endpoint
+    /// DATA toggle and ACK handling; `microframe` must not regress. Returns `None` without bus traffic
+    /// when not due.
     ///
     /// # Errors
     /// Returns [`HighSpeedPeriodicTransferError::EndpointNotActive`] for an inactive endpoint,

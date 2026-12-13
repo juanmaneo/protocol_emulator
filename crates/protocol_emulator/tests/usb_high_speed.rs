@@ -1906,11 +1906,14 @@ fn composite_device_rejects_invalid_high_speed_descriptor_configuration_atomical
 }
 
 #[test]
-fn composite_device_configures_interrupt_in_packet_size_and_rejects_high_bandwidth() {
+fn composite_device_configures_high_bandwidth_interrupt_packets() {
     let mut device = HighSpeedBulkDevice::new(7).expect("valid device address");
     device
-        .configure_from_configuration_descriptor(&high_speed_interrupt_configuration(0x81, 64), 1)
-        .expect("one-transaction interrupt IN endpoint is supported");
+        .configure_from_configuration_descriptor(
+            &high_speed_interrupt_configuration(0x81, 0x0840),
+            1,
+        )
+        .expect("two 64-byte interrupt IN transactions per microframe are supported");
     assert_eq!(device.endpoint_count(), 1);
     assert_eq!(device.enqueue_in_payload(1, &[0x5A; 64]), Ok(()));
     assert_eq!(
@@ -1923,51 +1926,25 @@ fn composite_device_configures_interrupt_in_packet_size_and_rejects_high_bandwid
                 }
             )
         )),
-        "the descriptor payload limit bounds queued packets"
-    );
-
-    assert_eq!(
-        device.configure_from_configuration_descriptor(
-            &high_speed_interrupt_configuration(0x81, 0x0840),
-            1,
-        ),
-        Err(HighSpeedBulkDeviceError::UnsupportedHighBandwidthInterrupt { endpoint: 1 }),
-        "two transactions per microframe are rejected rather than mis-modeled"
-    );
-    assert_eq!(device.endpoint_count(), 1);
-    assert_eq!(
-        device.handle_packet(&token(TokenPid::In, 7, 1)),
-        Ok(Some(data(DataPid::Data0, vec![0x5A; 64]))),
-        "failed high-bandwidth configuration leaves the previous endpoint intact"
+        "the low 11 descriptor bits bound each packet independently"
     );
 
     let mut out_device = HighSpeedBulkDevice::new(7).expect("valid device address");
     out_device
-        .configure_from_configuration_descriptor(&high_speed_interrupt_configuration(0x01, 64), 1)
-        .expect("one-transaction interrupt OUT endpoint is supported");
+        .configure_from_configuration_descriptor(
+            &high_speed_interrupt_configuration(0x01, 0x0840),
+            1,
+        )
+        .expect("two 64-byte interrupt OUT transactions per microframe are supported");
     assert_eq!(
         out_device.handle_packet(&token(TokenPid::Out, 7, 1)),
         Ok(None)
     );
     assert_eq!(
-        out_device.handle_packet(&data(DataPid::Data0, vec![0xA5; 65])),
-        Err(HighSpeedBulkDeviceError::OutEndpoint(
-            HighSpeedBulkOutDeviceError::Endpoint(HighSpeedBulkOutError::PayloadTooLarge {
-                length: 65,
-                maximum: 64,
-            })
-        )),
-        "the OUT runtime enforces the descriptor packet size"
+        out_device.handle_packet(&data(DataPid::Data0, vec![0xA5; 64])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "the OUT runtime accepts one full-size transaction"
     );
-    assert_eq!(
-        out_device.configure_from_configuration_descriptor(
-            &high_speed_interrupt_configuration(0x01, 0x0840),
-            1,
-        ),
-        Err(HighSpeedBulkDeviceError::UnsupportedHighBandwidthInterrupt { endpoint: 1 }),
-        "interrupt OUT rejects multiple transactions per microframe"
-    );
-    assert_eq!(out_device.endpoint_count(), 1);
 }
 
 #[test]
@@ -2704,14 +2681,14 @@ fn high_speed_enumeration_rejects_invalid_device_setup_before_bus_traffic() {
 }
 
 #[test]
-fn high_speed_interrupt_in_uses_descriptor_microframe_intervals() {
-    let mut device = HighSpeedDevice::new(0, 2).expect("valid device address and queue capacity");
+fn high_speed_interrupt_in_schedules_bandwidth_transactions_and_intervals() {
+    let mut device = HighSpeedDevice::new(0, 3).expect("valid device address and queue capacity");
     device
         .configure_descriptors(
             high_speed_device_descriptor(),
-            high_speed_interrupt_configuration_with_interval(0x81, 32, 3),
+            high_speed_interrupt_configuration_with_interval(0x81, 0x0820, 3),
         )
-        .expect("valid interrupt IN descriptor");
+        .expect("valid two-transaction interrupt IN descriptor");
     let mut host = HighSpeedHost::new();
     let address = Address::new(7).expect("assigned address fits");
     host.enumerate(&mut device, address)
@@ -2722,6 +2699,9 @@ fn high_speed_interrupt_in_uses_descriptor_microframe_intervals() {
     device
         .enqueue_in_payload(1, &[0xA2])
         .expect("second interrupt payload fits");
+    device
+        .enqueue_in_payload(1, &[0xA3])
+        .expect("third interrupt payload fits");
 
     assert_eq!(
         host.poll_interrupt_in(
@@ -2732,6 +2712,26 @@ fn high_speed_interrupt_in_uses_descriptor_microframe_intervals() {
         ),
         Ok(Some(HostTransactionResponse::Data(vec![0xA1]))),
         "the first interrupt poll is immediately due"
+    );
+    assert_eq!(
+        host.poll_interrupt_in(
+            &mut device,
+            address,
+            Endpoint::new(1).expect("endpoint fits"),
+            HighSpeedMicroframe::new(100)
+        ),
+        Ok(Some(HostTransactionResponse::Data(vec![0xA2]))),
+        "the second high-bandwidth transaction uses the same microframe ordinal"
+    );
+    assert_eq!(
+        host.poll_interrupt_in(
+            &mut device,
+            address,
+            Endpoint::new(1).expect("endpoint fits"),
+            HighSpeedMicroframe::new(100)
+        ),
+        Ok(None),
+        "the descriptor permits two transactions, not a third"
     );
     assert_eq!(
         host.poll_interrupt_in(
@@ -2750,8 +2750,42 @@ fn high_speed_interrupt_in_uses_descriptor_microframe_intervals() {
             Endpoint::new(1).expect("endpoint fits"),
             HighSpeedMicroframe::new(104)
         ),
-        Ok(Some(HostTransactionResponse::Data(vec![0xA2]))),
+        Ok(Some(HostTransactionResponse::Data(vec![0xA3]))),
         "the next interrupt poll is due on the fourth microframe"
+    );
+}
+
+#[test]
+fn high_speed_interrupt_in_honors_three_transactions_per_microframe() {
+    let mut device = HighSpeedDevice::new(0, 4).expect("valid device address and queue capacity");
+    device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_interrupt_configuration_with_interval(0x81, 0x1020, 1),
+        )
+        .expect("valid three-transaction interrupt IN descriptor");
+    let mut host = HighSpeedHost::new();
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    host.enumerate(&mut device, address)
+        .expect("High-Speed device enumerates");
+    for payload in [[0xA1], [0xA2], [0xA3], [0xA4]] {
+        device
+            .enqueue_in_payload(1, &payload)
+            .expect("interrupt payload fits");
+    }
+
+    for payload in [[0xA1], [0xA2], [0xA3]] {
+        assert_eq!(
+            host.poll_interrupt_in(&mut device, address, endpoint, HighSpeedMicroframe::new(50)),
+            Ok(Some(HostTransactionResponse::Data(payload.to_vec()))),
+            "each declared transaction is available in the same microframe"
+        );
+    }
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, endpoint, HighSpeedMicroframe::new(50)),
+        Ok(None),
+        "the host stops after three transactions"
     );
 }
 
@@ -2764,7 +2798,7 @@ fn high_speed_interrupt_out_and_isochronous_out_are_microframe_scheduled() {
     interrupt_device
         .configure_descriptors(
             high_speed_device_descriptor(),
-            high_speed_interrupt_configuration_with_interval(0x01, 8, 2),
+            high_speed_interrupt_configuration_with_interval(0x01, 0x0808, 2),
         )
         .expect("valid interrupt OUT descriptor");
     let mut interrupt_host = HighSpeedHost::new();
@@ -2788,16 +2822,32 @@ fn high_speed_interrupt_out_and_isochronous_out_are_microframe_scheduled() {
             &mut interrupt_device,
             address,
             endpoint,
-            HighSpeedMicroframe::new(8),
+            HighSpeedMicroframe::new(7),
             vec![0xB2],
         ),
+        Ok(Some(HostTransactionResponse::Acknowledged)),
+        "the second high-bandwidth OUT transaction shares the microframe ordinal"
+    );
+    assert_eq!(
+        interrupt_host.send_interrupt_out(
+            &mut interrupt_device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(8),
+            vec![0xB3],
+        ),
         Ok(None),
-        "an interrupt OUT transaction is suppressed before its interval"
+        "the next microframe is still before the descriptor interval"
     );
     assert_eq!(
         interrupt_device.pop_received_payload(1),
         Ok(Some(vec![0xB1])),
-        "a suppressed transaction does not reach the device"
+        "the first transaction is delivered"
+    );
+    assert_eq!(
+        interrupt_device.pop_received_payload(1),
+        Ok(Some(vec![0xB2])),
+        "the second transaction is delivered"
     );
     assert_eq!(
         interrupt_host.send_interrupt_out(
@@ -2805,10 +2855,10 @@ fn high_speed_interrupt_out_and_isochronous_out_are_microframe_scheduled() {
             address,
             endpoint,
             HighSpeedMicroframe::new(9),
-            vec![0xB2],
+            vec![0xB3],
         ),
         Ok(Some(HostTransactionResponse::Acknowledged)),
-        "the next interrupt OUT transaction is due after two microframes"
+        "the next interrupt OUT opportunity is due after two microframes"
     );
 
     let mut isochronous_device =

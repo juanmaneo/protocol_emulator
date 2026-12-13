@@ -42,8 +42,8 @@ for how to run the flow.
 
 ## Protocols
 
-- Full-Speed packet-level host/device support includes bulk multi-packet transfers, and the Rust decoder accepts clock-aligned pin samples. Generated CPU programs still only send fixed packets when their unrolled image fits 64 words; runtime-variable CPU firmware, clock recovery and CPU-side packet reception remain open. SOF cadence and electrical timing/compliance are not modeled.
-- USB 2.0 High-Speed interrupt and isochronous hosts schedule descriptor intervals against caller-supplied monotonic microframe ordinals; generating the 125-microsecond cadence, reset/chirp timing and PHY behavior remain open. Multiple periodic transactions per microframe are rejected. USB 3.x/USB4 code remains coding primitives, not complete links: ordered-set handling, link training/state, physical signaling, USB4 routing and USB3/PCIe/DisplayPort tunneling remain open. These paths do not run at line rate on the 96 MHz CPU ([protocols](protocols.md)).
+- Full-Speed packet-level host/device support includes bulk multi-packet transfers. The packet decoders accept normalized clock-aligned samples at Full-Speed and Low-Speed bit periods. Generated CPU programs still only send fixed packets when their unrolled image fits 64 words; runtime-variable CPU firmware, clock recovery and CPU-side packet reception remain open. SOF cadence and electrical timing/compliance are not modeled.
+- USB 2.0 High-Speed interrupt transfers honor descriptor-selected one-to-three transactions per microframe, with timing supplied as monotonic ordinals by the caller. High-bandwidth isochronous transactions, physical 125-microsecond cadence, reset/chirp timing and PHY behavior remain open. USB 3.x/USB4 code remains coding primitives, not complete links: ordered-set handling, link training/state, physical signaling, USB4 routing and USB3/PCIe/DisplayPort tunneling remain open. These paths do not run at line rate on the 96 MHz CPU ([protocols](protocols.md)).
 - ULPI/eFPGA feasibility and the brick's clock/floorplan targets need re-evaluation against the current architecture.
 
 ## Multi-brick
