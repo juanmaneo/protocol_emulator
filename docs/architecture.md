@@ -1,6 +1,6 @@
 # Matriochki brick architecture
 
-One Tiny Tapeout ASIC is one Matriochki brick: a 32-bit programmable protocol CPU in the center, separate eFPGA and data SRAM blocks on the west side, and one eTPU on the east side. A perimeter I/O corridor connects the brick to the Tiny Tapeout harness. This document specifies the target; [status](STATUS.md) tracks implementation and validation.
+One Tiny Tapeout ASIC is one Matriochki brick: a 32-bit programmable protocol CPU built as four tiny CPUs in a U, with a separate eFPGA, data SRAM and eTPU beside it. A perimeter I/O corridor connects the brick to the Tiny Tapeout harness. This document specifies the target; [status](STATUS.md) tracks implementation and validation.
 
 The design is nested. A brick holds a 32-bit CPU; the CPU is four 8-bit tiny CPUs; each tiny CPU is two 4-bit nibbles. The same rule repeats at every level: a unit is joined to its neighbour by a link, and the links carry only what crosses the boundary. Box within box within box.
 
@@ -156,21 +156,20 @@ are not a U-shaped CPU proof. The U is therefore a design decision, not a measur
 ## Target
 
 ```text
-+---------------- Perimeter I/O corridor ----------------+
-|                                                         |
-|    West                 Center              East        |
-|  +-----------+       +---+---+                          |
-|  |   eFPGA   |       | T0| T1|                          |
-|  +-----------+       +---+---+      +-----------+       |
-|                      | T3| T2|      |   eTPU    |       |
-|  +-----------+       +---+---+      +-----------+       |
-|  | Data SRAM |                                          |
-|  +-----------+                                          |
-|                                                         |
-+---------------------------------------------------------+
++------------------- Perimeter I/O corridor ------------------+
+|                                                             |
+|  +-----------+       +-----+-----+       +-----------+      |
+|  |   eFPGA   |       |  T0 |  T1 |       |   eTPU    |      |
+|  +-----------+       +-----+-----+       +-----------+      |
+|                      |  T3 |  T2 |                          |
+|  +-----------+       +-----+-----+                          |
+|  | Data SRAM |                                              |
+|  +-----------+                                              |
+|                                                             |
++-------------------------------------------------------------+
 ```
 
-`T0` to `T3` are the four tiny CPUs. The CPU is drawn as a 2 × 2 block for the layout, and the U is the placement of its datapath slices. The eFPGA and SRAM have independent footprints; their vertical order is not fixed. The Tiny Tapeout allocation is **8 × 4 tiles (1724.16 × 710.64 µm)**. The clock target is **10.4 ns**, approximately 96 MHz.
+`T0` to `T3` are the four tiny CPUs, placed in the U described below. The eFPGA, SRAM and eTPU have independent footprints, and the diagram does not fix their placement. This is a sketch of the block relationships, not a floorplan. The Tiny Tapeout allocation is **8 × 4 tiles (1724.16 × 710.64 µm)**. The clock target is **10.4 ns**, approximately 96 MHz.
 
 ### Shared SRAM interface
 
