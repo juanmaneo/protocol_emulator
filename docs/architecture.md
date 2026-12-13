@@ -69,7 +69,7 @@ Validate five parts independently before composing the chip:
 4. **eTPU:** place and route the single-client implementation as the east-side block.
 5. **I/O corridor:** verify access and routing to the legal harness pins independently of block placement.
 
-Integrate the blocks in the fixed die as shown above. Route the integrated chip flat, retaining the SRAM as a hard macro. Check actual placed outlines, SRAM halo, interconnect channels, and post-CTS area and legalization. Stop on power-grid violations. Final acceptance requires connected power, setup and hold closure, routing and signoff DRC, LVS, antenna checks, and Tiny Tapeout precheck on the final streamout. See [physical progress](physical_progress.md) for evidence.
+Integrate the blocks in the fixed die as shown above. Route the integrated chip flat, retaining the SRAM as a hard macro. Check actual placed outlines, SRAM halo, interconnect channels, and post-CTS area and legalization. Stop on power-grid violations. Final acceptance requires connected power, setup and hold closure, routing and signoff DRC, LVS, antenna checks, and Tiny Tapeout precheck on the final streamout. See [status](STATUS.md#physical) for the open gates and evidence.
 
 ### Perimeter I/O ring
 

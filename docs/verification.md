@@ -193,7 +193,7 @@ before using it. The stub is not a functional or timing model.
 following the RTL symlinks. It refuses to overwrite an existing build directory; use a fresh
 `TT_BUILD_DIR` for a new build. `CONTAINER_ENGINE` selects Docker (default) or Podman.
 See [development](development.md#tiny-tapeout-flow) for the commands and [physical
-validation](physical_progress.md) for the required reports. Run precheck on the final streamout;
+validation](STATUS.md#physical) for the required reports. Run precheck on the final streamout;
 passing static config tests is not evidence of timing closure or precheck.
 
 ## SystemC model
