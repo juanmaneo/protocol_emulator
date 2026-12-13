@@ -1065,6 +1065,10 @@ enum ControlTransferState {
 enum ControlStatusAction {
     SetAddress(Address),
     SetConfiguration(u8),
+    SetInterface {
+        interface_number: u8,
+        alternate_setting: u8,
+    },
     SetEndpointHalt {
         endpoint: Endpoint,
         direction: EndpointDirection,
@@ -1083,6 +1087,8 @@ const REQUEST_GET_DESCRIPTOR: u8 = 6;
 const REQUEST_SET_ADDRESS: u8 = 5;
 const REQUEST_GET_CONFIGURATION: u8 = 8;
 const REQUEST_SET_CONFIGURATION: u8 = 9;
+const REQUEST_GET_INTERFACE: u8 = 10;
+const REQUEST_SET_INTERFACE: u8 = 11;
 const FEATURE_ENDPOINT_HALT: u16 = 0;
 const DESCRIPTOR_DEVICE: u8 = 1;
 const DESCRIPTOR_CONFIGURATION: u8 = 2;
@@ -1099,6 +1105,8 @@ const REQUEST_TYPE_STANDARD_DEVICE_IN: u8 = 0x80;
 const REQUEST_TYPE_STANDARD_DEVICE_OUT: u8 = 0x00;
 const REQUEST_TYPE_STANDARD_ENDPOINT_IN: u8 = 0x82;
 const REQUEST_TYPE_STANDARD_ENDPOINT_OUT: u8 = 0x02;
+const REQUEST_TYPE_STANDARD_INTERFACE_IN: u8 = 0x81;
+const REQUEST_TYPE_STANDARD_INTERFACE_OUT: u8 = 0x01;
 
 fn has_configuration_descriptor_header(descriptor: &[u8]) -> bool {
     descriptor.len() >= 2
@@ -1307,9 +1315,10 @@ const fn endpoint_address(index: u16) -> Option<(Endpoint, EndpointDirection)> {
 /// OUT and SETUP tokens are paired with the following DATA packet. IN tokens return queued endpoint
 /// data or NAK/STALL, and a later host ACK retires the pending IN packet. It serves one configured
 /// device descriptor, indexed configuration descriptors and one string-descriptor language set,
-/// plus standard address and configuration requests. An unaddressed token gets no response. Endpoint
-/// status, halt-feature requests and packet-level bus-reset state changes are modeled; reset
-/// signaling/timing and class requests are not.
+/// plus standard address, configuration and interface requests. Interface selection is tracked, but
+/// descriptor-declared endpoints are not yet activated automatically. An unaddressed token gets no
+/// response. Endpoint status, halt-feature requests and packet-level bus-reset state changes are
+/// modeled; reset signaling/timing and class requests are not.
 pub struct FullSpeedDevice {
     address: Address,
     endpoints: Vec<ConfiguredEndpoint>,
@@ -1317,8 +1326,10 @@ pub struct FullSpeedDevice {
     pending_in: Option<Endpoint>,
     device_descriptor: Option<[u8; 18]>,
     configuration_descriptors: Vec<Vec<u8>>,
+    configuration_interfaces: Vec<Vec<UsbInterfaceDescriptor>>,
     string_descriptors: Option<StringDescriptorSet>,
     configuration: u8,
+    interface_alternates: Vec<(u8, u8)>,
     control_transfer: ControlTransferState,
 }
 
@@ -1332,8 +1343,10 @@ impl FullSpeedDevice {
             pending_in: None,
             device_descriptor: None,
             configuration_descriptors: Vec::new(),
+            configuration_interfaces: Vec::new(),
             string_descriptors: None,
             configuration: 0,
+            interface_alternates: Vec::new(),
             control_transfer: ControlTransferState::Idle,
         }
     }
@@ -1350,6 +1363,7 @@ impl FullSpeedDevice {
     pub fn bus_reset(&mut self) {
         self.address = Address(0);
         self.configuration = 0;
+        self.interface_alternates.clear();
         self.pending_out = None;
         self.pending_in = None;
         self.control_transfer = ControlTransferState::Idle;
@@ -1430,16 +1444,23 @@ impl FullSpeedDevice {
             return Err(DeviceError::InvalidDeviceDescriptor);
         }
         let mut configuration_values = HashSet::new();
+        let mut configuration_interfaces = Vec::with_capacity(configuration_descriptors.len());
         for descriptor in &configuration_descriptors {
-            let valid_descriptor = is_complete_configuration_descriptor(descriptor)
-                && parse_configuration_interfaces(descriptor).is_ok()
-                && configuration_values.insert(descriptor[5]);
-            if !valid_descriptor {
+            if !is_complete_configuration_descriptor(descriptor) {
                 return Err(DeviceError::InvalidConfigurationDescriptor);
             }
+            let interfaces = parse_configuration_interfaces(descriptor)
+                .map_err(|_| DeviceError::InvalidConfigurationDescriptor)?;
+            if !configuration_values.insert(descriptor[5]) {
+                return Err(DeviceError::InvalidConfigurationDescriptor);
+            }
+            configuration_interfaces.push(interfaces);
         }
         self.device_descriptor = Some(device_descriptor);
         self.configuration_descriptors = configuration_descriptors;
+        self.configuration_interfaces = configuration_interfaces;
+        self.configuration = 0;
+        self.interface_alternates.clear();
         Ok(())
     }
 
@@ -1747,6 +1768,16 @@ impl FullSpeedDevice {
         self.pending_in = None;
     }
 
+    fn active_configuration_interfaces(&self) -> Option<&[UsbInterfaceDescriptor]> {
+        let descriptor_index = self
+            .configuration_descriptors
+            .iter()
+            .position(|descriptor| descriptor.get(5) == Some(&self.configuration))?;
+        self.configuration_interfaces
+            .get(descriptor_index)
+            .map(Vec::as_slice)
+    }
+
     fn start_control_request(&mut self, request: SetupPacket) -> Result<(), DeviceError> {
         match (request.request_type(), request.request()) {
             (REQUEST_TYPE_STANDARD_DEVICE_IN, REQUEST_GET_DESCRIPTOR) => {
@@ -1841,6 +1872,52 @@ impl FullSpeedDevice {
                 }
                 self.queue_control_status_in(Some(ControlStatusAction::SetConfiguration(value[0])))
             }
+            (REQUEST_TYPE_STANDARD_INTERFACE_IN, REQUEST_GET_INTERFACE) => {
+                let Ok(interface_number) = u8::try_from(request.index()) else {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                };
+                let Some(alternate_setting) = self
+                    .interface_alternates
+                    .iter()
+                    .find(|(number, _)| *number == interface_number)
+                    .map(|(_, alternate_setting)| *alternate_setting)
+                else {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                };
+                if request.value() != 0 || request.length() != 1 {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                }
+                self.queue_control_in(&[alternate_setting], usize::from(request.length()))
+            }
+            (REQUEST_TYPE_STANDARD_INTERFACE_OUT, REQUEST_SET_INTERFACE) => {
+                let Ok(interface_number) = u8::try_from(request.index()) else {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                };
+                let Ok(alternate_setting) = u8::try_from(request.value()) else {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                };
+                let alternate_setting_exists =
+                    self.active_configuration_interfaces()
+                        .is_some_and(|interfaces| {
+                            interfaces.iter().any(|interface| {
+                                interface.number == interface_number
+                                    && interface.alternate_setting == alternate_setting
+                            })
+                        });
+                if request.length() != 0 || !alternate_setting_exists {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                }
+                self.queue_control_status_in(Some(ControlStatusAction::SetInterface {
+                    interface_number,
+                    alternate_setting,
+                }))
+            }
             _ => {
                 self.stall_control_endpoints();
                 Ok(())
@@ -1919,6 +1996,35 @@ impl FullSpeedDevice {
                     Some(ControlStatusAction::SetAddress(address)) => self.assign_address(address),
                     Some(ControlStatusAction::SetConfiguration(configuration)) => {
                         self.configuration = configuration;
+                        let default_alternates =
+                            self.active_configuration_interfaces().map(|interfaces| {
+                                interfaces
+                                    .iter()
+                                    .filter(|interface| interface.alternate_setting == 0)
+                                    .map(|interface| {
+                                        (interface.number, interface.alternate_setting)
+                                    })
+                                    .collect::<Vec<_>>()
+                            });
+                        self.interface_alternates.clear();
+                        if let Some(default_alternates) = default_alternates {
+                            self.interface_alternates.extend(default_alternates);
+                        }
+                    }
+                    Some(ControlStatusAction::SetInterface {
+                        interface_number,
+                        alternate_setting,
+                    }) => {
+                        if let Some((_, current_setting)) = self
+                            .interface_alternates
+                            .iter_mut()
+                            .find(|(number, _)| *number == interface_number)
+                        {
+                            *current_setting = alternate_setting;
+                        } else {
+                            self.interface_alternates
+                                .push((interface_number, alternate_setting));
+                        }
                     }
                     Some(ControlStatusAction::SetEndpointHalt {
                         endpoint,

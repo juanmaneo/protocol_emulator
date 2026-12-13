@@ -302,6 +302,80 @@ fn assert_endpoint_status(device: &mut FullSpeedDevice, endpoint_address: u16, h
     );
 }
 
+fn interface_alternate_device() -> FullSpeedDevice {
+    let configuration = configuration_with_descriptors(
+        1,
+        &[9, 4, 0, 0, 0, 0xff, 0, 0, 0, 9, 4, 0, 1, 0, 0xff, 0, 0, 0],
+    );
+    let mut device = enumerable_device();
+    device
+        .configure_descriptors(device_descriptor(), configuration)
+        .expect("interface alternate settings are valid");
+    device
+}
+
+fn complete_status_in_request(device: &mut FullSpeedDevice, setup: SetupPacket) {
+    assert_eq!(
+        send_setup(device, 0, setup),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "standard status request should accept its SETUP stage"
+    );
+    let control_in = UsbPacket::token(TokenPid::In, 0, 0).expect("control IN token fields fit");
+    assert_eq!(
+        device.handle_packet(&control_in),
+        Ok(Some(UsbPacket::data(DataPid::Data1, Vec::new()))),
+        "standard status request should return a zero-length DATA1 packet"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "standard request should apply after the status packet is acknowledged"
+    );
+}
+
+fn assert_interface_setting(
+    device: &mut FullSpeedDevice,
+    interface_number: u16,
+    alternate_setting: u8,
+) {
+    assert_eq!(
+        send_setup(
+            device,
+            0,
+            SetupPacket::new(0x81, 10, 0, interface_number, 1)
+        ),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "GET_INTERFACE should accept the selected interface"
+    );
+    let control_in = UsbPacket::token(TokenPid::In, 0, 0).expect("control IN token fields fit");
+    assert_eq!(
+        device.handle_packet(&control_in),
+        Ok(Some(UsbPacket::data(
+            DataPid::Data1,
+            vec![alternate_setting]
+        ))),
+        "GET_INTERFACE should return the selected alternate setting"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "host should ACK the GET_INTERFACE data packet"
+    );
+    let control_out = UsbPacket::token(TokenPid::Out, 0, 0).expect("control OUT token fields fit");
+    assert_eq!(device.handle_packet(&control_out), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data1, Vec::new())),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "host should complete the GET_INTERFACE status stage"
+    );
+}
+
+fn active_interface_device() -> FullSpeedDevice {
+    let mut device = interface_alternate_device();
+    complete_status_in_request(&mut device, SetupPacket::new(0, 9, 1, 0, 0));
+    device
+}
+
 fn complete_endpoint_feature(device: &mut FullSpeedDevice, request: u8, endpoint_address: u16) {
     assert_eq!(
         send_setup(
@@ -1921,6 +1995,52 @@ fn configuration_requests_apply_after_status_and_report_current_value() {
         device.handle_packet(&UsbPacket::data(DataPid::Data1, Vec::new())),
         Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
     );
+}
+
+#[test]
+fn interface_requests_select_and_report_alternate_settings_after_status_ack() {
+    let mut device = active_interface_device();
+    assert_interface_setting(&mut device, 0, 0);
+
+    assert_eq!(
+        send_setup(&mut device, 0, SetupPacket::new(0x01, 11, 1, 0, 0)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "SET_INTERFACE should accept a declared alternate setting"
+    );
+    let control_in = UsbPacket::token(TokenPid::In, 0, 0).expect("control IN token fields fit");
+    assert_eq!(
+        device.handle_packet(&control_in),
+        Ok(Some(UsbPacket::data(DataPid::Data1, Vec::new()))),
+        "SET_INTERFACE should wait for its status packet"
+    );
+    assert_interface_setting(&mut device, 0, 0);
+
+    complete_status_in_request(&mut device, SetupPacket::new(0x01, 11, 1, 0, 0));
+    assert_interface_setting(&mut device, 0, 1);
+    complete_status_in_request(&mut device, SetupPacket::new(0, 9, 1, 0, 0));
+    assert_interface_setting(&mut device, 0, 0);
+
+    complete_status_in_request(&mut device, SetupPacket::new(0x01, 11, 1, 0, 0));
+    device.bus_reset();
+    assert_control_request_stalls(&mut device, SetupPacket::new(0x81, 10, 0, 0, 1));
+}
+
+#[test]
+fn interface_requests_stall_for_invalid_alternate_settings_and_fields() {
+    for setup in [
+        SetupPacket::new(0x81, 10, 0, 1, 1),
+        SetupPacket::new(0x81, 10, 0, 0, 2),
+        SetupPacket::new(0x01, 11, 2, 0, 0),
+        SetupPacket::new(0x01, 11, 0x0100, 0, 0),
+        SetupPacket::new(0x01, 11, 1, 0x0100, 0),
+        SetupPacket::new(0x01, 11, 1, 0, 1),
+    ] {
+        let mut device = active_interface_device();
+        assert_control_request_stalls(&mut device, setup);
+    }
+
+    let mut unconfigured = interface_alternate_device();
+    assert_control_request_stalls(&mut unconfigured, SetupPacket::new(0x81, 10, 0, 0, 1));
 }
 
 #[test]
