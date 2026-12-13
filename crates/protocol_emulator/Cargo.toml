@@ -15,4 +15,4 @@ etpu = { path = "../etpu" }
 thiserror = "2.0.21"
 
 [dev-dependencies]
-protocol_emulator_testkit = { path = "../protocol_emulator_testkit" }
+testkit = { path = "../testkit" }

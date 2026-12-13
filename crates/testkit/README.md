@@ -1,4 +1,4 @@
-# protocol_emulator_testkit
+# testkit
 
 Helpers shared by the integration tests of `protocol_emulator`. It is a library with no binary.
 

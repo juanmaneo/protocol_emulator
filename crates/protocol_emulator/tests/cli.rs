@@ -5,8 +5,6 @@
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
 
-use protocol_emulator_testkit as testkit;
-
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};

@@ -243,15 +243,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "etpu",
- "protocol_emulator_testkit",
+ "testkit",
  "thiserror",
-]
-
-[[package]]
-name = "protocol_emulator_testkit"
-version = "0.1.0"
-dependencies = [
- "protocol_emulator",
 ]
 
 [[package]]
@@ -354,6 +347,13 @@ dependencies = [
  "proc-macro2",
  "quote",
  "unicode-ident",
+]
+
+[[package]]
+name = "testkit"
+version = "0.1.0"
+dependencies = [
+ "protocol_emulator",
 ]
 
 [[package]]
