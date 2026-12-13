@@ -1,95 +1,113 @@
-# Matriochki: A protocol emulator
+# Matriochki: a protocol emulator
 
-My entry to the [Jane Street protocol emulator ASIC
-competition](https://blog.janestreet.com/protocol-emulator-asic-competition/): an
-open-source, reprogrammable protocol emulator (bit-banging engine). A program reads and writes
-pins with cycle counting and precise timing, so UART, SPI and I2C run as firmware rather than
+Matriochki is my entry to the [Jane Street protocol emulator ASIC
+competition](https://blog.janestreet.com/protocol-emulator-asic-competition/). It is an
+open-source, reprogrammable bit-banging engine. A program reads and writes pins with cycle
+counting and precise timing, so protocols such as UART, SPI and I2C run as firmware instead of
 fixed logic.
 
-## Design goal
+## Design
 
-Matriochki takes its name from Russian nesting dolls (матрёшки). Four-bit slices form byte lanes;
-four lanes share fetch and control in one 32-bit CPU. One ASIC is one brick. Multiple bricks could
-connect at their edges on a PCB or on a die; the edge interface is not yet specified.
+The name comes from Russian nesting dolls (матрёшки). Four-bit slices form byte lanes, four lanes
+form a 32-bit CPU, and the CPU is one *brick*. One Tiny Tapeout ASIC is one brick. Bricks could
+later connect at their edges, but that interface is not specified yet.
 
-## Architecture
+A brick has a 32-bit CPU in the center, an eFPGA and a 64 × 16 data SRAM on the west side, and an
+eTPU (a small matrix unit) on the east side. The CPU, the fabric and the eTPU share the SRAM
+through an arbiter. A perimeter I/O corridor connects the brick to the Tiny Tapeout harness.
 
-The target brick places a 32-bit CPU in the center, a separate eFPGA and 64 × 16 data SRAM to its
-west, and one eTPU to its east. The CPU, fabric and eTPU share the SRAM through an arbiter. A
-perimeter I/O corridor connects the brick to the Tiny Tapeout harness. See [architecture](docs/architecture.md)
-for the memory map, component interfaces and floorplan, and [status](docs/STATUS.md) for the
-implementation and signoff gates.
+- [Architecture](docs/architecture.md): memory map, interfaces and floorplan.
+- [Status](docs/STATUS.md): what is built, verified and still open.
 
-![Placement reference snapshot](docs/brick_layout.png) [3D view of the GDS](https://gds-viewer.tinytapeout.com/?model=https://juanmaneo.github.io/protocol_emulator/tinytapeout.oas&pdk=ihp-sg13cmos5l) · [Tiny Tapeout Explorer](https://gds-explorer.tinytapeout.com/viewer?file=https://juanmaneo.github.io/protocol_emulator/tinytapeout.oas&pdk=ihp-sg13cmos5l)
+![Placement reference snapshot](docs/brick_layout.png)
 
-The snapshot and published streamout are reference artifacts, not evidence of fit or signoff for
-this target.
+The snapshot and the [3D GDS view](https://gds-viewer.tinytapeout.com/?model=https://juanmaneo.github.io/protocol_emulator/tinytapeout.oas&pdk=ihp-sg13cmos5l)
+and [Tiny Tapeout Explorer](https://gds-explorer.tinytapeout.com/viewer?file=https://juanmaneo.github.io/protocol_emulator/tinytapeout.oas&pdk=ihp-sg13cmos5l)
+show a reference streamout. They are not evidence that the brick fits or has passed signoff.
 
 ## Implementations
 
-| Role | Language | Purpose | Target brick |
-| --- | --- | --- | --- |
-| Software prototype | OCaml | First model. The Rust model is based on it | Yes (`main.exe --brick`) |
-| Software prototype | Rust | Reference model for the tests and scripts | Yes (`protocol_emulator --brick`) |
-| Transaction-level model | SystemC | C++23 model and testbench on SystemC | Yes (`--brick`) |
-| Production RTL | SystemVerilog | Target for the ASIC flow | Integration pending |
-| Alternate RTL | Veryl | Generated brick; directed cycle-accurate comparison with SystemVerilog | Target translation pending |
-| Alternate RTL | Spade | Generated ALU slice, SRAM and instruction memory bank; incomplete | No |
-| Verification / experiments | Hardcaml (OCaml) | Typed hardware description, fun and extra checks | Target validation pending |
+The same design is written in several languages. The models run the same programs, and the
+hardware descriptions are checked against the SystemVerilog reference.
 
-The Rust, OCaml, Hardcaml and SystemC models and the SystemVerilog core implement the spec in
-[docs/isa.md](docs/isa.md) and print the same traces. [docs/verification.md](docs/verification.md)
-lists the checks.
+| Implementation | Language | Role |
+| --- | --- | --- |
+| Software model | Rust | Reference model; the tests and scripts compare against it |
+| Software model | OCaml | First model; the Rust model was based on it |
+| Transaction-level model | SystemC (C++23) | Model and testbench; full-brick topology |
+| RTL (reference) | SystemVerilog | The hardware the Tiny Tapeout top wires together |
+| Generated RTL | Veryl | Generated from the SystemVerilog; matches it cycle by cycle in simulation |
+| Generated RTL | Spade | ALU slice and two memories, co-simulated against the SystemVerilog |
+| Experiment | Hardcaml (OCaml) | Typed hardware description; not yet checked against the full brick |
 
-The [OCaml transpiler](ocaml/transpiler/README.md) generates Veryl and Spade from a bounded
-SystemVerilog subset. The Veryl regression compares generated RTL against the source RTL in
-simulation; Spade coverage is limited to the ALU slice and two leaf memories. See
-[verification](docs/verification.md#ocaml-systemverilog-transpiler) for commands and scope.
+All the software models and the SystemVerilog core implement the [instruction set](docs/isa.md)
+and print the same trace format.
+
+### Spade co-simulation
+
+[Spade](https://spade-lang.org) generates the datapath and memory modules in `spade/src/`:
+the ALU slice `pe_alu_slice`, and the SRAM and instruction memory bank. Icarus runs each
+Spade module next to the SystemVerilog original and requires their outputs to match:
+
+```sh
+scripts/test_spade_alu.sh       # ALU: all 4096 input combinations
+scripts/test_spade_memory.sh    # SRAM and instruction bank: 330,000 random cycles and directed checks
+```
+
+The memory runner regenerates `spade/src/br_sram.spade` and
+`spade/src/pe_instruction_memory_bank.spade` from `systemverilog/rtl/`, so edit the
+SystemVerilog, not the generated files. It needs Spade 0.21, Icarus Verilog and OCaml/Dune. To
+use a local compiler, set `SPADE` to its path. Details are in [spade/test/README.md](spade/test/README.md).
+
+Spade is not a full translation of the core. It does not cover the CPU or the brick, and the
+checks do not establish equivalence for unknown (X/Z) controls or addresses. The
+[OCaml transpiler](ocaml/transpiler/README.md) generates the Spade and Veryl sources from a bounded
+SystemVerilog subset. See [verification](docs/verification.md#ocaml-systemverilog-transpiler).
 
 ## Competition
 
-- Target: Tiny Tapeout IHP CMOS5L shuttle (PDK `ihp-sg13cmos5l`), 8x4 tiles
-  (per the competition rules)
-- Deadline: January 18, 2027
-- Submission checklist:
-  - [x] Architecture and instruction set documentation
-  - [x] Assembler/toolchain with example programs (UART, SPI, I2C, USB 1.1 low-speed ACK)
-  - [x] SystemVerilog RTL and tests
-  - [x] Verification write-up
-  - [ ] Tiny Tapeout CMOS5L precheck and hardening passing: not yet. The full-brick flow is in
-    progress and has not passed place and route, DRC or LVS (see [Status](#status)).
-  - [x] Public repository
+- Target: Tiny Tapeout IHP CMOS5L shuttle (PDK `ihp-sg13cmos5l`), 8 × 4 tiles.
+- Deadline: January 18, 2027.
+
+Checklist:
+
+- [x] Architecture and instruction set documentation
+- [x] Assembler and toolchain, with examples: UART, SPI, I2C and USB 1.1 low-speed ACK
+- [x] SystemVerilog RTL and tests
+- [x] Verification write-up
+- [ ] Tiny Tapeout CMOS5L precheck and hardening. Not yet passing: the full-brick flow has
+  not finished place and route, DRC or LVS.
+- [x] Public repository
 
 ## Quick start
 
-From the repository root, run the example (cargo builds the Rust CLI first):
+From the repository root, run the example. Cargo builds the Rust model first:
 
 ```sh
-cargo run -q -- examples/toggle.hex 20      # Rust CLI: cycle pc pins_out
+cargo run -q -- examples/toggle.hex 20      # cycle, pc, pins_out
 ```
 
-The Docker image and toolchain are described in [docs/development.md](docs/development.md),
-and every check is listed in [docs/verification.md](docs/verification.md).
+The development container and the pinned tools are described in [docs/development.md](docs/development.md).
+The list of checks, with their commands, is in [docs/verification.md](docs/verification.md).
 
 ## Documentation
 
-- [docs/isa.md](docs/isa.md): instruction set, pipeline, trace format and assembly syntax.
-- [docs/protocols.md](docs/protocols.md): pin maps and timing for each protocol example.
-- [docs/verification.md](docs/verification.md): every check, its gate and its command, including
-  the `crates/partitioner` tests that place software on the grid.
-- [docs/arty_a7.md](docs/arty_a7.md): the Arty A7-35T test board and FPGA flow.
-- [docs/benchmark.md](docs/benchmark.md): speed of the Rust and OCaml models.
-- [docs/architecture.md](docs/architecture.md): brick topology, interfaces and floorplan.
-  - [docs/brick_model.md](docs/brick_model.md): cycle-stepped brick model and its test scope.
-- [docs/development.md](docs/development.md): dev image, pinned tool versions and the Tiny Tapeout flow.
-- [docs/physical_progress.md](docs/physical_progress.md): component validation and full-chip signoff gates.
-- [tiny_tapeout/docs/info.md](tiny_tapeout/docs/info.md): the Tiny Tapeout datasheet.
+- [Instruction set](docs/isa.md): instructions, pipeline, trace format and assembly syntax.
+- [Protocols](docs/protocols.md): pin maps and timing for each example.
+- [Verification](docs/verification.md): every check, its gate and its command.
+- [Architecture](docs/architecture.md) and [brick model](docs/brick_model.md).
+- [Development](docs/development.md): container, pinned versions and the Tiny Tapeout flow.
+- [Physical progress](docs/physical_progress.md): component validation and signoff gates.
+- [Arty A7-35T](docs/arty_a7.md) test board and [benchmark](docs/benchmark.md).
+- [Tiny Tapeout datasheet](tiny_tapeout/docs/info.md).
 
 ## Status
 
-What is built, what is verified, what is open and what is deferred: [docs/STATUS.md](docs/STATUS.md).
+See [docs/STATUS.md](docs/STATUS.md). In short: the software models and the SystemVerilog implement
+the single-brick topology, and the Veryl translation is checked against the SystemVerilog. Spade
+covers only the ALU and two memories. The physical design has no fit, routing or signoff result yet.
 
 ## License
 
-Apache License 2.0 ([LICENSE](LICENSE)). The attribution in [NOTICE](NOTICE) must be kept
-in any copy or derivative work (section 4(d) of the license).
+Apache License 2.0 ([LICENSE](LICENSE)). Keep the attribution in [NOTICE](NOTICE) in any copy or
+derivative work, as section 4(d) of the license requires.
