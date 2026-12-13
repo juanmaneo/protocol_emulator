@@ -5,11 +5,13 @@
 // Tests use process output and assertions to report failures.
 #![allow(clippy::expect_used, clippy::panic)]
 
-use std::process::{Command, Output};
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
 
 use protocol_emulator::isa::{IMEM_WORDS, NOP_WORD};
 use protocol_emulator::usb::firmware::compile_full_speed_packet;
 use protocol_emulator::usb::{DataPid, UsbPacket};
+use xtask::Task;
 
 /// Runs the xtask binary with its command-line arguments.
 fn run(arguments: &[&str]) -> Output {
@@ -60,7 +62,56 @@ fn data_packet_command_reports_invalid_pids_and_payload_bytes() {
     assert_eq!(invalid_pid.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&invalid_pid.stderr).contains("use data0 or data1"));
 
-    let invalid_byte = run(&["usb-fs-data", "data0", "100"]);
-    assert_eq!(invalid_byte.status.code(), Some(1));
-    assert!(String::from_utf8_lossy(&invalid_byte.stderr).contains("invalid USB data byte"));
+    let invalid_byte_length = run(&["usb-fs-data", "data0", "100"]);
+    assert_eq!(invalid_byte_length.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&invalid_byte_length.stderr).contains("one or two hex digits"));
+
+    let invalid_byte_hex = run(&["usb-fs-data", "data0", "GG"]);
+    assert_eq!(invalid_byte_hex.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&invalid_byte_hex.stderr).contains("expected hexadecimal"));
+}
+
+#[test]
+fn data_packet_command_reports_a_packet_larger_than_instruction_memory() {
+    let payload = vec!["00"; 64];
+    let mut arguments = vec!["usb-fs-data", "data0"];
+    arguments.extend(payload);
+
+    let output = run(&arguments);
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("packet needs"),
+        "unexpected error: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn usb_fs_data_task_reports_a_missing_pid() {
+    let error = Task::UsbFsData(Vec::new())
+        .run(Path::new("."))
+        .expect_err("a missing DATA PID is rejected");
+
+    assert!(format!("{error:#}").contains("<data0|data1>"));
+}
+
+#[test]
+fn data_packet_command_reports_a_closed_output_pipe() {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_xtask"))
+        .args(["usb-fs-data", "data0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("run xtask");
+    drop(child.stdout.take());
+
+    let output = child.wait_with_output().expect("wait for xtask");
+
+    assert_eq!(output.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("write CPU image"),
+        "unexpected error: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

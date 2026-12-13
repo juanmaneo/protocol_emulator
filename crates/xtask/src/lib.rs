@@ -222,7 +222,9 @@ impl Task {
         match self {
             Self::Coverage => coverage(root),
             Self::Examples(names) => examples(root, names),
-            Self::UsbFsData(arguments) => usb_fs::run(arguments),
+            Self::UsbFsData(arguments) => {
+                usb_fs::run(arguments).context("USB Full-Speed data packet generation failed")
+            }
             Self::Fpga => fpga(root),
             Self::Cleanup => cleanup(root),
             Self::DiffTraces(cycles) => diff_traces::run(root, cycles),
