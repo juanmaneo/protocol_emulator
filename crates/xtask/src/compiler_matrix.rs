@@ -262,19 +262,5 @@ pub(crate) fn row(name: &str, cxx: &str, prep: &str) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::verdict;
-
-    #[test]
-    fn classifies_matrix_agreement() {
-        for (result, status, expected) in [
-            ("gate=pass built=pass tested=pass", true, "accepted"),
-            ("gate=fail built=fail tested=fail", true, "rejected"),
-            ("gate=fail built=pass tested=fail", true, "DISAGREE"),
-            ("gate=pass built=pass tested=pass", false, "no-result"),
-            ("", true, "no-result"),
-        ] {
-            assert_eq!(verdict(result, status).0, expected);
-        }
-    }
-}
+#[path = "../tests/unit/compiler_matrix.rs"]
+mod tests;

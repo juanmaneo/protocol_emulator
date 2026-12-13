@@ -125,20 +125,5 @@ pub(crate) const fn default_cycles() -> &'static str {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{benchmark_command, quote_argument};
-    use std::path::Path;
-
-    #[test]
-    fn command_arguments_are_quoted_for_hyperfine_without_a_shell() {
-        assert_eq!(
-            benchmark_command(
-                Path::new("/tmp/build app"),
-                Path::new("examples/toggle.hex"),
-                42
-            ),
-            "\"/tmp/build app\" \"examples/toggle.hex\" 42"
-        );
-        assert_eq!(quote_argument("a\\b\"c"), "\"a\\\\b\\\"c\"");
-    }
-}
+#[path = "../tests/unit/benchmark.rs"]
+mod tests;
