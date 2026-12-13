@@ -6,9 +6,10 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use protocol_emulator::usb::high_speed::{
-    HIGH_SPEED_BULK_MAX_PACKET_SIZE, HighSpeedBulkOutDevice, HighSpeedBulkOutDeviceError,
-    HighSpeedBulkOutEndpoint, HighSpeedBulkOutError, HighSpeedBulkOutHost,
-    HighSpeedBulkOutHostError, HighSpeedBulkOutHostProgress,
+    HIGH_SPEED_BULK_MAX_PACKET_SIZE, HighSpeedBulkInDevice, HighSpeedBulkInDeviceError,
+    HighSpeedBulkInEndpoint, HighSpeedBulkInError, HighSpeedBulkOutDevice,
+    HighSpeedBulkOutDeviceError, HighSpeedBulkOutEndpoint, HighSpeedBulkOutError,
+    HighSpeedBulkOutHost, HighSpeedBulkOutHostError, HighSpeedBulkOutHostProgress,
 };
 use protocol_emulator::usb::{DataPid, HandshakePid, TokenPid, UsbPacket};
 
@@ -567,4 +568,271 @@ fn host_and_device_complete_a_ping_throttled_multi_packet_transfer() {
         "NYET still completes the transfer when the final packet was accepted"
     );
     assert_eq!(device.pop_received_payload(), Some(vec![0x3C]));
+}
+
+#[test]
+fn bulk_in_endpoint_bounds_the_queue_and_repeats_data_until_ack() {
+    let mut endpoint = HighSpeedBulkInEndpoint::new(1).expect("one transmit slot is valid");
+    assert_eq!(
+        endpoint.buffer_capacity(),
+        1,
+        "capacity is measured in packets"
+    );
+    assert_eq!(
+        HighSpeedBulkInEndpoint::new(0).err(),
+        Some(HighSpeedBulkInError::InvalidBufferCapacity),
+        "the endpoint needs at least one transmit slot"
+    );
+    assert_eq!(
+        endpoint.enqueue_payload(&[0; HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1]),
+        Err(HighSpeedBulkInError::PayloadTooLarge {
+            length: HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1,
+            maximum: HIGH_SPEED_BULK_MAX_PACKET_SIZE,
+        }),
+        "bulk IN payloads cannot exceed 512 bytes"
+    );
+    assert_eq!(
+        endpoint.receive_in_token(&token(TokenPid::Out, 3, 2)),
+        Err(HighSpeedBulkInError::NotInToken),
+        "only an IN token can request endpoint data"
+    );
+    assert_eq!(
+        endpoint.receive_ack(&UsbPacket::handshake(HandshakePid::Ack)),
+        Err(HighSpeedBulkInError::AckWithoutPendingData),
+        "an unsolicited ACK cannot advance the DATA toggle"
+    );
+    assert_eq!(
+        endpoint.receive_ack(&token(TokenPid::In, 3, 2)),
+        Err(HighSpeedBulkInError::NotHandshake),
+        "an IN token is not a host acknowledgement"
+    );
+    assert_eq!(endpoint.enqueue_payload(&[]), Ok(()));
+    assert_eq!(
+        endpoint.enqueue_payload(&[1]),
+        Err(HighSpeedBulkInError::BufferFull),
+        "the bounded queue refuses an additional packet"
+    );
+    let in_token = token(TokenPid::In, 3, 2);
+    assert_eq!(
+        endpoint.receive_in_token(&in_token),
+        Ok(data(DataPid::Data0, vec![])),
+        "the first queued payload is sent as DATA0"
+    );
+    assert_eq!(
+        endpoint.receive_in_token(&in_token),
+        Ok(data(DataPid::Data0, vec![])),
+        "an unacknowledged packet is retransmitted with the same toggle"
+    );
+    assert_eq!(
+        endpoint.receive_ack(&UsbPacket::handshake(HandshakePid::Nak)),
+        Err(HighSpeedBulkInError::UnexpectedHandshake(HandshakePid::Nak)),
+        "only ACK can retire the transmitted packet"
+    );
+    assert_eq!(
+        endpoint.receive_ack(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(()),
+        "ACK retires the queued packet"
+    );
+    assert_eq!(endpoint.expected_data_pid(), DataPid::Data1);
+    assert_eq!(
+        endpoint.receive_in_token(&in_token),
+        Ok(UsbPacket::handshake(HandshakePid::Nak)),
+        "an empty transmit queue responds with NAK"
+    );
+    endpoint.set_halted(true);
+    assert_eq!(endpoint.enqueue_payload(&[0xA5]), Ok(()));
+    assert_eq!(
+        endpoint.receive_in_token(&in_token),
+        Ok(UsbPacket::handshake(HandshakePid::Stall)),
+        "a halted endpoint responds with STALL"
+    );
+    endpoint.set_halted(false);
+    assert_eq!(endpoint.expected_data_pid(), DataPid::Data0);
+    assert_eq!(
+        endpoint.receive_in_token(&in_token),
+        Ok(data(DataPid::Data0, vec![0xA5])),
+        "clearing halt resets the DATA toggle and retains queued data"
+    );
+}
+
+#[test]
+fn bulk_in_device_routes_one_endpoint_and_retires_data_only_on_host_ack() {
+    assert_eq!(
+        HighSpeedBulkInDevice::new(128, 2, 1).err(),
+        Some(HighSpeedBulkInDeviceError::Packet(
+            protocol_emulator::usb::PacketError::AddressOutOfRange(128)
+        )),
+        "the device address must fit the token field"
+    );
+    assert_eq!(
+        HighSpeedBulkInDevice::new(7, 16, 1).err(),
+        Some(HighSpeedBulkInDeviceError::Packet(
+            protocol_emulator::usb::PacketError::EndpointOutOfRange(16)
+        )),
+        "the endpoint number must fit the token field"
+    );
+    assert_eq!(
+        HighSpeedBulkInDevice::new(7, 2, 0).err(),
+        Some(HighSpeedBulkInDeviceError::Endpoint(
+            HighSpeedBulkInError::InvalidBufferCapacity
+        )),
+        "the device requires at least one transmit slot"
+    );
+    let mut device = HighSpeedBulkInDevice::new(7, 2, 1).expect("valid device endpoint");
+    assert_eq!(
+        device.enqueue_payload(&[0x5A; HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1]),
+        Err(HighSpeedBulkInDeviceError::Endpoint(
+            HighSpeedBulkInError::PayloadTooLarge {
+                length: HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1,
+                maximum: HIGH_SPEED_BULK_MAX_PACKET_SIZE,
+            }
+        )),
+        "the device exposes endpoint payload validation"
+    );
+    assert_eq!(device.enqueue_payload(&[0x11]), Ok(()));
+    assert_eq!(
+        device.enqueue_payload(&[0x22]),
+        Err(HighSpeedBulkInDeviceError::Endpoint(
+            HighSpeedBulkInError::BufferFull
+        )),
+        "the device exposes bounded transmit buffering"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 8, 2)),
+        Ok(None),
+        "the device ignores a token for another address"
+    );
+    let in_token = token(TokenPid::In, 7, 2);
+    assert_eq!(
+        device.handle_packet(&in_token),
+        Ok(Some(data(DataPid::Data0, vec![0x11]))),
+        "the addressed IN token receives the queued DATA0"
+    );
+    assert_eq!(
+        device.handle_packet(&in_token),
+        Ok(Some(data(DataPid::Data0, vec![0x11]))),
+        "a lost ACK causes the device to return the same DATA0 again"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "host ACK retires the queued packet without a device reply"
+    );
+    assert_eq!(device.buffered_packet_count(), 0);
+    assert_eq!(
+        device.handle_packet(&in_token),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Nak))),
+        "the endpoint NAKs when no payload is queued"
+    );
+    device.set_halted(true);
+    assert_eq!(
+        device.handle_packet(&in_token),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall))),
+        "a halted device endpoint stalls IN requests"
+    );
+    device.set_halted(false);
+    assert_eq!(device.enqueue_payload(&[0x33]), Ok(()));
+    assert_eq!(
+        device.handle_packet(&in_token),
+        Ok(Some(data(DataPid::Data0, vec![0x33]))),
+        "clearing halt restarts the endpoint at DATA0"
+    );
+}
+
+#[test]
+fn host_ack_segments_three_packets_and_toggles_each_accepted_packet() {
+    let mut host = HighSpeedBulkOutHost::new(7, 2).expect("valid host endpoint");
+    assert_eq!(
+        host.start_transfer(vec![0xC3; 2 * HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1]),
+        Ok(vec![
+            token(TokenPid::Out, 7, 2),
+            data(DataPid::Data0, vec![0xC3; HIGH_SPEED_BULK_MAX_PACKET_SIZE]),
+        ]),
+        "the first packet holds 512 bytes"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(HighSpeedBulkOutHostProgress::Transmit(vec![
+            token(TokenPid::Out, 7, 2),
+            data(DataPid::Data1, vec![0xC3; HIGH_SPEED_BULK_MAX_PACKET_SIZE]),
+        ])),
+        "ACK advances to the second DATA1 packet"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(HighSpeedBulkOutHostProgress::Transmit(vec![
+            token(TokenPid::Out, 7, 2),
+            data(DataPid::Data0, vec![0xC3]),
+        ])),
+        "ACK advances to the final DATA0 packet"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(HighSpeedBulkOutHostProgress::Complete),
+        "the final ACK completes the transfer"
+    );
+}
+
+#[test]
+fn host_stall_during_ping_wait_ends_transfer_after_advancing_toggle() {
+    let mut host = HighSpeedBulkOutHost::new(7, 2).expect("valid host endpoint");
+    assert_eq!(
+        host.start_transfer(vec![0xA5; HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1])
+            .map(|_| ()),
+        Ok(()),
+        "the host starts a transfer"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nyet)),
+        Ok(HighSpeedBulkOutHostProgress::Transmit(vec![token(
+            TokenPid::Ping,
+            7,
+            2,
+        )])),
+        "NYET enters the PING wait phase"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Stall)),
+        Err(HighSpeedBulkOutHostError::Stalled),
+        "STALL while waiting for PING ends the transfer"
+    );
+    assert_eq!(
+        host.start_transfer(vec![0x11]),
+        Ok(vec![
+            token(TokenPid::Out, 7, 2),
+            data(DataPid::Data1, vec![0x11]),
+        ]),
+        "the accepted packet advances the toggle even when the next PING stalls"
+    );
+}
+
+#[test]
+fn bulk_in_device_ignores_non_in_packets_for_its_endpoint() {
+    let mut device = HighSpeedBulkInDevice::new(7, 2, 1).expect("valid device endpoint");
+    assert_eq!(device.enqueue_payload(&[0x44]), Ok(()));
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Out, 7, 2)),
+        Ok(None),
+        "an IN-only endpoint ignores an addressed OUT token"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::sof(1).expect("valid frame")),
+        Ok(None),
+        "an SOF packet does not consume queued IN data"
+    );
+    assert_eq!(
+        device.handle_packet(&data(DataPid::Data0, vec![0x55])),
+        Ok(None),
+        "a DATA packet from the host does not consume queued IN data"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "an ACK without a preceding IN response is ignored"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 2)),
+        Ok(Some(data(DataPid::Data0, vec![0x44]))),
+        "the queued payload remains available after unrelated packets"
+    );
 }

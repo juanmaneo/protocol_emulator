@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! Packet-level USB 2.0 High-Speed bulk OUT transfers and endpoint flow control.
+//! Packet-level USB 2.0 High-Speed bulk transfers and endpoint flow control.
 //!
-//! The endpoint model tracks DATA toggles and a finite receive buffer; the device model routes one
-//! configured address/endpoint and pairs OUT tokens with DATA packets. The host model segments
-//! transfers and handles ACK, NAK, NYET, PING and STALL responses. These models do not implement
-//! enumeration, endpoint descriptors, retry limits, packet timing, or the High-Speed PHY.
+//! The endpoint and device models cover bulk IN/OUT DATA toggles, finite buffering and transaction
+//! handshakes. The OUT host model segments transfers and handles NAK, NYET and PING flow control.
+//! These models do not implement enumeration, endpoint descriptors, retry limits, packet timing, or
+//! the High-Speed PHY.
 
 use std::collections::VecDeque;
 
@@ -572,5 +572,308 @@ impl HighSpeedBulkOutHost {
                 endpoint: self.endpoint_number,
             },
         }
+    }
+}
+
+/// Reports invalid configuration, transmit buffering, or packet order in the High-Speed bulk IN model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum HighSpeedBulkInError {
+    /// The transmit buffer must hold at least one packet.
+    #[error("High-Speed bulk IN buffer capacity must be nonzero")]
+    InvalidBufferCapacity,
+    /// The endpoint transmit buffer already contains its configured number of packets.
+    #[error("High-Speed bulk IN transmit buffer is full")]
+    BufferFull,
+    /// A queued payload exceeds the High-Speed bulk maximum packet size.
+    #[error("payload length {length} exceeds High-Speed bulk maximum {maximum}")]
+    PayloadTooLarge { length: usize, maximum: usize },
+    /// The endpoint received a packet other than an IN token.
+    #[error("expected a High-Speed IN token")]
+    NotInToken,
+    /// The endpoint received a packet other than a handshake.
+    #[error("expected a host handshake")]
+    NotHandshake,
+    /// The host handshake is not ACK.
+    #[error("expected an ACK handshake, received {0:?}")]
+    UnexpectedHandshake(HandshakePid),
+    /// No DATA packet is waiting for host acknowledgement.
+    #[error("no High-Speed bulk IN DATA packet is awaiting acknowledgement")]
+    AckWithoutPendingData,
+}
+
+const fn validate_in_buffer_capacity(buffer_capacity: usize) -> Result<(), HighSpeedBulkInError> {
+    if buffer_capacity == 0 {
+        Err(HighSpeedBulkInError::InvalidBufferCapacity)
+    } else {
+        Ok(())
+    }
+}
+
+/// Models a bounded High-Speed bulk IN transmit queue.
+///
+/// IN tokens return the queue head as DATA0/DATA1, NAK when the queue is empty, or STALL while
+/// halted. Repeated IN tokens before host ACK return the same packet. The DATA toggle advances and
+/// the queue head is removed only after ACK.
+#[derive(Debug)]
+pub struct HighSpeedBulkInEndpoint {
+    buffer_capacity: usize,
+    expected_toggle: DataToggle,
+    halted: bool,
+    awaiting_ack: bool,
+    pending_payloads: VecDeque<Vec<u8>>,
+}
+
+impl HighSpeedBulkInEndpoint {
+    /// Creates an endpoint with room for `buffer_capacity` queued packets.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkInError::InvalidBufferCapacity`] when the capacity is zero.
+    pub const fn new(buffer_capacity: usize) -> Result<Self, HighSpeedBulkInError> {
+        match validate_in_buffer_capacity(buffer_capacity) {
+            Ok(()) => Ok(Self::with_validated_capacity(buffer_capacity)),
+            Err(error) => Err(error),
+        }
+    }
+
+    const fn with_validated_capacity(buffer_capacity: usize) -> Self {
+        Self {
+            buffer_capacity,
+            expected_toggle: DataToggle::Zero,
+            halted: false,
+            awaiting_ack: false,
+            pending_payloads: VecDeque::new(),
+        }
+    }
+
+    /// Adds one packet to the transmit queue.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkInError::BufferFull`] when the queue has no free slot, or
+    /// [`HighSpeedBulkInError::PayloadTooLarge`] when `payload` exceeds 512 bytes.
+    pub fn enqueue_payload(&mut self, payload: &[u8]) -> Result<(), HighSpeedBulkInError> {
+        if payload.len() > HIGH_SPEED_BULK_MAX_PACKET_SIZE {
+            return Err(HighSpeedBulkInError::PayloadTooLarge {
+                length: payload.len(),
+                maximum: HIGH_SPEED_BULK_MAX_PACKET_SIZE,
+            });
+        }
+        if self.pending_payloads.len() == self.buffer_capacity {
+            return Err(HighSpeedBulkInError::BufferFull);
+        }
+        self.pending_payloads.push_back(payload.to_vec());
+        Ok(())
+    }
+
+    /// Processes an IN token and returns DATA, NAK, or STALL.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkInError::NotInToken`] unless `packet` is an IN token.
+    pub fn receive_in_token(
+        &mut self,
+        packet: &UsbPacket,
+    ) -> Result<UsbPacket, HighSpeedBulkInError> {
+        if !matches!(
+            &packet.kind,
+            PacketKind::Token {
+                pid: TokenPid::In,
+                ..
+            }
+        ) {
+            return Err(HighSpeedBulkInError::NotInToken);
+        }
+        if self.halted {
+            return Ok(UsbPacket::handshake(HandshakePid::Stall));
+        }
+        match self.pending_payloads.front() {
+            Some(payload) => {
+                self.awaiting_ack = true;
+                Ok(UsbPacket::data(self.expected_toggle.pid(), payload.clone()))
+            }
+            None => Ok(UsbPacket::handshake(HandshakePid::Nak)),
+        }
+    }
+
+    /// Processes a host ACK and advances the DATA toggle.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkInError::NotHandshake`] for a non-handshake packet,
+    /// [`HighSpeedBulkInError::UnexpectedHandshake`] for NAK, STALL or NYET, or
+    /// [`HighSpeedBulkInError::AckWithoutPendingData`] when no DATA packet awaits acknowledgement.
+    pub fn receive_ack(&mut self, packet: &UsbPacket) -> Result<(), HighSpeedBulkInError> {
+        let PacketKind::Handshake(pid) = &packet.kind else {
+            return Err(HighSpeedBulkInError::NotHandshake);
+        };
+        if *pid != HandshakePid::Ack {
+            return Err(HighSpeedBulkInError::UnexpectedHandshake(*pid));
+        }
+        if !self.awaiting_ack || self.pending_payloads.is_empty() {
+            return Err(HighSpeedBulkInError::AckWithoutPendingData);
+        }
+        drop(self.pending_payloads.pop_front());
+        self.awaiting_ack = false;
+        self.expected_toggle = self.expected_toggle.next();
+        Ok(())
+    }
+
+    /// Returns the number of packets waiting to be acknowledged.
+    pub fn buffered_packet_count(&self) -> usize {
+        self.pending_payloads.len()
+    }
+
+    /// Returns the configured transmit-buffer capacity in packets.
+    pub const fn buffer_capacity(&self) -> usize {
+        self.buffer_capacity
+    }
+
+    /// Returns the DATA PID used for the next newly transmitted packet.
+    pub const fn expected_data_pid(&self) -> DataPid {
+        self.expected_toggle.pid()
+    }
+
+    /// Sets the halted state; clearing a halt resets the DATA toggle to DATA0.
+    pub const fn set_halted(&mut self, halted: bool) {
+        if self.halted && !halted {
+            self.expected_toggle = DataToggle::Zero;
+            self.awaiting_ack = false;
+        }
+        if halted {
+            self.awaiting_ack = false;
+        }
+        self.halted = halted;
+    }
+}
+
+/// Reports invalid configuration or packet flow in a High-Speed bulk IN device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum HighSpeedBulkInDeviceError {
+    /// The configured USB address or endpoint number is outside its token field width.
+    #[error(transparent)]
+    Packet(#[from] PacketError),
+    /// The endpoint rejected its configuration, payload, or packet sequence.
+    #[error(transparent)]
+    Endpoint(#[from] HighSpeedBulkInError),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingInTransaction {
+    Idle,
+    AwaitingAck,
+}
+
+/// Models one address and one High-Speed bulk IN endpoint at packet level.
+///
+/// The device returns queued DATA for matching IN tokens and removes it only when the host ACKs.
+/// Other addresses and endpoint numbers receive no response. This model does not implement
+/// enumeration, descriptors, packet timing, or the High-Speed PHY.
+#[derive(Debug)]
+pub struct HighSpeedBulkInDevice {
+    address: Address,
+    endpoint_number: Endpoint,
+    endpoint: HighSpeedBulkInEndpoint,
+    pending_transaction: PendingInTransaction,
+}
+
+impl HighSpeedBulkInDevice {
+    /// Creates a device model for one address and one bulk IN endpoint.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkInDeviceError::Packet`] for an address above 127 or endpoint above 15,
+    /// or [`HighSpeedBulkInDeviceError::Endpoint`] when `buffer_capacity` is zero.
+    pub const fn new(
+        address: u8,
+        endpoint_number: u8,
+        buffer_capacity: usize,
+    ) -> Result<Self, HighSpeedBulkInDeviceError> {
+        let validated_address = match Address::new(address) {
+            Ok(checked_address) => checked_address,
+            Err(address_error) => {
+                return Err(HighSpeedBulkInDeviceError::Packet(address_error));
+            }
+        };
+        let validated_endpoint_number = match Endpoint::new(endpoint_number) {
+            Ok(checked_endpoint_number) => checked_endpoint_number,
+            Err(endpoint_number_error) => {
+                return Err(HighSpeedBulkInDeviceError::Packet(endpoint_number_error));
+            }
+        };
+        let validated_endpoint = match validate_in_buffer_capacity(buffer_capacity) {
+            Ok(()) => HighSpeedBulkInEndpoint::with_validated_capacity(buffer_capacity),
+            Err(endpoint_error) => {
+                return Err(HighSpeedBulkInDeviceError::Endpoint(endpoint_error));
+            }
+        };
+        Ok(Self {
+            address: validated_address,
+            endpoint_number: validated_endpoint_number,
+            endpoint: validated_endpoint,
+            pending_transaction: PendingInTransaction::Idle,
+        })
+    }
+
+    /// Adds one payload to the configured endpoint's transmit queue.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkInDeviceError::Endpoint`] when the queue is full or the payload is
+    /// larger than 512 bytes.
+    pub fn enqueue_payload(&mut self, payload: &[u8]) -> Result<(), HighSpeedBulkInDeviceError> {
+        self.endpoint.enqueue_payload(payload)?;
+        Ok(())
+    }
+
+    /// Processes one host packet and returns a device packet when this endpoint responds.
+    ///
+    /// Matching IN tokens return DATA, NAK, or STALL. A host ACK retires the outstanding DATA packet.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkInDeviceError::Endpoint`] if endpoint packet processing fails.
+    pub fn handle_packet(
+        &mut self,
+        packet: &UsbPacket,
+    ) -> Result<Option<UsbPacket>, HighSpeedBulkInDeviceError> {
+        match &packet.kind {
+            PacketKind::Token {
+                pid,
+                address,
+                endpoint,
+            } => {
+                self.pending_transaction = PendingInTransaction::Idle;
+                if *address != self.address || *endpoint != self.endpoint_number {
+                    return Ok(None);
+                }
+                if *pid == TokenPid::In {
+                    let response = self.endpoint.receive_in_token(packet)?;
+                    if matches!(&response.kind, PacketKind::Data { .. }) {
+                        self.pending_transaction = PendingInTransaction::AwaitingAck;
+                    }
+                    Ok(Some(response))
+                } else {
+                    Ok(None)
+                }
+            }
+            PacketKind::Handshake(HandshakePid::Ack)
+                if self.pending_transaction == PendingInTransaction::AwaitingAck =>
+            {
+                self.pending_transaction = PendingInTransaction::Idle;
+                self.endpoint.receive_ack(packet)?;
+                Ok(None)
+            }
+            PacketKind::Sof(_) | PacketKind::Data { .. } | PacketKind::Handshake(_) => {
+                self.pending_transaction = PendingInTransaction::Idle;
+                Ok(None)
+            }
+        }
+    }
+
+    /// Returns the number of queued packets waiting for host acknowledgement.
+    pub fn buffered_packet_count(&self) -> usize {
+        self.endpoint.buffered_packet_count()
+    }
+
+    /// Sets the halted state; clearing a halt resets the DATA toggle to DATA0.
+    pub const fn set_halted(&mut self, halted: bool) {
+        self.pending_transaction = PendingInTransaction::Idle;
+        self.endpoint.set_halted(halted);
     }
 }
