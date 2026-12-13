@@ -32,6 +32,9 @@ const PID_SETUP: u8 = 0b1101;
 const PID_IN: u8 = 0b1001;
 const PID_ACK: u8 = 0b0010;
 const PID_NAK: u8 = 0b1010;
+const PID_SOF: u8 = 0b0101;
+// The frame number that examples/usb_fs_sof.asm sends.
+const SOF_FRAME: u16 = 0x123;
 const PID_STALL: u8 = 0b1110;
 // The token that examples/usb_fs_token.asm sends.
 const TOKEN_ADDRESS: u8 = 7;
@@ -186,6 +189,21 @@ fn token_waveform_matches_the_encoder() {
 fn in_waveform_matches_the_encoder() {
     let slots = packet_slots(&token_bits(PID_IN, TOKEN_ADDRESS, TOKEN_ENDPOINT));
     assert_waveform(&pins_trace("usb_fs_in"), &expected_trace(&slots));
+}
+
+#[test]
+fn sof_waveform_matches_the_encoder() {
+    let fields: Vec<u8> = (0..11).map(|bit| ((SOF_FRAME >> bit) & 1) as u8).collect();
+    let data = [
+        lsb_first(pid_byte(PID_SOF), 8),
+        fields.clone(),
+        msb_first(crc5(&fields), 5),
+    ]
+    .concat();
+    assert_waveform(
+        &pins_trace("usb_fs_sof"),
+        &expected_trace(&packet_slots(&data)),
+    );
 }
 
 #[test]
