@@ -4,8 +4,8 @@
 //!
 //! The endpoint and device models cover bulk IN/OUT DATA toggles, finite buffering and transaction
 //! handshakes. The host models segment OUT transfers and receive IN transfers, including NAK, NYET
-//! and PING flow control. Hosts can opt into a retry limit. These models do not implement
-//! enumeration, packet timing, or the High-Speed PHY.
+//! and PING flow control, and performs packet-level endpoint-zero enumeration. Hosts can opt into a
+//! retry limit. Packet timing and the High-Speed PHY are not modeled.
 
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
@@ -1580,5 +1580,185 @@ impl HighSpeedBulkDevice {
         self.endpoints
             .iter_mut()
             .find(|configured| configured.matches(endpoint, direction))
+    }
+}
+
+/// Reports an invalid High-Speed control-device descriptor or endpoint setup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum HighSpeedControlDeviceError {
+    /// The address or endpoint number is outside its USB token field.
+    #[error(transparent)]
+    Packet(#[from] PacketError),
+    /// A device descriptor does not advertise USB 2.0 or a 64-byte endpoint zero.
+    #[error("invalid USB High-Speed device descriptor")]
+    InvalidDeviceDescriptor,
+    /// The underlying endpoint-zero or standard request model rejected the setup.
+    #[error(transparent)]
+    Device(#[from] super::DeviceError),
+}
+
+/// Models USB 2.0 High-Speed endpoint zero and standard control requests.
+///
+/// Control packets use the same packet-level request engine as the full-speed model. This type
+/// validates High-Speed configuration descriptors, including 512-byte bulk endpoints; it does not
+/// model the reset/chirp sequence or physical High-Speed signaling.
+pub struct HighSpeedControlDevice {
+    device: super::FullSpeedDevice,
+}
+
+impl std::fmt::Debug for HighSpeedControlDevice {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("HighSpeedControlDevice")
+            .field("address", &self.address())
+            .finish_non_exhaustive()
+    }
+}
+
+impl HighSpeedControlDevice {
+    /// Creates a control device with a 64-byte endpoint zero at `address`.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedControlDeviceError::Packet`] for an address outside `0..=127` or
+    /// [`HighSpeedControlDeviceError::Device`] if endpoint zero cannot be configured.
+    pub fn new(address: u8) -> Result<Self, HighSpeedControlDeviceError> {
+        let address = Address::new(address)?;
+        let endpoint_zero = Endpoint::new(0)?;
+        let mut device = super::FullSpeedDevice::new(address);
+        device.configure_endpoint(endpoint_zero, EndpointDirection::Out, 64)?;
+        device.configure_endpoint(endpoint_zero, EndpointDirection::In, 64)?;
+        Ok(Self { device })
+    }
+
+    /// Configures the device and its indexed High-Speed configuration descriptors.
+    ///
+    /// The descriptor must advertise USB 2.0 or newer and a 64-byte endpoint-zero maximum packet
+    /// size. Configuration indices follow the supplied order.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedControlDeviceError::InvalidDeviceDescriptor`] for a pre-USB-2.0 device or
+    /// a non-64-byte endpoint zero, or [`HighSpeedControlDeviceError::Device`] for malformed
+    /// descriptors or invalid configuration topology.
+    pub fn configure_configuration_descriptors(
+        &mut self,
+        device_descriptor: [u8; 18],
+        configuration_descriptors: Vec<Vec<u8>>,
+    ) -> Result<(), HighSpeedControlDeviceError> {
+        let usb_version = u16::from_le_bytes([device_descriptor[2], device_descriptor[3]]);
+        if usb_version < 0x0200 || device_descriptor[7] != 64 {
+            return Err(HighSpeedControlDeviceError::InvalidDeviceDescriptor);
+        }
+        self.device.configure_high_speed_configuration_descriptors(
+            device_descriptor,
+            configuration_descriptors,
+        )?;
+        Ok(())
+    }
+
+    /// Configures one High-Speed configuration descriptor.
+    ///
+    /// # Errors
+    /// Returns the same descriptor errors as
+    /// [`Self::configure_configuration_descriptors`].
+    pub fn configure_descriptors(
+        &mut self,
+        device_descriptor: [u8; 18],
+        configuration_descriptor: Vec<u8>,
+    ) -> Result<(), HighSpeedControlDeviceError> {
+        self.configure_configuration_descriptors(device_descriptor, vec![configuration_descriptor])
+    }
+
+    /// Configures language IDs and indexed string descriptors served by endpoint zero.
+    ///
+    /// # Errors
+    /// Returns the string-descriptor validation errors from [`super::DeviceError`].
+    pub fn configure_string_descriptor_languages(
+        &mut self,
+        language_sets: Vec<(u16, Vec<String>)>,
+    ) -> Result<(), super::DeviceError> {
+        self.device
+            .configure_string_descriptor_languages(language_sets)
+    }
+
+    /// Returns the address currently used to match token packets.
+    pub const fn address(&self) -> Address {
+        self.device.address()
+    }
+
+    /// Resets endpoint-zero protocol state and returns the device to address zero.
+    pub fn bus_reset(&mut self) {
+        self.device.bus_reset();
+    }
+
+    /// Processes one decoded host packet on the control endpoint.
+    ///
+    /// # Errors
+    /// Returns [`super::DeviceError`] for a malformed control-transfer sequence or request.
+    pub fn handle_packet(
+        &mut self,
+        packet: &UsbPacket,
+    ) -> Result<Option<UsbPacket>, super::DeviceError> {
+        self.device.handle_packet(packet)
+    }
+}
+
+impl super::UsbPacketBus for HighSpeedControlDevice {
+    type Error = HighSpeedControlDeviceError;
+
+    fn exchange(&mut self, packet: &UsbPacket) -> Result<Option<UsbPacket>, Self::Error> {
+        self.handle_packet(packet).map_err(Into::into)
+    }
+
+    fn bus_reset(&mut self) -> Result<(), Self::Error> {
+        HighSpeedControlDevice::bus_reset(self);
+        Ok(())
+    }
+}
+
+/// Enumerates USB 2.0 High-Speed devices using packet-level endpoint-zero transfers.
+///
+/// Enumeration reads the device descriptor and all configuration descriptors, assigns the requested
+/// address, and selects the first configuration. It does not model reset timing, chirp negotiation,
+/// or a High-Speed PHY.
+#[derive(Default)]
+pub struct HighSpeedHost {
+    host: super::FullSpeedHost,
+}
+
+impl HighSpeedHost {
+    /// Creates a host with DATA0 as the initial control-endpoint toggle.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Enumerates a High-Speed device and selects its first configuration.
+    ///
+    /// # Errors
+    /// Returns the descriptor, response and transport errors from [`super::EnumerationError`].
+    pub fn enumerate<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        assigned_address: Address,
+    ) -> Result<super::EnumeratedDevice, super::EnumerationError<B::Error>> {
+        self.enumerate_with_retries(bus, assigned_address, NonZeroUsize::MIN)
+    }
+
+    /// Enumerates a High-Speed device with bounded retries for unanswered control transactions.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::enumerate`].
+    pub fn enumerate_with_retries<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        assigned_address: Address,
+        attempts: NonZeroUsize,
+    ) -> Result<super::EnumeratedDevice, super::EnumerationError<B::Error>> {
+        self.host.enumerate_with_retries_at_speed(
+            bus,
+            assigned_address,
+            attempts,
+            super::DescriptorSpeed::High,
+        )
     }
 }

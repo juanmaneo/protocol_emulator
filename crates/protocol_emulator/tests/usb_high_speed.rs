@@ -13,9 +13,13 @@ use protocol_emulator::usb::high_speed::{
     HighSpeedBulkInError, HighSpeedBulkInHost, HighSpeedBulkInHostError,
     HighSpeedBulkInHostProgress, HighSpeedBulkOutDevice, HighSpeedBulkOutDeviceError,
     HighSpeedBulkOutEndpoint, HighSpeedBulkOutError, HighSpeedBulkOutHost,
-    HighSpeedBulkOutHostError, HighSpeedBulkOutHostProgress,
+    HighSpeedBulkOutHostError, HighSpeedBulkOutHostProgress, HighSpeedControlDevice,
+    HighSpeedControlDeviceError, HighSpeedHost,
 };
-use protocol_emulator::usb::{DataPid, EndpointDirection, HandshakePid, TokenPid, UsbPacket};
+use protocol_emulator::usb::{
+    Address, DataPid, EndpointDirection, EndpointTransferType, EnumerationError, HandshakePid,
+    TokenPid, UsbPacket,
+};
 
 fn token(pid: TokenPid, address: u8, endpoint: u8) -> UsbPacket {
     UsbPacket::token(pid, address, endpoint).expect("valid token fields")
@@ -39,6 +43,12 @@ fn configuration_with_descriptors(interface_count: u8, descriptors: &[u8]) -> Ve
     configuration[2..4].copy_from_slice(&total_length.to_le_bytes());
     configuration.extend_from_slice(descriptors);
     configuration
+}
+
+const fn high_speed_device_descriptor() -> [u8; 18] {
+    [
+        18, 1, 0, 2, 0, 0, 0, 64, 0x34, 0x12, 0x78, 0x56, 0, 1, 0, 0, 0, 1,
+    ]
 }
 
 fn high_speed_bulk_configuration() -> Vec<u8> {
@@ -1526,5 +1536,74 @@ fn composite_device_rejects_invalid_high_speed_descriptor_configuration_atomical
         device.enqueue_in_payload(3, &[0x33]),
         Ok(()),
         "the old endpoint remains usable after a rejected reconfiguration"
+    );
+}
+
+#[test]
+fn high_speed_host_enumerates_and_parses_high_speed_bulk_endpoints() {
+    let mut device = HighSpeedControlDevice::new(0).expect("default address is valid");
+    device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_bulk_configuration(),
+        )
+        .expect("valid High-Speed descriptors");
+    let mut host = HighSpeedHost::new();
+    let assigned_address = Address::new(7).expect("assigned address fits");
+
+    let enumerated = host
+        .enumerate(&mut device, assigned_address)
+        .expect("High-Speed device enumerates");
+
+    assert_eq!(enumerated.address(), assigned_address);
+    assert_eq!(device.address(), assigned_address);
+    assert_eq!(
+        enumerated.device_descriptor()[7],
+        64,
+        "enumeration retains the 64-byte High-Speed control packet size"
+    );
+    let interfaces = enumerated.interfaces(0).expect("configuration parsed");
+    let endpoints = interfaces[0].endpoints();
+    assert_eq!(
+        endpoints.len(),
+        2,
+        "both default-setting bulk directions parsed"
+    );
+    assert!(
+        endpoints.iter().all(|endpoint| {
+            endpoint.transfer_type() == EndpointTransferType::Bulk
+                && endpoint.maximum_packet_size() == 512
+        }),
+        "High-Speed bulk descriptors retain their 512-byte packet sizes"
+    );
+}
+
+#[test]
+fn high_speed_enumeration_rejects_invalid_device_setup_before_bus_traffic() {
+    assert_eq!(
+        HighSpeedControlDevice::new(128).err(),
+        Some(HighSpeedControlDeviceError::Packet(
+            protocol_emulator::usb::PacketError::AddressOutOfRange(128)
+        )),
+        "control devices use a seven-bit address"
+    );
+
+    let mut device = HighSpeedControlDevice::new(0).expect("default address is valid");
+    let mut invalid_descriptor = high_speed_device_descriptor();
+    invalid_descriptor[7] = 8;
+    assert_eq!(
+        device.configure_descriptors(invalid_descriptor, high_speed_bulk_configuration()),
+        Err(HighSpeedControlDeviceError::InvalidDeviceDescriptor),
+        "High-Speed endpoint zero must advertise 64 bytes"
+    );
+
+    let mut host = HighSpeedHost::new();
+    assert_eq!(
+        host.enumerate(
+            &mut device,
+            Address::new(0).expect("zero is a valid USB address")
+        ),
+        Err(EnumerationError::AssignedAddressIsZero),
+        "enumeration requires a nonzero address for the completed device"
     );
 }

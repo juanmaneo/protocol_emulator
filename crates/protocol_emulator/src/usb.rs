@@ -1708,6 +1708,31 @@ impl FullSpeedDevice {
         device_descriptor: [u8; DEVICE_DESCRIPTOR_LENGTH],
         configuration_descriptors: Vec<Vec<u8>>,
     ) -> Result<(), DeviceError> {
+        self.configure_configuration_descriptors_at_speed(
+            device_descriptor,
+            configuration_descriptors,
+            DescriptorSpeed::Full,
+        )
+    }
+
+    pub(crate) fn configure_high_speed_configuration_descriptors(
+        &mut self,
+        device_descriptor: [u8; DEVICE_DESCRIPTOR_LENGTH],
+        configuration_descriptors: Vec<Vec<u8>>,
+    ) -> Result<(), DeviceError> {
+        self.configure_configuration_descriptors_at_speed(
+            device_descriptor,
+            configuration_descriptors,
+            DescriptorSpeed::High,
+        )
+    }
+
+    fn configure_configuration_descriptors_at_speed(
+        &mut self,
+        device_descriptor: [u8; DEVICE_DESCRIPTOR_LENGTH],
+        configuration_descriptors: Vec<Vec<u8>>,
+        speed: DescriptorSpeed,
+    ) -> Result<(), DeviceError> {
         if usize::from(device_descriptor[0]) != DEVICE_DESCRIPTOR_LENGTH
             || device_descriptor[1] != DESCRIPTOR_DEVICE
             || !matches!(device_descriptor[7], 8 | 16 | 32 | 64)
@@ -1740,7 +1765,7 @@ impl FullSpeedDevice {
             if !is_complete_configuration_descriptor(descriptor) {
                 return Err(DeviceError::InvalidConfigurationDescriptor);
             }
-            let interfaces = parse_configuration_interfaces(descriptor, DescriptorSpeed::Full)
+            let interfaces = parse_configuration_interfaces(descriptor, speed)
                 .map_err(|_| DeviceError::InvalidConfigurationDescriptor)?;
             if !configuration_values.insert(descriptor[5]) {
                 return Err(DeviceError::InvalidConfigurationDescriptor);
@@ -2794,8 +2819,8 @@ impl FullSpeedDevice {
     }
 }
 
-/// Exchanges one decoded host packet with a full-speed device and returns its response packet.
-pub trait FullSpeedPacketBus {
+/// Exchanges one decoded host packet with a packet-level USB device and returns its response.
+pub trait UsbPacketBus {
     /// Reports failures from the packet transport or device model.
     type Error: std::error::Error + 'static;
 
@@ -2815,7 +2840,9 @@ pub trait FullSpeedPacketBus {
     fn bus_reset(&mut self) -> Result<(), Self::Error>;
 }
 
-impl FullSpeedPacketBus for FullSpeedDevice {
+pub use UsbPacketBus as FullSpeedPacketBus;
+
+impl UsbPacketBus for FullSpeedDevice {
     type Error = DeviceError;
 
     fn exchange(&mut self, packet: &UsbPacket) -> Result<Option<UsbPacket>, Self::Error> {
@@ -3825,6 +3852,16 @@ impl FullSpeedHost {
         assigned_address: Address,
         attempts: NonZeroUsize,
     ) -> Result<EnumeratedDevice, EnumerationError<B::Error>> {
+        self.enumerate_with_retries_at_speed(bus, assigned_address, attempts, DescriptorSpeed::Full)
+    }
+
+    fn enumerate_with_retries_at_speed<B: UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        assigned_address: Address,
+        attempts: NonZeroUsize,
+        speed: DescriptorSpeed,
+    ) -> Result<EnumeratedDevice, EnumerationError<B::Error>> {
         if assigned_address.get() == 0 {
             return Err(EnumerationError::AssignedAddressIsZero);
         }
@@ -3903,11 +3940,8 @@ impl FullSpeedHost {
                         attempts,
                     )?
                 };
-            let interfaces =
-                parse_configuration_interfaces(&configuration_descriptor, DescriptorSpeed::Full)
-                    .map_err(|_| {
-                        EnumerationError::InvalidConfigurationDescriptor(descriptor_index)
-                    })?;
+            let interfaces = parse_configuration_interfaces(&configuration_descriptor, speed)
+                .map_err(|_| EnumerationError::InvalidConfigurationDescriptor(descriptor_index))?;
             if !configuration_values.insert(configuration_descriptor[5]) {
                 return Err(EnumerationError::InvalidConfigurationDescriptor(
                     descriptor_index,
