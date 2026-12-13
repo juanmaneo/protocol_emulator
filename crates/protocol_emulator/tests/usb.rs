@@ -6,8 +6,8 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use protocol_emulator::usb::{
-    Address, DataPid, Endpoint, EndpointDirection, EndpointError, FrameNumber, FullSpeedEndpoint,
-    HandshakePid, LineState, TokenPid, UsbPacket,
+    Address, DataPid, DeviceError, Endpoint, EndpointDirection, EndpointError, FrameNumber,
+    FullSpeedDevice, FullSpeedEndpoint, HandshakePid, LineState, TokenPid, UsbPacket,
 };
 
 /// Decodes a generated line-state trace to the bytes sent after SYNC, while independently checking
@@ -272,6 +272,263 @@ fn endpoint_rejects_zero_or_excessive_maximum_packet_sizes() {
         FullSpeedEndpoint::new(EndpointDirection::In, 1024),
         Err(EndpointError::InvalidMaximumPacketSize(1024))
     ));
+}
+
+#[test]
+fn device_routes_out_transactions_and_acknowledges_duplicate_retries_once() {
+    let address = Address::new(7).expect("address fits");
+    let endpoint = Endpoint::new(2).expect("endpoint fits");
+    let mut device = FullSpeedDevice::new(address);
+    device
+        .configure_endpoint(endpoint, EndpointDirection::Out, 64)
+        .expect("endpoint configuration is valid");
+    let token = UsbPacket::token(TokenPid::Out, 7, 2).expect("token fields fit");
+    let data = UsbPacket::data(DataPid::Data0, vec![0x12, 0x34]);
+
+    assert_eq!(device.handle_packet(&token), Ok(None));
+    assert_eq!(
+        device.handle_packet(&data),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    assert_eq!(device.handle_packet(&token), Ok(None));
+    assert_eq!(
+        device.handle_packet(&data),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    assert_eq!(
+        device
+            .received_out_payloads(endpoint)
+            .expect("OUT endpoint is configured"),
+        &[vec![0x12, 0x34]]
+    );
+}
+
+#[test]
+fn device_retries_in_data_until_host_ack_then_toggles() {
+    let address = Address::new(7).expect("address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut device = FullSpeedDevice::new(address);
+    device
+        .configure_endpoint(endpoint, EndpointDirection::In, 64)
+        .expect("endpoint configuration is valid");
+    device
+        .queue_in_payload(endpoint, vec![0xa5])
+        .expect("payload fits endpoint");
+    let token = UsbPacket::token(TokenPid::In, 7, 1).expect("token fields fit");
+    let data0 = UsbPacket::data(DataPid::Data0, vec![0xa5]);
+
+    assert_eq!(device.handle_packet(&token), Ok(Some(data0.clone())));
+    assert_eq!(device.handle_packet(&token), Ok(Some(data0)));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None)
+    );
+    assert_eq!(
+        device.handle_packet(&token),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Nak)))
+    );
+    device
+        .queue_in_payload(endpoint, vec![0x5a])
+        .expect("payload fits endpoint");
+    assert_eq!(
+        device.handle_packet(&token),
+        Ok(Some(UsbPacket::data(DataPid::Data1, vec![0x5a])))
+    );
+}
+
+#[test]
+fn setup_transaction_resets_control_endpoint_toggles_to_data1() {
+    let address = Address::new(0).expect("default address fits");
+    let endpoint = Endpoint::new(0).expect("control endpoint fits");
+    let mut device = FullSpeedDevice::new(address);
+    device
+        .configure_endpoint(endpoint, EndpointDirection::Out, 8)
+        .expect("OUT control endpoint is valid");
+    device
+        .configure_endpoint(endpoint, EndpointDirection::In, 8)
+        .expect("IN control endpoint is valid");
+    device
+        .configure_endpoint(
+            Endpoint::new(1).expect("endpoint fits"),
+            EndpointDirection::Out,
+            64,
+        )
+        .expect("non-control endpoint is valid");
+    device
+        .set_endpoint_halted(endpoint, EndpointDirection::Out, true)
+        .expect("OUT control endpoint is configured");
+    device
+        .set_endpoint_halted(endpoint, EndpointDirection::In, true)
+        .expect("IN control endpoint is configured");
+    let setup = UsbPacket::token(TokenPid::Setup, 0, 0).expect("SETUP token fields fit");
+    assert_eq!(device.handle_packet(&setup), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, vec![0; 8])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+
+    device
+        .queue_in_payload(endpoint, vec![0x80])
+        .expect("status payload fits");
+    let input = UsbPacket::token(TokenPid::In, 0, 0).expect("IN token fields fit");
+    assert_eq!(
+        device.handle_packet(&input),
+        Ok(Some(UsbPacket::data(DataPid::Data1, vec![0x80])))
+    );
+    let output = UsbPacket::token(TokenPid::Out, 0, 0).expect("OUT token fields fit");
+    assert_eq!(device.handle_packet(&output), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data1, Vec::new())),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+}
+
+#[test]
+fn device_ignores_other_addresses_ping_and_start_of_frame() {
+    let mut device = FullSpeedDevice::new(Address::new(7).expect("address fits"));
+    let other_address = UsbPacket::token(TokenPid::Out, 8, 0).expect("token fields fit");
+    let ping = UsbPacket::token(TokenPid::Ping, 7, 0).expect("PING fields fit");
+    let sof = UsbPacket::sof(4).expect("frame number fits");
+    assert_eq!(device.handle_packet(&other_address), Ok(None));
+    assert_eq!(device.handle_packet(&ping), Ok(None));
+    assert_eq!(device.handle_packet(&sof), Ok(None));
+    assert_eq!(device.address().get(), 7);
+    device.assign_address(Address::new(9).expect("address fits"));
+    assert_eq!(device.address().get(), 9);
+}
+
+#[test]
+fn device_stalls_unconfigured_endpoints_and_reports_invalid_packet_order() {
+    let address = Address::new(7).expect("address fits");
+    let endpoint = Endpoint::new(3).expect("endpoint fits");
+    let mut device = FullSpeedDevice::new(address);
+    let input = UsbPacket::token(TokenPid::In, 7, 3).expect("token fields fit");
+    assert_eq!(
+        device.handle_packet(&input),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall)))
+    );
+    let output = UsbPacket::token(TokenPid::Out, 7, 3).expect("token fields fit");
+    assert_eq!(device.handle_packet(&output), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, Vec::new())),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall)))
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, Vec::new())),
+        Err(DeviceError::UnexpectedPacketSequence)
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Err(DeviceError::UnexpectedPacketSequence)
+    );
+    assert_eq!(
+        device.queue_in_payload(endpoint, vec![1]),
+        Err(DeviceError::EndpointNotConfigured {
+            endpoint,
+            direction: EndpointDirection::In,
+        })
+    );
+    assert_eq!(
+        device.set_endpoint_halted(endpoint, EndpointDirection::Out, true),
+        Err(DeviceError::EndpointNotConfigured {
+            endpoint,
+            direction: EndpointDirection::Out,
+        })
+    );
+}
+
+#[test]
+fn device_rejects_invalid_endpoint_configuration_and_duplicate_endpoints() {
+    let address = Address::new(7).expect("address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut device = FullSpeedDevice::new(address);
+    assert_eq!(
+        device.configure_endpoint(endpoint, EndpointDirection::Out, 0),
+        Err(DeviceError::Endpoint(
+            EndpointError::InvalidMaximumPacketSize(0)
+        ))
+    );
+    device
+        .configure_endpoint(endpoint, EndpointDirection::Out, 64)
+        .expect("endpoint configuration is valid");
+    assert_eq!(
+        device.configure_endpoint(endpoint, EndpointDirection::Out, 64),
+        Err(DeviceError::EndpointAlreadyConfigured {
+            endpoint,
+            direction: EndpointDirection::Out,
+        })
+    );
+}
+
+#[test]
+fn device_stalls_a_halted_endpoint_until_it_is_unhalted() {
+    let address = Address::new(7).expect("address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut device = FullSpeedDevice::new(address);
+    device
+        .configure_endpoint(endpoint, EndpointDirection::Out, 64)
+        .expect("endpoint configuration is valid");
+    device
+        .set_endpoint_halted(endpoint, EndpointDirection::Out, true)
+        .expect("OUT endpoint is configured");
+    let token = UsbPacket::token(TokenPid::Out, 7, 1).expect("token fields fit");
+    let data = UsbPacket::data(DataPid::Data0, vec![0x55]);
+    assert_eq!(device.handle_packet(&token), Ok(None));
+    assert_eq!(
+        device.handle_packet(&data),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall)))
+    );
+
+    device
+        .set_endpoint_halted(endpoint, EndpointDirection::Out, false)
+        .expect("OUT endpoint is configured");
+    assert_eq!(device.handle_packet(&token), Ok(None));
+    assert_eq!(
+        device.handle_packet(&data),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+}
+
+#[test]
+fn device_rejects_invalid_setup_target_and_setup_data_toggle() {
+    let mut device = FullSpeedDevice::new(Address::new(7).expect("address fits"));
+    let invalid_target = UsbPacket::token(TokenPid::Setup, 7, 1).expect("token fields fit");
+    assert_eq!(
+        device.handle_packet(&invalid_target),
+        Err(DeviceError::SetupEndpointNotZero(
+            Endpoint::new(1).expect("endpoint fits")
+        ))
+    );
+    let setup = UsbPacket::token(TokenPid::Setup, 7, 0).expect("token fields fit");
+    assert_eq!(device.handle_packet(&setup), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data1, Vec::new())),
+        Err(DeviceError::InvalidSetupDataPid(DataPid::Data1))
+    );
+    assert_eq!(device.handle_packet(&setup), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, Vec::new())),
+        Err(DeviceError::InvalidSetupLength(0))
+    );
+}
+
+#[test]
+fn device_propagates_endpoint_payload_errors_without_acknowledging() {
+    let address = Address::new(7).expect("address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut device = FullSpeedDevice::new(address);
+    device
+        .configure_endpoint(endpoint, EndpointDirection::Out, 1)
+        .expect("endpoint configuration is valid");
+    let output = UsbPacket::token(TokenPid::Out, 7, 1).expect("token fields fit");
+    assert_eq!(device.handle_packet(&output), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, vec![1, 2])),
+        Err(DeviceError::Endpoint(EndpointError::PayloadTooLarge {
+            length: 2,
+            maximum: 1,
+        }))
+    );
 }
 
 #[test]

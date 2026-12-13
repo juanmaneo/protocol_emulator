@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! Builds USB 1.x and USB 2.0 packet waveforms in software. This is a packet-level model; it does
-//! not model the electrical PHY, receiver sampling tolerance, bus reset or link negotiation.
+//! Builds USB 1.x and USB 2.0 packet waveforms and models full-speed device endpoint transactions.
+//! This is a packet-level model; it does not model the electrical PHY, receiver sampling tolerance,
+//! bus reset or link negotiation.
 
 use std::collections::VecDeque;
 
@@ -746,5 +747,309 @@ impl FullSpeedEndpoint {
             });
         }
         Ok(())
+    }
+
+    const fn reset_data_toggle(&mut self) {
+        self.next_pid = DataToggle::One;
+    }
+}
+
+/// Reports invalid configuration or packet order for a full-speed USB device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum DeviceError {
+    /// An endpoint number and direction are configured more than once.
+    #[error("USB endpoint {endpoint:?} {direction:?} is already configured")]
+    EndpointAlreadyConfigured {
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    },
+    /// An endpoint operation refers to a number/direction pair that is not configured.
+    #[error("USB endpoint {endpoint:?} {direction:?} is not configured")]
+    EndpointNotConfigured {
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    },
+    /// A packet requiring a preceding token or response has no matching transaction.
+    #[error("USB device received data or handshake without its matching transaction")]
+    UnexpectedPacketSequence,
+    /// SETUP tokens are valid only for endpoint zero.
+    #[error("USB SETUP token targets endpoint {0:?}, expected endpoint zero")]
+    SetupEndpointNotZero(Endpoint),
+    /// A SETUP transaction's data packet must use DATA0.
+    #[error("USB SETUP transaction received {0:?}, expected DATA0")]
+    InvalidSetupDataPid(DataPid),
+    /// A SETUP data packet must contain exactly eight bytes.
+    #[error("USB SETUP data packet has {0} bytes, expected eight")]
+    InvalidSetupLength(usize),
+    /// An endpoint operation failed.
+    #[error(transparent)]
+    Endpoint(#[from] EndpointError),
+}
+
+struct ConfiguredEndpoint {
+    number: Endpoint,
+    endpoint: FullSpeedEndpoint,
+}
+
+#[derive(Clone, Copy)]
+struct PendingOut {
+    endpoint: Endpoint,
+    setup: bool,
+}
+
+/// Routes full-speed host packets to one addressed device and its configured endpoints.
+///
+/// OUT and SETUP tokens are paired with the following DATA packet. IN tokens return queued endpoint
+/// data or NAK/STALL, and a later host ACK retires the pending IN packet. An unaddressed token gets no
+/// response. Descriptor handling and enumeration are left to the caller.
+pub struct FullSpeedDevice {
+    address: Address,
+    endpoints: Vec<ConfiguredEndpoint>,
+    pending_out: Option<PendingOut>,
+    pending_in: Option<Endpoint>,
+}
+
+impl FullSpeedDevice {
+    /// Creates a device that responds to the supplied USB address.
+    pub const fn new(address: Address) -> Self {
+        Self {
+            address,
+            endpoints: Vec::new(),
+            pending_out: None,
+            pending_in: None,
+        }
+    }
+
+    /// Returns the address used to match incoming token packets.
+    pub const fn address(&self) -> Address {
+        self.address
+    }
+
+    /// Applies a newly assigned address after the caller completes the SET_ADDRESS status stage.
+    pub const fn assign_address(&mut self, address: Address) {
+        self.address = address;
+        self.pending_out = None;
+        self.pending_in = None;
+    }
+
+    /// Adds one endpoint with its direction and full-speed maximum packet size.
+    ///
+    /// # Errors
+    /// Returns [`DeviceError::EndpointAlreadyConfigured`] for a duplicate number/direction pair or
+    /// [`DeviceError::Endpoint`] if the maximum packet size is invalid.
+    pub fn configure_endpoint(
+        &mut self,
+        number: Endpoint,
+        direction: EndpointDirection,
+        maximum_packet_size: usize,
+    ) -> Result<(), DeviceError> {
+        if self.endpoints.iter().any(|configured| {
+            configured.number == number && configured.endpoint.direction == direction
+        }) {
+            return Err(DeviceError::EndpointAlreadyConfigured {
+                endpoint: number,
+                direction,
+            });
+        }
+        let endpoint = FullSpeedEndpoint::new(direction, maximum_packet_size)?;
+        self.endpoints.push(ConfiguredEndpoint { number, endpoint });
+        Ok(())
+    }
+
+    /// Queues a payload for the next IN token on the selected endpoint.
+    ///
+    /// # Errors
+    /// Returns [`DeviceError::EndpointNotConfigured`] if no matching IN endpoint exists, or
+    /// [`DeviceError::Endpoint`] if the payload exceeds the endpoint's maximum packet size.
+    pub fn queue_in_payload(
+        &mut self,
+        number: Endpoint,
+        payload: Vec<u8>,
+    ) -> Result<(), DeviceError> {
+        self.endpoint_mut(number, EndpointDirection::In)
+            .ok_or(DeviceError::EndpointNotConfigured {
+                endpoint: number,
+                direction: EndpointDirection::In,
+            })?
+            .queue_in_payload(payload)?;
+        Ok(())
+    }
+
+    /// Sets whether a configured endpoint responds with STALL.
+    ///
+    /// # Errors
+    /// Returns [`DeviceError::EndpointNotConfigured`] if the number/direction pair is absent.
+    pub fn set_endpoint_halted(
+        &mut self,
+        number: Endpoint,
+        direction: EndpointDirection,
+        halted: bool,
+    ) -> Result<(), DeviceError> {
+        self.endpoint_mut(number, direction)
+            .ok_or(DeviceError::EndpointNotConfigured {
+                endpoint: number,
+                direction,
+            })?
+            .set_halted(halted);
+        Ok(())
+    }
+
+    /// Returns accepted OUT payloads for a configured OUT endpoint.
+    pub fn received_out_payloads(&self, number: Endpoint) -> Option<&[Vec<u8>]> {
+        self.endpoint(number, EndpointDirection::Out)
+            .map(FullSpeedEndpoint::received_out_payloads)
+    }
+
+    /// Processes one decoded host packet and returns the device's packet response, if any.
+    ///
+    /// OUT/SETUP tokens await a following DATA packet; an IN token immediately returns DATA or a
+    /// handshake; a host ACK retires the most recently returned IN data packet. SOF and tokens for
+    /// other addresses produce no response.
+    ///
+    /// # Errors
+    /// Returns [`DeviceError::UnexpectedPacketSequence`] for data or a handshake without a matching
+    /// token/response, [`DeviceError::SetupEndpointNotZero`], [`DeviceError::InvalidSetupDataPid`] or
+    /// [`DeviceError::InvalidSetupLength`] for malformed SETUP transactions, or
+    /// [`DeviceError::Endpoint`] when an endpoint rejects a packet.
+    pub fn handle_packet(&mut self, packet: &UsbPacket) -> Result<Option<UsbPacket>, DeviceError> {
+        match &packet.kind {
+            PacketKind::Token {
+                pid,
+                address,
+                endpoint,
+            } => self.handle_token(*pid, *address, *endpoint),
+            PacketKind::Data { pid, payload } => self.handle_out_data(*pid, payload.len(), packet),
+            PacketKind::Handshake(pid) => self.handle_host_handshake(*pid),
+            PacketKind::Sof(_) => {
+                self.pending_out = None;
+                self.pending_in = None;
+                Ok(None)
+            }
+        }
+    }
+
+    fn handle_token(
+        &mut self,
+        pid: TokenPid,
+        address: Address,
+        number: Endpoint,
+    ) -> Result<Option<UsbPacket>, DeviceError> {
+        self.pending_out = None;
+        self.pending_in = None;
+        if address != self.address {
+            return Ok(None);
+        }
+        match pid {
+            TokenPid::Out => {
+                self.pending_out = Some(PendingOut {
+                    endpoint: number,
+                    setup: false,
+                });
+                Ok(None)
+            }
+            TokenPid::Setup => {
+                if number.get() != 0 {
+                    return Err(DeviceError::SetupEndpointNotZero(number));
+                }
+                self.pending_out = Some(PendingOut {
+                    endpoint: number,
+                    setup: true,
+                });
+                Ok(None)
+            }
+            TokenPid::In => {
+                let Some(endpoint) = self.endpoint_mut(number, EndpointDirection::In) else {
+                    return Ok(Some(UsbPacket::handshake(HandshakePid::Stall)));
+                };
+                let response = endpoint.next_in_packet()?;
+                if matches!(&response.kind, PacketKind::Data { .. }) {
+                    self.pending_in = Some(number);
+                }
+                Ok(Some(response))
+            }
+            TokenPid::Ping => Ok(None),
+        }
+    }
+
+    fn handle_out_data(
+        &mut self,
+        pid: DataPid,
+        payload_length: usize,
+        packet: &UsbPacket,
+    ) -> Result<Option<UsbPacket>, DeviceError> {
+        let pending = self
+            .pending_out
+            .take()
+            .ok_or(DeviceError::UnexpectedPacketSequence)?;
+        if pending.setup {
+            if pid != DataPid::Data0 {
+                return Err(DeviceError::InvalidSetupDataPid(pid));
+            }
+            if payload_length != 8 {
+                return Err(DeviceError::InvalidSetupLength(payload_length));
+            }
+        }
+        let response = match self.endpoint_mut(pending.endpoint, EndpointDirection::Out) {
+            Some(endpoint) => {
+                if pending.setup {
+                    endpoint.set_halted(false);
+                }
+                endpoint.receive_out_packet(packet)?
+            }
+            None => HandshakePid::Stall,
+        };
+        if pending.setup && response == HandshakePid::Ack {
+            for configured in &mut self.endpoints {
+                if configured.number.get() == 0 {
+                    configured.endpoint.set_halted(false);
+                    configured.endpoint.reset_data_toggle();
+                }
+            }
+        }
+        Ok(Some(UsbPacket::handshake(response)))
+    }
+
+    fn handle_host_handshake(
+        &mut self,
+        handshake: HandshakePid,
+    ) -> Result<Option<UsbPacket>, DeviceError> {
+        let number = self
+            .pending_in
+            .take()
+            .ok_or(DeviceError::UnexpectedPacketSequence)?;
+        self.endpoint_mut(number, EndpointDirection::In)
+            .ok_or(DeviceError::EndpointNotConfigured {
+                endpoint: number,
+                direction: EndpointDirection::In,
+            })?
+            .acknowledge_in_packet(handshake)?;
+        Ok(None)
+    }
+
+    fn endpoint(
+        &self,
+        number: Endpoint,
+        direction: EndpointDirection,
+    ) -> Option<&FullSpeedEndpoint> {
+        self.endpoints
+            .iter()
+            .find(|configured| {
+                configured.number == number && configured.endpoint.direction == direction
+            })
+            .map(|configured| &configured.endpoint)
+    }
+
+    fn endpoint_mut(
+        &mut self,
+        number: Endpoint,
+        direction: EndpointDirection,
+    ) -> Option<&mut FullSpeedEndpoint> {
+        self.endpoints
+            .iter_mut()
+            .find(|configured| {
+                configured.number == number && configured.endpoint.direction == direction
+            })
+            .map(|configured| &mut configured.endpoint)
     }
 }

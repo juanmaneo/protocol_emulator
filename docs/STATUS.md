@@ -42,8 +42,8 @@ for how to run the flow.
 
 ## Protocols
 
-- The Rust packet and endpoint models handle token, SOF, DATA0/DATA1 and handshake packets, CRCs, packet decoding, DATA toggles, duplicate OUT packets and IN retransmission until ACK. A complete USB host/device controller, enumeration and bus transaction sequencing are not implemented.
-- The full-speed CPU examples send fixed one-byte DATA0/DATA1 packets only. Variable-length payload streaming and packet reception in CPU firmware are not implemented; there is no host/device transaction controller.
+- `FullSpeedDevice` routes decoded host packets by address/endpoint and models OUT/SETUP data, IN responses, ACKs, duplicate OUTs and DATA toggles. Enumeration, descriptor/control-request handling, host scheduling, timeouts and bus reset remain unimplemented.
+- The full-speed CPU examples still send fixed one-byte DATA0/DATA1 packets only. Variable-length firmware streaming and packet reception in CPU firmware are not implemented.
 - USB 3.2 Gen 1 symbol/scrambler codecs and Gen 2 data/control-block codecs exist. Gen 2 training/SYNC/SDS scrambling and raw 192-bit SKP framing are modeled, but SKP payload validation, ordered-set sequencing, insertion policy, link training and link state are open. Gen 4 encodes/decodes one 480-symbol block with RS(504,480), binary/ternary conversion and up to 12-symbol correction; transmitter distribution, ternary PHY, link state, USB4 routing and protocol tunneling are open. USB 2.0 High-Speed timing and PHY behavior are also unimplemented. None run at line rate on the 96 MHz CPU ([protocols](protocols.md)).
 - ULPI/eFPGA feasibility and the brick's clock/floorplan targets need to be re-evaluated against the current architecture.
 
