@@ -88,6 +88,22 @@ fn sof_waveform_matches_the_packet_model() {
 }
 
 #[test]
+fn data0_one_byte_waveform_matches_the_packet_model() {
+    assert_waveform(
+        "usb_fs_data0_ff",
+        UsbPacket::data(DataPid::Data0, vec![0xFF]),
+    );
+}
+
+#[test]
+fn data1_one_byte_waveform_matches_the_packet_model() {
+    assert_waveform(
+        "usb_fs_data1_ff",
+        UsbPacket::data(DataPid::Data1, vec![0xFF]),
+    );
+}
+
+#[test]
 fn ack_waveform_matches_the_packet_model() {
     assert_waveform("usb_fs_ack", UsbPacket::handshake(HandshakePid::Ack));
 }

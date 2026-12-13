@@ -112,7 +112,13 @@ different trace; its 32-bit trace is that of `protocol_emulator --slices 8`.
 | `camera_link` | Camera Link base configuration serializer. One 28-bit word per pixel clock. |
 | `usb_ls` | USB 1.1 low-speed ACK handshake on pins 0 (D+) and 1 (D−), then the bus is left idle. |
 | `usb_fs_token` | USB 1.1 full-speed OUT token to address 7, endpoint 0, on pins 0 (D+) and 1 (D−), then the bus is left idle. |
+| `usb_fs_in` | USB 1.1 full-speed IN token to address 7, endpoint 0, on pins 0 (D+) and 1 (D−), then the bus is left idle. |
+| `usb_fs_sof` | USB 2.0 full-speed SOF packet for frame 0x123 on pins 0 (D+) and 1 (D−). |
+| `usb_fs_data0_ff` | USB 2.0 full-speed DATA0 packet with the fixed payload byte 0xFF. |
+| `usb_fs_data1_ff` | USB 2.0 full-speed DATA1 packet with the fixed payload byte 0xFF. |
 | `usb_fs_ack` | USB 1.1 full-speed ACK handshake on pins 0 (D+) and 1 (D−), then the bus is left idle. |
+| `usb_fs_nak` | USB 1.1 full-speed NAK handshake on pins 0 (D+) and 1 (D−), then the bus is left idle. |
+| `usb_fs_stall` | USB 1.1 full-speed STALL handshake on pins 0 (D+) and 1 (D−), then the bus is left idle. |
 
 `carry_64` and `shift_64` are for two bricks linked as one 64-bit CPU; on this single brick they
 run with the link inputs tied off. The protocol examples work at logic levels. Their pin maps and

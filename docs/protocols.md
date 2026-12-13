@@ -22,6 +22,9 @@ numbering. Bits that a program does not use stay 0 on the output.
 | USB 1.1 low-speed ACK | `usb_ls.asm` | bit 0 D+, bit 1 D− | none |
 | USB 1.1 full-speed OUT token | `usb_fs_token.asm` | bit 0 D+, bit 1 D− | none |
 | USB 1.1 full-speed IN token | `usb_fs_in.asm` | bit 0 D+, bit 1 D− | none |
+| USB 2.0 full-speed SOF | `usb_fs_sof.asm` | bit 0 D+, bit 1 D− | none |
+| USB 2.0 full-speed DATA0, one byte | `usb_fs_data0_ff.asm` | bit 0 D+, bit 1 D− | none |
+| USB 2.0 full-speed DATA1, one byte | `usb_fs_data1_ff.asm` | bit 0 D+, bit 1 D− | none |
 | USB 1.1 full-speed ACK | `usb_fs_ack.asm` | bit 0 D+, bit 1 D− | none |
 | USB 1.1 full-speed NAK | `usb_fs_nak.asm` | bit 0 D+, bit 1 D− | none |
 | USB 1.1 full-speed STALL | `usb_fs_stall.asm` | bit 0 D+, bit 1 D− | none |
@@ -135,13 +138,13 @@ jitter to ±2 ns between consecutive differential transitions and ±1 ns for pai
 
 `usb_fs_token.asm` sends an OUT token to address 7, endpoint 0, `usb_fs_in.asm` sends an IN token to the same address and endpoint, and `usb_fs_ack.asm`, `usb_fs_nak.asm` and `usb_fs_stall.asm` send the ACK, NAK and STALL handshakes. Both drive D+ on `pins_out` bit 0 and D− on bit 1, with full-speed levels: J is `01` (D+ high), K is `10` and SE0 is `00`. A bit is 8 cycles: 83.3 ns at the nominal 96 MHz clock, exactly one 12 Mb/s bit time. The line is NRZI-encoded, and the token is bit-stuffed. The token program is 54 words and the ACK is 32 words, both within the 64-word memory.
 
-The reusable Rust packet model in `crates/protocol_emulator/src/usb.rs` encodes and decodes OUT/IN/SETUP, SOF, DATA0/DATA1 and ACK/NAK/STALL packets, including PID checks, CRC5/CRC16, bit stuffing, NRZI and EOP. `proto_usb_fs.rs` checks the fixed CPU examples against that public model cycle by cycle. The software model is packet-level; it is not a USB host/device controller, enumeration stack or electrical PHY.
+The reusable Rust packet model in `crates/protocol_emulator/src/usb.rs` encodes and decodes OUT/IN/SETUP, SOF, DATA0/DATA1 and ACK/NAK/STALL packets, including PID checks, CRC5/CRC16, bit stuffing, NRZI and EOP. `proto_usb_fs.rs` checks the fixed CPU examples against that public model cycle by cycle. The CPU's DATA0/DATA1 programs each send one fixed `0xFF` payload byte; they are not a variable-length transfer engine. The software model is packet-level, not a USB host/device controller, enumeration stack or electrical PHY.
 
 The tests do not check USB timing compliance; the cycle-level model shows the bit grid only. One cycle is about 10.4 ns, greater than the ±2 ns source-jitter limit, and the ±0.25% full-speed rate tolerance corresponds to 95.76–96.24 MHz (derived). The configured clock has not been physically verified, and the board must provide the D+ pull-up and electrical protection.
 
 ## Higher USB speeds
 
-The Rust packet model currently covers USB 2.0 packet formats at full-speed logic timing only. High Speed (480 Mb/s), USB 3.x (SuperSpeed) and USB4 software protocol models are not implemented. None can run at line rate on this 96 MHz bit-banging CPU: High Speed needs 0.2 CPU clocks per bit, while SuperSpeed and USB4 require SerDes and link-layer hardware that the chip does not contain.
+The full-speed example set includes fixed SOF and one-byte DATA0/DATA1 programs. The Rust packet model covers USB 2.0 packet formats at full-speed logic timing only. High Speed (480 Mb/s), USB 3.x (SuperSpeed) and USB4 software protocol models are not implemented. None can run at line rate on this 96 MHz bit-banging CPU: High Speed needs 0.2 CPU clocks per bit, while SuperSpeed and USB4 require SerDes and link-layer hardware that the chip does not contain.
 
 ## Full brick
 
