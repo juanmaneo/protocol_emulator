@@ -22,7 +22,8 @@
 # needs only a Rust toolchain.
 
 import os
-import subprocess  # noqa: S404  -- fixed argv lists, never a shell
+import shutil
+import subprocess  # ruff: ignore[suspicious-subprocess-import] -- argv only
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -89,9 +90,12 @@ class Ports:
 
 
 def build_rust_cli() -> None:
-    # cargo comes from PATH, as in every other script in this repo.
-    run = subprocess.run(
-        ["cargo", "build", "--locked", "--quiet"],  # noqa: S607
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        raise FileNotFoundError("cargo")
+    # The fixed argument list runs Cargo without a shell.
+    run = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
+        [cargo, "build", "--locked", "--quiet"],
         cwd=ROOT,
         capture_output=True,
         text=True,
@@ -120,7 +124,8 @@ def program_files() -> list[Path]:
 
 
 def rust_trace(hex_path: Path, pins: str) -> tuple[list[str], bool]:
-    run = subprocess.run(  # noqa: S603  -- argv list, no shell
+    # The fixed argument list runs the CLI without a shell.
+    run = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
         [RUST_CLI, "--brick", hex_path, str(CYCLES), pins],
         capture_output=True,
         text=True,
@@ -133,7 +138,8 @@ def rust_trace(hex_path: Path, pins: str) -> tuple[list[str], bool]:
 def rust_events(
     hex_path: Path, pins: str, cycles: int
 ) -> tuple[list[int], bool, int]:
-    run = subprocess.run(  # noqa: S603  -- argv list, no shell
+    # The fixed argument list runs the CLI without a shell.
+    run = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
         [RUST_CLI, "--brick", "--events", hex_path, str(cycles), pins],
         capture_output=True,
         text=True,
