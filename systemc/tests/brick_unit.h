@@ -6,9 +6,10 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <format>
 #include <span>
-#include <stdexcept>
 #include <string>
+#include <string_view>
 
 #include "brick.h"
 #include "bridge.h"
@@ -21,15 +22,27 @@
 
 namespace pe::test {
 
-inline pe::Program program_of(std::span<const std::uint16_t> words) {
+// Builds the program, or records a failure and returns an idle program, so a test never reads a
+// program that was not built.
+inline pe::Program program_of(Report& report, std::span<const std::uint16_t> words) {
     const pe::Result<pe::Program, pe::ProgramTooLong> program = pe::Program::from(words);
     if (!program) {
-        throw std::length_error{"a test program does not fit in the instruction memory"};
+        report.fail(std::format("test program has {} words, more than the instruction memory holds",
+                                program.error().words));
+        return *pe::Program::from({});
     }
     return *program;
 }
 
-inline pe::Program idle_program() { return program_of({}); }
+inline pe::Program idle_program() { return *pe::Program::from({}); }
+
+// Checks a fabric configuration step, and records the refusal in the report.
+inline void expect_config_accepted(Report& report, const pe::FabricResult& result,
+                                   std::string_view what) {
+    if (!result) {
+        report.fail(std::format("{}: refused: {}", what, result.error().message()));
+    }
+}
 
 inline void address_map_follows_the_spec(Report& report) {
     pe::Brick brick{idle_program()};
@@ -80,7 +93,7 @@ inline void brick_cpu_matches_the_machine_without_memory(Report& report) {
     constexpr std::array toggle_words{
         kLdiR1One, kOutR1, kDlyThree, kLdiR1Zero, kOutR1, kDlyThree, kJmpZero,
     };
-    const pe::Program program = program_of(std::span{toggle_words});
+    const pe::Program program = program_of(report, std::span{toggle_words});
     pe::Machine<pe::kBrickSlices> machine{program};
     pe::Brick brick{program};
     for (unsigned cycle = 0; cycle < 60; ++cycle) {
@@ -101,7 +114,7 @@ inline void ld_and_st_use_shared_sram(Report& report) {
         std::uint16_t{0xF920},  // ST R1, 32 (ignored)
         std::uint16_t{0x8005},
     };
-    pe::Brick brick{program_of(std::span{program_words})};
+    pe::Brick brick{program_of(report, std::span{program_words})};
     for (unsigned cycle = 0; cycle < 100; ++cycle) {
         static_cast<void>(brick.step());
     }
@@ -118,7 +131,7 @@ inline void single_etpu_matmul_runs(Report& report) {
     brick.set_sram(2, 0xFF05);
     brick.set_sram(3, 0x02FD);
     pe::FabricConfig config;
-    config.route_ext(0, pe::kLineExt);
+    expect_config_accepted(report, config.route_ext(0, pe::kLineExt), "route external output");
     const auto loaded = brick.load_config(config);
     expect_true(report, loaded.has_value(), "eFPGA config loads");
     brick.set_ext_in(1);
@@ -147,8 +160,8 @@ inline void serial_client_writes_and_reads_shared_sram(Report& report) {
 
 inline void fabric_config_follows_the_bit_layout(Report& report) {
     pe::FabricConfig config;
-    config.lut(0, {1, 2, 3, 4}, 0x8888, true);
-    config.route_ext(0, pe::kLineLut);
+    expect_config_accepted(report, config.lut(0, {1, 2, 3, 4}, 0x8888, true), "LUT 0");
+    expect_config_accepted(report, config.route_ext(0, pe::kLineLut), "route external output");
     expect_equal(report, config.bits().size(), pe::kCfgBits,
                  "configuration has expected chain length");
 }
@@ -156,10 +169,10 @@ inline void fabric_config_follows_the_bit_layout(Report& report) {
 inline void load_config_takes_177_clocks(Report& report) {
     pe::Brick brick{idle_program()};
     pe::FabricConfig config;
-    config.lut(0, {}, 0xFFFF, false);
-    config.route_ext(3, pe::kLineLut);
+    expect_config_accepted(report, config.lut(0, {}, 0xFFFF, false), "LUT 0");
+    expect_config_accepted(report, config.route_ext(3, pe::kLineLut), "route external output");
     const auto before = brick.cycles();
-    static_cast<void>(brick.load_config(config));
+    expect_true(report, brick.load_config(config).has_value(), "eFPGA config loads");
     expect_equal(report, brick.cycles() - before, std::uint64_t{pe::kCfgBits + 1},
                  "configuration shifts and update consume expected clocks");
     expect_equal(report, brick.ext_out(), std::uint8_t{0x08}, "configured LUT reaches output pin");
@@ -172,8 +185,8 @@ inline void etpu_finishes_its_job_after_a_trap(Report& report) {
     brick.set_sram(2, 0xFF05);
     brick.set_sram(3, 0x02FD);
     pe::FabricConfig config;
-    config.route_ext(0, pe::kLineExt);
-    static_cast<void>(brick.load_config(config));
+    expect_config_accepted(report, config.route_ext(0, pe::kLineExt), "route external output");
+    expect_true(report, brick.load_config(config).has_value(), "eFPGA config loads");
     brick.set_ext_in(1);
     for (unsigned cycle = 0; cycle < 80; ++cycle) {
         static_cast<void>(brick.step());
@@ -183,13 +196,13 @@ inline void etpu_finishes_its_job_after_a_trap(Report& report) {
 
 inline void cpu_observes_etpu_writeback_through_shared_sram(Report& report) {
     constexpr std::array program_words{std::uint16_t{0xF102}, std::uint16_t{0x8000}};
-    pe::Brick brick{program_of(std::span{program_words})};
+    pe::Brick brick{program_of(report, std::span{program_words})};
     brick.set_sram(0, 0xFE03);
     brick.set_sram(1, 0x0401);
     brick.set_sram(2, 0xFF05);
     brick.set_sram(3, 0x02FD);
     pe::FabricConfig config;
-    config.route_ext(0, pe::kLineExt);
+    expect_config_accepted(report, config.route_ext(0, pe::kLineExt), "route external output");
     const auto loaded = brick.load_config(config);
     expect_true(report, loaded.has_value(), "eFPGA config loads");
     brick.set_ext_in(1);

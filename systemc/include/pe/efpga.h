@@ -10,11 +10,13 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
-#include <format>
 #include <optional>
-#include <stdexcept>
+#include <utility>
 
 #include "bridge.h"
+#include "described_error.h"
+#include "error.h"
+#include "result.h"
 
 namespace pe {
 
@@ -208,17 +210,46 @@ private:
     LutValues lut_reg_{};
 };
 
+// Lists the reasons a fabric configuration is refused. Each one has its text in ErrorMessages.
+enum class FabricError : std::uint8_t {
+    LutOutOfRange,
+    ExtOutputOutOfRange,
+    IntOutputOutOfRange,
+    BusLineOutOfRange,
+};
+
+template <>
+struct ErrorMessages<FabricError> {
+    static constexpr auto kTable = std::to_array<Message<FabricError>>({
+        {.kind = FabricError::LutOutOfRange, .text = "LUT is not one of the fabric's LUTs"},
+        {.kind = FabricError::ExtOutputOutOfRange,
+         .text = "external output is not one of the fabric's outputs"},
+        {.kind = FabricError::IntOutputOutOfRange,
+         .text = "internal output is not one of the serial client's outputs"},
+        {.kind = FabricError::BusLineOutOfRange, .text = "bus line does not exist"},
+    });
+};
+
+using FabricResult = Result<void, DescribedError<FabricError>>;
+
 // Builds a fabric configuration by LUT and route, so a caller does not compute bit positions. The
-// bits are in scan order, so bit 0 is the first bit of the configuration.
+// bits are in scan order, so bit 0 is the first bit of the configuration. A refused setting leaves
+// the configuration as it was.
 class FabricConfig {
 public:
     // Sets LUT `index` to the truth table `truth`, with input k taking bus line `inputs[k]`. The
-    // output is registered when `registered` is set and combinational otherwise. Throws
-    // std::out_of_range if `index` or a bus line is out of range.
-    void lut(std::size_t index, const std::array<std::uint8_t, kLutInputs>& inputs,
-             std::uint16_t truth, bool registered) {
+    // output is registered when `registered` is set and combinational otherwise. Fails if `index`
+    // or a bus line is out of range.
+    [[nodiscard]] FabricResult lut(std::size_t index,
+                                   const std::array<std::uint8_t, kLutInputs>& inputs,
+                                   std::uint16_t truth, bool registered) {
         if (index >= kLuts) {
-            throw std::out_of_range(std::format("LUT {} is not one of {}", index, kLuts));
+            return std::unexpected(DescribedError{FabricError::LutOutOfRange});
+        }
+        for (const std::uint8_t line : inputs) {
+            if (line >= kBusLines) {
+                return std::unexpected(DescribedError{FabricError::BusLineOutOfRange});
+            }
         }
         const std::size_t base = index * kLutBits;
         for (std::size_t bit = 0; bit < kTruthBits; ++bit) {
@@ -228,37 +259,42 @@ public:
             set_field(base + kSelectAt + (input * kSelectBits), inputs.at(input));
         }
         bits_.at(base + kRegisteredAt) = registered;
+        return {};
     }
 
-    // Routes bus line `line` to external output `output` (0 to 7). Throws std::out_of_range if
-    // `output` or `line` is out of range.
-    void route_ext(std::size_t output, std::uint8_t line) {
+    // Routes bus line `line` to external output `output` (0 to 7). Fails if `output` or `line` is
+    // out of range.
+    [[nodiscard]] FabricResult route_ext(std::size_t output, std::uint8_t line) {
         if (output >= kExtOutputs) {
-            throw std::out_of_range(
-                std::format("external output {} is not one of {}", output, kExtOutputs));
+            return std::unexpected(DescribedError{FabricError::ExtOutputOutOfRange});
+        }
+        if (line >= kBusLines) {
+            return std::unexpected(DescribedError{FabricError::BusLineOutOfRange});
         }
         set_field(kRouteBase + (output * kSelectBits), line);
+        return {};
     }
 
-    // Routes bus line `line` to internal output `output`: 0 drives bit_in, 1 shift and 2 go. Throws
-    // std::out_of_range if `output` or `line` is out of range.
-    void route_int(std::size_t output, std::uint8_t line) {
+    // Routes bus line `line` to internal output `output`: 0 drives bit_in, 1 shift and 2 go. Fails
+    // if `output` or `line` is out of range.
+    [[nodiscard]] FabricResult route_int(std::size_t output, std::uint8_t line) {
         if (output >= kInternalOutputs) {
-            throw std::out_of_range(
-                std::format("internal output {} is not one of {}", output, kInternalOutputs));
+            return std::unexpected(DescribedError{FabricError::IntOutputOutOfRange});
+        }
+        if (line >= kBusLines) {
+            return std::unexpected(DescribedError{FabricError::BusLineOutOfRange});
         }
         set_field(kRouteBase + ((kExtOutputs + output) * kSelectBits), line);
+        return {};
     }
 
     // Returns the configuration bits, bit 0 first.
     [[nodiscard]] const ConfigBits& bits() const { return bits_; }
 
 private:
-    // Writes the select `line` at bit `at`, least significant bit first.
+    // Writes the select `line` at bit `at`, least significant bit first. The caller checks that
+    // `line` names a bus line.
     void set_field(std::size_t at, std::uint8_t line) {
-        if (line >= kBusLines) {
-            throw std::out_of_range(std::format("bus line {} does not exist", line));
-        }
         for (std::size_t bit = 0; bit < kSelectBits; ++bit) {
             bits_.at(at + bit) = bit_of(line, bit);
         }
