@@ -4,13 +4,29 @@
 """Compatibility launcher for the Rust Arty USB-UART loader."""
 
 import pathlib
-import subprocess
+import shutil
+import subprocess  # ruff: ignore[suspicious-subprocess-import] -- no shell.
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-result = subprocess.run(
-    ["cargo", "xtask", "fpga-load", *sys.argv[1:]],
-    cwd=ROOT,
-    check=False,
-)
-raise SystemExit(result.returncode)
+
+
+def main() -> int:
+    """Run the Rust FPGA loader and return its exit status."""
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        raise FileNotFoundError("cargo")
+
+    try:
+        subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] -- argv.
+            [cargo, "xtask", "fpga-load", *sys.argv[1:]],
+            cwd=ROOT,
+            check=True,
+        )
+    except subprocess.CalledProcessError as error:
+        return error.returncode
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
