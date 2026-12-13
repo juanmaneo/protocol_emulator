@@ -8,9 +8,10 @@
 use std::num::NonZeroUsize;
 
 use protocol_emulator::usb::high_speed::{
-    HIGH_SPEED_BULK_MAX_PACKET_SIZE, HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE, HighSpeedBulkDevice,
-    HighSpeedBulkDeviceError, HighSpeedBulkInDevice, HighSpeedBulkInDeviceError,
-    HighSpeedBulkInEndpoint, HighSpeedBulkInError, HighSpeedBulkInHost, HighSpeedBulkInHostError,
+    HIGH_SPEED_BULK_MAX_PACKET_SIZE, HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE,
+    HIGH_SPEED_ISOCHRONOUS_MAX_PACKET_SIZE, HighSpeedBulkDevice, HighSpeedBulkDeviceError,
+    HighSpeedBulkInDevice, HighSpeedBulkInDeviceError, HighSpeedBulkInEndpoint,
+    HighSpeedBulkInError, HighSpeedBulkInHost, HighSpeedBulkInHostError,
     HighSpeedBulkInHostProgress, HighSpeedBulkOutDevice, HighSpeedBulkOutDeviceError,
     HighSpeedBulkOutEndpoint, HighSpeedBulkOutError, HighSpeedBulkOutHost,
     HighSpeedBulkOutHostError, HighSpeedBulkOutHostProgress, HighSpeedControlDevice,
@@ -19,7 +20,8 @@ use protocol_emulator::usb::high_speed::{
     HighSpeedInterruptInEndpoint, HighSpeedInterruptInHost, HighSpeedInterruptInHostError,
     HighSpeedInterruptInHostProgress, HighSpeedInterruptOutDevice, HighSpeedInterruptOutEndpoint,
     HighSpeedInterruptOutError, HighSpeedInterruptOutHost, HighSpeedInterruptOutHostError,
-    HighSpeedInterruptOutHostProgress,
+    HighSpeedInterruptOutHostProgress, HighSpeedIsochronousEndpointError,
+    HighSpeedIsochronousInEndpoint, HighSpeedIsochronousOutEndpoint,
 };
 use protocol_emulator::usb::{
     Address, DataPid, Endpoint, EndpointDirection, EndpointTransferType, EnumerationError,
@@ -87,6 +89,31 @@ fn high_speed_interrupt_configuration(endpoint_address: u8, maximum_packet_size:
             packet_size_low,
             packet_size_high,
             4,
+        ],
+    )
+}
+
+fn high_speed_isochronous_configuration(endpoint_address: u8, maximum_packet_size: u16) -> Vec<u8> {
+    let [packet_size_low, packet_size_high] = maximum_packet_size.to_le_bytes();
+    configuration_with_descriptors(
+        1,
+        &[
+            9,
+            4,
+            0,
+            0,
+            1,
+            0xff,
+            0,
+            0,
+            0,
+            7,
+            5,
+            endpoint_address,
+            1,
+            packet_size_low,
+            packet_size_high,
+            1,
         ],
     )
 }
@@ -2403,6 +2430,198 @@ fn high_speed_control_halt_requests_update_bulk_runtime_and_status() {
         device.handle_packet(&data(DataPid::Data0, vec![0xB2])),
         Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
         "clearing halt restarts the OUT data toggle and accepts DATA0"
+    );
+}
+
+#[test]
+fn high_speed_isochronous_endpoints_deliver_data0_without_duplicate_suppression() {
+    let mut out = HighSpeedIsochronousOutEndpoint::new(2, 4)
+        .expect("valid isochronous OUT endpoint capacity and packet size");
+    let packet = data(DataPid::Data0, vec![0xA1]);
+    assert_eq!(out.receive_data_packet(&packet), Ok(true));
+    assert_eq!(out.receive_data_packet(&packet), Ok(true));
+    assert_eq!(out.buffered_packet_count(), 2);
+    assert_eq!(out.pop_received_payload(), Some(vec![0xA1]));
+    assert_eq!(out.pop_received_payload(), Some(vec![0xA1]));
+
+    assert_eq!(
+        out.receive_data_packet(&data(DataPid::Data1, vec![0xA2])),
+        Err(HighSpeedIsochronousEndpointError::UnsupportedDataPid(
+            DataPid::Data1
+        ))
+    );
+    assert_eq!(
+        out.receive_data_packet(&token(TokenPid::Out, 7, 1)),
+        Err(HighSpeedIsochronousEndpointError::NotDataPacket)
+    );
+    assert_eq!(
+        out.receive_data_packet(&data(DataPid::Data0, vec![0; 5])),
+        Err(HighSpeedIsochronousEndpointError::PayloadTooLarge {
+            length: 5,
+            maximum: 4,
+        })
+    );
+
+    assert_eq!(out.receive_data_packet(&packet), Ok(true));
+    assert_eq!(out.receive_data_packet(&packet), Ok(true));
+    assert_eq!(out.receive_data_packet(&packet), Ok(false));
+    assert_eq!(out.buffered_packet_count(), 2);
+}
+
+#[test]
+fn high_speed_isochronous_in_endpoints_bound_packets_and_emit_data0() {
+    assert_eq!(
+        HighSpeedIsochronousInEndpoint::new(0, 64).err(),
+        Some(HighSpeedIsochronousEndpointError::InvalidBufferCapacity)
+    );
+    assert_eq!(
+        HighSpeedIsochronousInEndpoint::new(1, HIGH_SPEED_ISOCHRONOUS_MAX_PACKET_SIZE + 1).err(),
+        Some(HighSpeedIsochronousEndpointError::InvalidMaximumPacketSize(
+            HIGH_SPEED_ISOCHRONOUS_MAX_PACKET_SIZE + 1
+        ))
+    );
+
+    let mut endpoint = HighSpeedIsochronousInEndpoint::new(2, 4)
+        .expect("valid isochronous IN endpoint capacity and packet size");
+    assert_eq!(endpoint.next_packet(), None);
+    endpoint
+        .enqueue_payload(vec![0xA1])
+        .expect("first packet fits");
+    endpoint
+        .enqueue_payload(vec![0xA2])
+        .expect("second packet fits");
+    assert_eq!(
+        endpoint.enqueue_payload(vec![0xA3]),
+        Err(HighSpeedIsochronousEndpointError::BufferFull)
+    );
+    assert_eq!(
+        endpoint.enqueue_payload(vec![0; 5]),
+        Err(HighSpeedIsochronousEndpointError::PayloadTooLarge {
+            length: 5,
+            maximum: 4,
+        })
+    );
+    assert_eq!(
+        endpoint.next_packet(),
+        Some(data(DataPid::Data0, vec![0xA1]))
+    );
+    assert_eq!(
+        endpoint.next_packet(),
+        Some(data(DataPid::Data0, vec![0xA2]))
+    );
+    assert_eq!(endpoint.next_packet(), None);
+}
+
+#[test]
+fn high_speed_composite_device_routes_isochronous_packets_without_handshakes() {
+    let mut in_device = HighSpeedBulkDevice::new(7).expect("valid device address");
+    in_device
+        .configure_from_configuration_descriptor(
+            &high_speed_isochronous_configuration(0x81, 1024),
+            2,
+        )
+        .expect("valid one-transaction isochronous IN endpoint");
+    in_device
+        .enqueue_in_payload(1, &[0xA1])
+        .expect("queue first isochronous payload");
+    in_device
+        .enqueue_in_payload(1, &[0xA2])
+        .expect("queue second isochronous payload");
+    assert_eq!(
+        in_device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(data(DataPid::Data0, vec![0xA1])))
+    );
+    assert_eq!(
+        in_device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "an ACK is not part of an isochronous IN transaction"
+    );
+    assert_eq!(
+        in_device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(data(DataPid::Data0, vec![0xA2])))
+    );
+
+    let mut out_device = HighSpeedBulkDevice::new(7).expect("valid device address");
+    out_device
+        .configure_from_configuration_descriptor(&high_speed_isochronous_configuration(0x01, 64), 1)
+        .expect("valid one-transaction isochronous OUT endpoint");
+    assert_eq!(
+        out_device.set_halted(1, EndpointDirection::Out, true),
+        Err(HighSpeedBulkDeviceError::IsochronousEndpointCannotHalt {
+            endpoint: 1,
+            direction: EndpointDirection::Out,
+        })
+    );
+    assert_eq!(
+        out_device.handle_packet(&token(TokenPid::Out, 7, 1)),
+        Ok(None)
+    );
+    assert_eq!(
+        out_device.handle_packet(&data(DataPid::Data0, vec![0xB1])),
+        Ok(None),
+        "isochronous OUT does not return an ACK"
+    );
+    assert_eq!(out_device.pop_received_payload(1), Ok(Some(vec![0xB1])));
+}
+
+#[test]
+fn high_speed_isochronous_device_enumerates_and_rejects_endpoint_halt() {
+    let mut device = HighSpeedDevice::new(0, 1).expect("valid address and queue capacity");
+    device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_isochronous_configuration(0x81, 1024),
+        )
+        .expect("valid isochronous descriptor");
+    let mut host = HighSpeedHost::new();
+    let address = Address::new(7).expect("assigned address fits");
+    host.enumerate(&mut device, address)
+        .expect("High-Speed isochronous device enumerates");
+    assert_eq!(device.endpoint_count(), 1);
+
+    device
+        .enqueue_in_payload(1, &[0xA1])
+        .expect("enumeration activated the isochronous IN endpoint");
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(data(DataPid::Data0, vec![0xA1]))),
+        "configuration activation does not attempt to synchronize an isochronous halt state"
+    );
+    assert!(
+        host.set_endpoint_halt(
+            &mut device,
+            address,
+            Endpoint::new(1).expect("endpoint number fits"),
+            EndpointDirection::In,
+        )
+        .is_err(),
+        "the standard endpoint halt request is rejected for isochronous endpoints"
+    );
+}
+
+#[test]
+fn high_speed_isochronous_descriptor_rejects_high_bandwidth_transactions() {
+    let mut device = HighSpeedBulkDevice::new(7).expect("valid device address");
+    device
+        .configure_from_configuration_descriptor(&high_speed_isochronous_configuration(0x81, 64), 1)
+        .expect("initial single-transaction configuration");
+    assert_eq!(
+        device.configure_from_configuration_descriptor(
+            &high_speed_isochronous_configuration(0x81, 0x0840),
+            1,
+        ),
+        Err(HighSpeedBulkDeviceError::UnsupportedHighBandwidthIsochronous { endpoint: 1 })
+    );
+    assert_eq!(device.endpoint_count(), 1);
+    assert_eq!(device.enqueue_in_payload(1, &[0xA1]), Ok(()));
+
+    let mut out_device = HighSpeedBulkDevice::new(7).expect("valid device address");
+    assert_eq!(
+        out_device.configure_from_configuration_descriptor(
+            &high_speed_isochronous_configuration(0x01, 0x0840),
+            1,
+        ),
+        Err(HighSpeedBulkDeviceError::UnsupportedHighBandwidthIsochronous { endpoint: 1 })
     );
 }
 
