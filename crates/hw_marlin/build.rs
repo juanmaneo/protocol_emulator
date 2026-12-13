@@ -3,27 +3,62 @@
 
 use std::env;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::PathBuf;
-use std::process::Command;
+use std::process::{Command, ExitStatus};
 
-use anyhow::{Context, bail};
+use thiserror::Error;
 
 const VERILATOR_COMMIT: &str = "bbb60a403932a9f695cb6ff001ceb73de6ad9234";
 const VERILATOR_VERSION: &str = "5.054";
 const FLEX_COMMIT: &str = "ab49343b08c933e32de8de78132649f9560a3727";
 
-fn main() -> anyhow::Result<()> {
+/// Holds the failures of the build script. Each variant names the step that failed and keeps the
+/// I/O error that caused it.
+#[derive(Debug, Error)]
+enum BuildError {
+    #[error("{action}: could not start process")]
+    Spawn {
+        action: &'static str,
+        #[source]
+        source: io::Error,
+    },
+    #[error("{action}: process exited with {status}")]
+    Failed {
+        action: &'static str,
+        status: ExitStatus,
+    },
+    #[error("Cargo did not set OUT_DIR")]
+    MissingOutDir,
+    #[error("{action}")]
+    Io {
+        action: &'static str,
+        #[source]
+        source: io::Error,
+    },
+    #[error("checking the installed Verilator version")]
+    VersionProbe(#[source] io::Error),
+    #[error("installed Verilator --version exited with {0}")]
+    VersionStatus(ExitStatus),
+    #[error("expected Verilator {VERILATOR_VERSION}, got {0}")]
+    VersionMismatch(String),
+    #[error("checking sccache availability")]
+    SccacheProbe(#[source] io::Error),
+    #[error("sccache --version exited with {0}")]
+    SccacheStatus(ExitStatus),
+}
+
+fn main() -> Result<(), BuildError> {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-env-changed=PATH");
 
     let compiler_cache = compiler_cache()?;
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR").context("Cargo did not set OUT_DIR")?);
+    let out_dir = PathBuf::from(env::var_os("OUT_DIR").ok_or(BuildError::MissingOutDir)?);
     let archive = out_dir.join(format!("verilator-{VERILATOR_COMMIT}.tar.gz"));
     let source = out_dir.join("verilator-source");
     let prefix = out_dir.join("verilator-install");
-    fs::create_dir_all(&source).context("creating Verilator source directory")?;
-    fs::create_dir_all(&prefix).context("creating Verilator install directory")?;
+    create_dir(&source, "creating Verilator source directory")?;
+    create_dir(&prefix, "creating Verilator install directory")?;
 
     let url = format!("https://github.com/verilator/verilator/archive/{VERILATOR_COMMIT}.tar.gz");
     run(
@@ -48,7 +83,10 @@ fn main() -> anyhow::Result<()> {
             .arg("--strip-components=1"),
         "extracting the pinned Verilator source",
     )?;
-    fs::create_dir_all(source.join("include")).context("creating Verilator include directory")?;
+    create_dir(
+        &source.join("include"),
+        "creating Verilator include directory",
+    )?;
     let lexer_header = source.join("include/FlexLexer.h");
     let lexer_url =
         format!("https://raw.githubusercontent.com/westes/flex/{FLEX_COMMIT}/src/FlexLexer.h");
@@ -92,16 +130,13 @@ fn main() -> anyhow::Result<()> {
     let version = Command::new(&executable)
         .arg("--version")
         .output()
-        .context("checking the installed Verilator version")?;
+        .map_err(BuildError::VersionProbe)?;
     if !version.status.success() {
-        bail!(
-            "installed Verilator --version exited with {}",
-            version.status
-        );
+        return Err(BuildError::VersionStatus(version.status));
     }
     let version_stdout = String::from_utf8_lossy(&version.stdout);
     if !version_stdout.contains(&format!("Verilator {VERILATOR_VERSION}")) {
-        bail!("expected Verilator {VERILATOR_VERSION}, got {version_stdout}");
+        return Err(BuildError::VersionMismatch(version_stdout.into_owned()));
     }
 
     println!(
@@ -111,7 +146,14 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn compiler_cache() -> anyhow::Result<&'static str> {
+/// Creates `path` and its parents. Only the step that failed is named, so the error says what to fix.
+fn create_dir(path: &std::path::Path, action: &'static str) -> Result<(), BuildError> {
+    fs::create_dir_all(path).map_err(|source| BuildError::Io { action, source })
+}
+
+/// Returns the compiler cache to use for Verilator's object files. A missing sccache is not an
+/// error: the build falls back to direct compilation, and says so in the build log.
+fn compiler_cache() -> Result<&'static str, BuildError> {
     let output = match Command::new("sccache").arg("--version").output() {
         Ok(output) => output,
         Err(error)
@@ -125,20 +167,21 @@ fn compiler_cache() -> anyhow::Result<&'static str> {
             );
             return Ok("env");
         }
-        Err(error) => return Err(error).context("checking sccache availability"),
+        Err(error) => return Err(BuildError::SccacheProbe(error)),
     };
     if !output.status.success() {
-        bail!("sccache --version exited with {}", output.status);
+        return Err(BuildError::SccacheStatus(output.status));
     }
     Ok("sccache")
 }
 
-fn run(command: &mut Command, action: &str) -> anyhow::Result<()> {
+/// Runs `command` and fails with the step's name if it cannot start or exits non-zero.
+fn run(command: &mut Command, action: &'static str) -> Result<(), BuildError> {
     let status = command
         .status()
-        .with_context(|| format!("{action}: could not start process"))?;
+        .map_err(|source| BuildError::Spawn { action, source })?;
     if !status.success() {
-        bail!("{action}: process exited with {status}");
+        return Err(BuildError::Failed { action, status });
     }
     Ok(())
 }

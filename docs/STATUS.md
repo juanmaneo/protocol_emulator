@@ -33,8 +33,7 @@ component result is not full-chip validation.
 Rules are in [coding_rules](../coding_rules/). These do not follow them yet:
 
 - Rust: 38 unit tests in `crates/protocol_emulator/tests/unit/` use `use super::*` and test private items,
-  which the rules forbid. They are attached to 19 `src` files with `#[path]`. `anyhow` is used in the
-  `hw_marlin` build script.
+  which the rules forbid. They are attached to 19 `src` files with `#[path]`.
 - C++: `systemc/include/pe/efpga.h` uses `.at()`, which can throw `std::out_of_range`.
 - SystemVerilog: `systemverilog/testbench/rtl/tb_protocol_emulator.sv` has no `PASS` line and uses `$finish(0)` on error.
 - Python: `ruff check` reports findings; `mypy` runs only in the dev image.
