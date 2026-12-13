@@ -117,6 +117,97 @@ impl FrameNumber {
     }
 }
 
+/// Reports malformed USB setup-request payloads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum SetupPacketError {
+    /// A setup request must contain exactly eight bytes.
+    #[error("USB setup request has {0} bytes, expected eight")]
+    InvalidLength(usize),
+}
+
+/// Holds the eight fields in a USB control-transfer SETUP data packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SetupPacket {
+    request_type: u8,
+    request: u8,
+    value: u16,
+    index: u16,
+    length: u16,
+}
+
+impl SetupPacket {
+    /// Creates a setup request from its decoded fields.
+    pub const fn new(request_type: u8, request: u8, value: u16, index: u16, length: u16) -> Self {
+        Self {
+            request_type,
+            request,
+            value,
+            index,
+            length,
+        }
+    }
+
+    /// Decodes the eight-byte, little-endian setup-request representation.
+    ///
+    /// # Errors
+    /// Returns [`SetupPacketError::InvalidLength`] unless `bytes` has exactly eight elements.
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self, SetupPacketError> {
+        let bytes: [u8; 8] = bytes
+            .try_into()
+            .map_err(|_| SetupPacketError::InvalidLength(bytes.len()))?;
+        Ok(Self::new(
+            bytes[0],
+            bytes[1],
+            u16::from_le_bytes([bytes[2], bytes[3]]),
+            u16::from_le_bytes([bytes[4], bytes[5]]),
+            u16::from_le_bytes([bytes[6], bytes[7]]),
+        ))
+    }
+
+    /// Encodes the request fields in USB wire byte order.
+    pub const fn to_bytes(self) -> [u8; 8] {
+        let value = self.value.to_le_bytes();
+        let index = self.index.to_le_bytes();
+        let length = self.length.to_le_bytes();
+        [
+            self.request_type,
+            self.request,
+            value[0],
+            value[1],
+            index[0],
+            index[1],
+            length[0],
+            length[1],
+        ]
+    }
+
+    /// Returns `bmRequestType`.
+    pub const fn request_type(self) -> u8 {
+        self.request_type
+    }
+
+    /// Returns `bRequest`.
+    pub const fn request(self) -> u8 {
+        self.request
+    }
+
+    /// Returns `wValue`.
+    pub const fn value(self) -> u16 {
+        self.value
+    }
+
+    /// Returns `wIndex`.
+    pub const fn index(self) -> u16 {
+        self.index
+    }
+
+    /// Returns `wLength`.
+    pub const fn length(self) -> u16 {
+        self.length
+    }
+}
+
 /// Names one differential bus state at the packet-level logic interface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineState {
@@ -749,8 +840,15 @@ impl FullSpeedEndpoint {
         Ok(())
     }
 
-    const fn reset_data_toggle(&mut self) {
+    const fn maximum_packet_size(&self) -> usize {
+        self.maximum_packet_size
+    }
+
+    fn reset_control_transfer(&mut self) {
+        self.halted = false;
         self.next_pid = DataToggle::One;
+        self.transmit_queue.clear();
+        self.pending_in = None;
     }
 }
 
@@ -779,9 +877,21 @@ pub enum DeviceError {
     /// A SETUP transaction's data packet must use DATA0.
     #[error("USB SETUP transaction received {0:?}, expected DATA0")]
     InvalidSetupDataPid(DataPid),
-    /// A SETUP data packet must contain exactly eight bytes.
-    #[error("USB SETUP data packet has {0} bytes, expected eight")]
-    InvalidSetupLength(usize),
+    /// A control-transfer status OUT packet must use DATA1.
+    #[error("USB control status OUT received {0:?}, expected DATA1")]
+    InvalidControlStatusPid(DataPid),
+    /// A control-transfer status OUT packet must have an empty payload.
+    #[error("USB control status OUT has {0} payload bytes, expected zero")]
+    InvalidControlStatusLength(usize),
+    /// The supplied device descriptor has invalid fields or endpoint-zero sizing.
+    #[error("USB device descriptor is invalid or disagrees with endpoint zero")]
+    InvalidDeviceDescriptor,
+    /// The supplied configuration descriptor has an invalid header or total length.
+    #[error("USB configuration descriptor is invalid")]
+    InvalidConfigurationDescriptor,
+    /// A setup-request payload could not be decoded.
+    #[error(transparent)]
+    SetupPacket(#[from] SetupPacketError),
     /// An endpoint operation failed.
     #[error(transparent)]
     Endpoint(#[from] EndpointError),
@@ -793,21 +903,52 @@ struct ConfiguredEndpoint {
 }
 
 #[derive(Clone, Copy)]
-struct PendingOut {
-    endpoint: Endpoint,
-    setup: bool,
+enum PendingOut {
+    Data(Endpoint),
+    Setup(Endpoint),
 }
+
+#[derive(Clone, Copy)]
+enum ControlTransferState {
+    Idle,
+    DataIn { packets_remaining: usize },
+    StatusOut,
+    StatusIn(Option<ControlStatusAction>),
+}
+
+#[derive(Clone, Copy)]
+enum ControlStatusAction {
+    SetAddress(Address),
+    SetConfiguration(u8),
+}
+
+const CONTROL_ENDPOINT: Endpoint = Endpoint(0);
+const REQUEST_GET_DESCRIPTOR: u8 = 6;
+const REQUEST_SET_ADDRESS: u8 = 5;
+const REQUEST_GET_CONFIGURATION: u8 = 8;
+const REQUEST_SET_CONFIGURATION: u8 = 9;
+const DESCRIPTOR_DEVICE: u8 = 1;
+const DESCRIPTOR_CONFIGURATION: u8 = 2;
+const DEVICE_DESCRIPTOR_LENGTH: usize = 18;
+const CONFIGURATION_DESCRIPTOR_LENGTH: usize = 9;
+const REQUEST_TYPE_STANDARD_DEVICE_IN: u8 = 0x80;
+const REQUEST_TYPE_STANDARD_DEVICE_OUT: u8 = 0x00;
 
 /// Routes full-speed host packets to one addressed device and its configured endpoints.
 ///
 /// OUT and SETUP tokens are paired with the following DATA packet. IN tokens return queued endpoint
-/// data or NAK/STALL, and a later host ACK retires the pending IN packet. An unaddressed token gets no
-/// response. Descriptor handling and enumeration are left to the caller.
+/// data or NAK/STALL, and a later host ACK retires the pending IN packet. It serves one configured
+/// device descriptor and one configuration descriptor, plus SET_ADDRESS and configuration requests.
+/// An unaddressed token gets no response; strings, class requests and bus reset are not modeled.
 pub struct FullSpeedDevice {
     address: Address,
     endpoints: Vec<ConfiguredEndpoint>,
     pending_out: Option<PendingOut>,
     pending_in: Option<Endpoint>,
+    device_descriptor: Option<[u8; 18]>,
+    configuration_descriptor: Option<Vec<u8>>,
+    configuration: u8,
+    control_transfer: ControlTransferState,
 }
 
 impl FullSpeedDevice {
@@ -818,6 +959,10 @@ impl FullSpeedDevice {
             endpoints: Vec::new(),
             pending_out: None,
             pending_in: None,
+            device_descriptor: None,
+            configuration_descriptor: None,
+            configuration: 0,
+            control_transfer: ControlTransferState::Idle,
         }
     }
 
@@ -831,6 +976,62 @@ impl FullSpeedDevice {
         self.address = address;
         self.pending_out = None;
         self.pending_in = None;
+        self.control_transfer = ControlTransferState::Idle;
+    }
+
+    /// Configures one device descriptor and one complete configuration descriptor.
+    ///
+    /// The device descriptor must advertise the configured endpoint-zero packet size. The
+    /// configuration descriptor's `wTotalLength` must match its byte length.
+    ///
+    /// # Errors
+    /// Returns [`DeviceError::InvalidDeviceDescriptor`] or
+    /// [`DeviceError::InvalidConfigurationDescriptor`] when either descriptor is malformed, or
+    /// [`DeviceError::EndpointNotConfigured`] if both endpoint-zero directions are not configured.
+    pub fn configure_descriptors(
+        &mut self,
+        device_descriptor: [u8; DEVICE_DESCRIPTOR_LENGTH],
+        configuration_descriptor: Vec<u8>,
+    ) -> Result<(), DeviceError> {
+        if usize::from(device_descriptor[0]) != DEVICE_DESCRIPTOR_LENGTH
+            || device_descriptor[1] != DESCRIPTOR_DEVICE
+            || !matches!(device_descriptor[7], 8 | 16 | 32 | 64)
+            || device_descriptor[17] != 1
+        {
+            return Err(DeviceError::InvalidDeviceDescriptor);
+        }
+        let control_out = self
+            .endpoint(CONTROL_ENDPOINT, EndpointDirection::Out)
+            .ok_or(DeviceError::EndpointNotConfigured {
+                endpoint: CONTROL_ENDPOINT,
+                direction: EndpointDirection::Out,
+            })?;
+        let control_in = self
+            .endpoint(CONTROL_ENDPOINT, EndpointDirection::In)
+            .ok_or(DeviceError::EndpointNotConfigured {
+                endpoint: CONTROL_ENDPOINT,
+                direction: EndpointDirection::In,
+            })?;
+        let maximum_packet_size = usize::from(device_descriptor[7]);
+        if control_out.maximum_packet_size() != maximum_packet_size
+            || control_in.maximum_packet_size() != maximum_packet_size
+        {
+            return Err(DeviceError::InvalidDeviceDescriptor);
+        }
+        if configuration_descriptor.len() < CONFIGURATION_DESCRIPTOR_LENGTH
+            || usize::from(configuration_descriptor[0]) != CONFIGURATION_DESCRIPTOR_LENGTH
+            || configuration_descriptor[1] != DESCRIPTOR_CONFIGURATION
+            || usize::from(u16::from_le_bytes([
+                configuration_descriptor[2],
+                configuration_descriptor[3],
+            ])) != configuration_descriptor.len()
+            || configuration_descriptor[5] == 0
+        {
+            return Err(DeviceError::InvalidConfigurationDescriptor);
+        }
+        self.device_descriptor = Some(device_descriptor);
+        self.configuration_descriptor = Some(configuration_descriptor);
+        Ok(())
     }
 
     /// Adds one endpoint with its direction and full-speed maximum packet size.
@@ -909,8 +1110,9 @@ impl FullSpeedDevice {
     ///
     /// # Errors
     /// Returns [`DeviceError::UnexpectedPacketSequence`] for data or a handshake without a matching
-    /// token/response, [`DeviceError::SetupEndpointNotZero`], [`DeviceError::InvalidSetupDataPid`] or
-    /// [`DeviceError::InvalidSetupLength`] for malformed SETUP transactions, or
+    /// token/response, [`DeviceError::SetupEndpointNotZero`], [`DeviceError::InvalidSetupDataPid`],
+    /// [`DeviceError::InvalidControlStatusPid`], [`DeviceError::InvalidControlStatusLength`] or
+    /// [`DeviceError::SetupPacket`] for malformed control transactions, or
     /// [`DeviceError::Endpoint`] when an endpoint rejects a packet.
     pub fn handle_packet(&mut self, packet: &UsbPacket) -> Result<Option<UsbPacket>, DeviceError> {
         match &packet.kind {
@@ -919,7 +1121,7 @@ impl FullSpeedDevice {
                 address,
                 endpoint,
             } => self.handle_token(*pid, *address, *endpoint),
-            PacketKind::Data { pid, payload } => self.handle_out_data(*pid, payload.len(), packet),
+            PacketKind::Data { pid, payload } => self.handle_out_data(*pid, payload, packet),
             PacketKind::Handshake(pid) => self.handle_host_handshake(*pid),
             PacketKind::Sof(_) => {
                 self.pending_out = None;
@@ -942,20 +1144,14 @@ impl FullSpeedDevice {
         }
         match pid {
             TokenPid::Out => {
-                self.pending_out = Some(PendingOut {
-                    endpoint: number,
-                    setup: false,
-                });
+                self.pending_out = Some(PendingOut::Data(number));
                 Ok(None)
             }
             TokenPid::Setup => {
                 if number.get() != 0 {
                     return Err(DeviceError::SetupEndpointNotZero(number));
                 }
-                self.pending_out = Some(PendingOut {
-                    endpoint: number,
-                    setup: true,
-                });
+                self.pending_out = Some(PendingOut::Setup(number));
                 Ok(None)
             }
             TokenPid::In => {
@@ -975,37 +1171,73 @@ impl FullSpeedDevice {
     fn handle_out_data(
         &mut self,
         pid: DataPid,
-        payload_length: usize,
+        payload: &[u8],
         packet: &UsbPacket,
     ) -> Result<Option<UsbPacket>, DeviceError> {
         let pending = self
             .pending_out
             .take()
             .ok_or(DeviceError::UnexpectedPacketSequence)?;
-        if pending.setup {
-            if pid != DataPid::Data0 {
-                return Err(DeviceError::InvalidSetupDataPid(pid));
-            }
-            if payload_length != 8 {
-                return Err(DeviceError::InvalidSetupLength(payload_length));
-            }
+        match pending {
+            PendingOut::Setup(number) => self.handle_setup_data(number, pid, payload, packet),
+            PendingOut::Data(number) => self.handle_regular_out_data(number, pid, payload, packet),
         }
-        let response = match self.endpoint_mut(pending.endpoint, EndpointDirection::Out) {
+    }
+
+    fn handle_setup_data(
+        &mut self,
+        number: Endpoint,
+        pid: DataPid,
+        payload: &[u8],
+        packet: &UsbPacket,
+    ) -> Result<Option<UsbPacket>, DeviceError> {
+        if pid != DataPid::Data0 {
+            return Err(DeviceError::InvalidSetupDataPid(pid));
+        }
+        let request = SetupPacket::from_bytes(payload)?;
+        let response = match self.endpoint_mut(number, EndpointDirection::Out) {
             Some(endpoint) => {
-                if pending.setup {
-                    endpoint.set_halted(false);
-                }
+                endpoint.set_halted(false);
                 endpoint.receive_out_packet(packet)?
             }
             None => HandshakePid::Stall,
         };
-        if pending.setup && response == HandshakePid::Ack {
-            for configured in &mut self.endpoints {
-                if configured.number.get() == 0 {
-                    configured.endpoint.set_halted(false);
-                    configured.endpoint.reset_data_toggle();
+        if response == HandshakePid::Ack {
+            self.reset_control_endpoints();
+            self.start_control_request(request)?;
+        }
+        Ok(Some(UsbPacket::handshake(response)))
+    }
+
+    fn handle_regular_out_data(
+        &mut self,
+        number: Endpoint,
+        pid: DataPid,
+        payload: &[u8],
+        packet: &UsbPacket,
+    ) -> Result<Option<UsbPacket>, DeviceError> {
+        if number == CONTROL_ENDPOINT {
+            match self.control_transfer {
+                ControlTransferState::StatusOut => {
+                    if pid != DataPid::Data1 {
+                        return Err(DeviceError::InvalidControlStatusPid(pid));
+                    }
+                    if !payload.is_empty() {
+                        return Err(DeviceError::InvalidControlStatusLength(payload.len()));
+                    }
                 }
+                _ => return Ok(Some(UsbPacket::handshake(HandshakePid::Stall))),
             }
+        }
+        let response = match self.endpoint_mut(number, EndpointDirection::Out) {
+            Some(endpoint) => endpoint.receive_out_packet(packet)?,
+            None => HandshakePid::Stall,
+        };
+        if number == CONTROL_ENDPOINT
+            && response == HandshakePid::Ack
+            && matches!(self.control_transfer, ControlTransferState::StatusOut)
+        {
+            self.control_transfer = ControlTransferState::Idle;
         }
         Ok(Some(UsbPacket::handshake(response)))
     }
@@ -1024,7 +1256,150 @@ impl FullSpeedDevice {
                 direction: EndpointDirection::In,
             })?
             .acknowledge_in_packet(handshake)?;
+        if number == CONTROL_ENDPOINT {
+            self.finish_control_in_acknowledgement();
+        }
         Ok(None)
+    }
+
+    fn reset_control_endpoints(&mut self) {
+        for configured in &mut self.endpoints {
+            if configured.number == CONTROL_ENDPOINT {
+                configured.endpoint.reset_control_transfer();
+            }
+        }
+        self.control_transfer = ControlTransferState::Idle;
+        self.pending_in = None;
+    }
+
+    fn start_control_request(&mut self, request: SetupPacket) -> Result<(), DeviceError> {
+        match (request.request_type(), request.request()) {
+            (REQUEST_TYPE_STANDARD_DEVICE_IN, REQUEST_GET_DESCRIPTOR) => {
+                let value = request.value().to_le_bytes();
+                let descriptor = match (value[1], value[0], request.index()) {
+                    (DESCRIPTOR_DEVICE, 0, 0) => self.device_descriptor.map(|bytes| bytes.to_vec()),
+                    (DESCRIPTOR_CONFIGURATION, 0, 0) => self.configuration_descriptor.clone(),
+                    _ => None,
+                };
+                if let Some(bytes) = descriptor {
+                    self.queue_control_in(&bytes, usize::from(request.length()))
+                } else {
+                    self.stall_control_endpoints();
+                    Ok(())
+                }
+            }
+            (REQUEST_TYPE_STANDARD_DEVICE_OUT, REQUEST_SET_ADDRESS) => {
+                if request.index() != 0 || request.length() != 0 || request.value() > 127 {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                }
+                let address = Address(request.value().to_le_bytes()[0]);
+                self.queue_control_status_in(Some(ControlStatusAction::SetAddress(address)))
+            }
+            (REQUEST_TYPE_STANDARD_DEVICE_IN, REQUEST_GET_CONFIGURATION)
+                if request.value() == 0 && request.index() == 0 =>
+            {
+                self.queue_control_in(&[self.configuration], usize::from(request.length()))
+            }
+            (REQUEST_TYPE_STANDARD_DEVICE_OUT, REQUEST_SET_CONFIGURATION)
+                if request.index() == 0 && request.length() == 0 =>
+            {
+                let value = request.value().to_le_bytes();
+                let configured_value = self
+                    .configuration_descriptor
+                    .as_ref()
+                    .map_or(0, |descriptor| descriptor[5]);
+                if value[1] != 0 || (value[0] != 0 && value[0] != configured_value) {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                }
+                self.queue_control_status_in(Some(ControlStatusAction::SetConfiguration(value[0])))
+            }
+            _ => {
+                self.stall_control_endpoints();
+                Ok(())
+            }
+        }
+    }
+
+    fn queue_control_in(
+        &mut self,
+        payload: &[u8],
+        requested_length: usize,
+    ) -> Result<(), DeviceError> {
+        let response: Vec<u8> = payload.iter().take(requested_length).copied().collect();
+        let response_length = response.len();
+        let mut packets_remaining = 0;
+        {
+            let endpoint = self
+                .endpoint_mut(CONTROL_ENDPOINT, EndpointDirection::In)
+                .ok_or(DeviceError::EndpointNotConfigured {
+                    endpoint: CONTROL_ENDPOINT,
+                    direction: EndpointDirection::In,
+                })?;
+            let maximum_packet_size = endpoint.maximum_packet_size();
+            for bytes in response.chunks(maximum_packet_size) {
+                endpoint.queue_in_payload(bytes.to_vec())?;
+                packets_remaining += 1;
+            }
+            if response_length < requested_length && response_length % maximum_packet_size == 0 {
+                endpoint.queue_in_payload(Vec::new())?;
+                packets_remaining += 1;
+            }
+        }
+        if packets_remaining == 0 {
+            self.queue_control_status_in(None)
+        } else {
+            self.control_transfer = ControlTransferState::DataIn { packets_remaining };
+            Ok(())
+        }
+    }
+
+    fn queue_control_status_in(
+        &mut self,
+        action: Option<ControlStatusAction>,
+    ) -> Result<(), DeviceError> {
+        self.endpoint_mut(CONTROL_ENDPOINT, EndpointDirection::In)
+            .ok_or(DeviceError::EndpointNotConfigured {
+                endpoint: CONTROL_ENDPOINT,
+                direction: EndpointDirection::In,
+            })?
+            .queue_in_payload(Vec::new())?;
+        self.control_transfer = ControlTransferState::StatusIn(action);
+        Ok(())
+    }
+
+    fn stall_control_endpoints(&mut self) {
+        for configured in &mut self.endpoints {
+            if configured.number == CONTROL_ENDPOINT {
+                configured.endpoint.set_halted(true);
+            }
+        }
+        self.control_transfer = ControlTransferState::Idle;
+    }
+
+    const fn finish_control_in_acknowledgement(&mut self) {
+        match self.control_transfer {
+            ControlTransferState::DataIn { packets_remaining } if packets_remaining > 1 => {
+                self.control_transfer = ControlTransferState::DataIn {
+                    packets_remaining: packets_remaining - 1,
+                };
+            }
+            ControlTransferState::DataIn { .. } => {
+                self.control_transfer = ControlTransferState::StatusOut;
+            }
+            ControlTransferState::StatusIn(action) => {
+                match action {
+                    Some(ControlStatusAction::SetAddress(address)) => self.assign_address(address),
+                    Some(ControlStatusAction::SetConfiguration(configuration)) => {
+                        self.configuration = configuration;
+                    }
+                    None => {}
+                }
+                self.control_transfer = ControlTransferState::Idle;
+            }
+            ControlTransferState::Idle | ControlTransferState::StatusOut => {}
+        }
     }
 
     fn endpoint(
