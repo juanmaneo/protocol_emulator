@@ -15,7 +15,8 @@ use protocol_emulator::usb::high_speed::{
     HighSpeedBulkOutEndpoint, HighSpeedBulkOutError, HighSpeedBulkOutHost,
     HighSpeedBulkOutHostError, HighSpeedBulkOutHostProgress, HighSpeedControlDevice,
     HighSpeedControlDeviceError, HighSpeedDevice, HighSpeedDeviceError, HighSpeedHost,
-    HighSpeedInEndpointError, HighSpeedInterruptInEndpoint,
+    HighSpeedInEndpointError, HighSpeedInterruptInDevice, HighSpeedInterruptInDeviceError,
+    HighSpeedInterruptInEndpoint,
 };
 use protocol_emulator::usb::{
     Address, DataPid, Endpoint, EndpointDirection, EndpointTransferType, EnumerationError,
@@ -722,6 +723,66 @@ fn interrupt_in_endpoint_supports_1024_byte_packets_and_ack_toggles() {
     );
     assert_eq!(endpoint.expected_data_pid(), DataPid::Data1);
     assert_eq!(endpoint.buffered_packet_count(), 0);
+}
+
+#[test]
+fn interrupt_in_device_routes_packets_and_waits_for_ack_before_retiring_them() {
+    assert_eq!(
+        HighSpeedInterruptInDevice::new(128, 3, 1).err(),
+        Some(HighSpeedInterruptInDeviceError::Packet(
+            protocol_emulator::usb::PacketError::AddressOutOfRange(128)
+        ))
+    );
+    assert_eq!(
+        HighSpeedInterruptInDevice::new(7, 16, 1).err(),
+        Some(HighSpeedInterruptInDeviceError::Packet(
+            protocol_emulator::usb::PacketError::EndpointOutOfRange(16)
+        ))
+    );
+    assert_eq!(
+        HighSpeedInterruptInDevice::new(7, 3, 0).err(),
+        Some(HighSpeedInterruptInDeviceError::Endpoint(
+            HighSpeedInEndpointError::InvalidBufferCapacity
+        ))
+    );
+    let mut device = HighSpeedInterruptInDevice::new(7, 3, 1).expect("valid interrupt endpoint");
+    let payload = vec![0x5A; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE];
+    assert_eq!(device.enqueue_payload(&payload), Ok(()));
+    device.set_halted(true);
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 3)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall)))
+    );
+    device.set_halted(false);
+    assert_eq!(
+        device.enqueue_payload(&[0; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE + 1]),
+        Err(HighSpeedInterruptInDeviceError::Endpoint(
+            HighSpeedInEndpointError::PayloadTooLarge {
+                length: HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE + 1,
+                maximum: HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE,
+            }
+        ))
+    );
+
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 8, 3)),
+        Ok(None),
+        "tokens for another address do not reach this endpoint"
+    );
+    let in_token = token(TokenPid::In, 7, 3);
+    let packet = data(DataPid::Data0, payload);
+    assert_eq!(device.handle_packet(&in_token), Ok(Some(packet.clone())));
+    assert_eq!(device.handle_packet(&in_token), Ok(Some(packet)));
+    assert_eq!(device.buffered_packet_count(), 1);
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None)
+    );
+    assert_eq!(device.buffered_packet_count(), 0);
+    assert_eq!(
+        device.handle_packet(&in_token),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Nak)))
+    );
 }
 
 #[test]

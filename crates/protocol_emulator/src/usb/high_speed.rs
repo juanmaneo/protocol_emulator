@@ -863,6 +863,20 @@ impl HighSpeedBulkInDevice {
         endpoint_number: u8,
         buffer_capacity: usize,
     ) -> Result<Self, HighSpeedBulkInDeviceError> {
+        Self::with_maximum_packet_size(
+            address,
+            endpoint_number,
+            buffer_capacity,
+            HIGH_SPEED_BULK_MAX_PACKET_SIZE,
+        )
+    }
+
+    const fn with_maximum_packet_size(
+        address: u8,
+        endpoint_number: u8,
+        buffer_capacity: usize,
+        maximum_packet_size: usize,
+    ) -> Result<Self, HighSpeedBulkInDeviceError> {
         let validated_address = match Address::new(address) {
             Ok(checked_address) => checked_address,
             Err(address_error) => {
@@ -878,7 +892,7 @@ impl HighSpeedBulkInDevice {
         let validated_endpoint = match validate_in_buffer_capacity(buffer_capacity) {
             Ok(()) => HighSpeedBulkInEndpoint::with_validated_capacity(
                 buffer_capacity,
-                HIGH_SPEED_BULK_MAX_PACKET_SIZE,
+                maximum_packet_size,
             ),
             Err(endpoint_error) => {
                 return Err(HighSpeedBulkInDeviceError::Endpoint(endpoint_error));
@@ -955,6 +969,78 @@ impl HighSpeedBulkInDevice {
     pub const fn set_halted(&mut self, halted: bool) {
         self.pending_transaction = PendingInTransaction::Idle;
         self.endpoint.set_halted(halted);
+    }
+}
+
+/// Reports errors from the High-Speed interrupt IN device API.
+///
+/// This alias shares address, endpoint and queue errors with the bulk IN device implementation.
+pub type HighSpeedInterruptInDeviceError = HighSpeedBulkInDeviceError;
+
+/// Routes packet-level High-Speed interrupt IN traffic for one configured endpoint.
+///
+/// Matching IN tokens return queued DATA0/DATA1, NAK when the queue is empty, or STALL while halted.
+/// DATA remains queued until the host ACKs it. This wrapper uses the shared IN device transaction
+/// implementation and permits one transaction payload up to 1024 bytes. Microframe scheduling and
+/// high-bandwidth multiple transactions are not modeled.
+#[derive(Debug)]
+pub struct HighSpeedInterruptInDevice {
+    device: HighSpeedBulkInDevice,
+}
+
+impl HighSpeedInterruptInDevice {
+    /// Creates a device model for one address and interrupt IN endpoint.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedInterruptInDeviceError::Packet`] when the address or endpoint number is
+    /// out of range, or [`HighSpeedInterruptInDeviceError::Endpoint`] when the buffer capacity is
+    /// zero.
+    pub fn new(
+        address: u8,
+        endpoint_number: u8,
+        buffer_capacity: usize,
+    ) -> Result<Self, HighSpeedInterruptInDeviceError> {
+        Ok(Self {
+            device: HighSpeedBulkInDevice::with_maximum_packet_size(
+                address,
+                endpoint_number,
+                buffer_capacity,
+                HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE,
+            )?,
+        })
+    }
+
+    /// Adds one payload to the endpoint transmit queue.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedInterruptInDeviceError::Endpoint`] when the queue is full or the payload
+    /// exceeds 1024 bytes.
+    pub fn enqueue_payload(
+        &mut self,
+        payload: &[u8],
+    ) -> Result<(), HighSpeedInterruptInDeviceError> {
+        self.device.enqueue_payload(payload)
+    }
+
+    /// Processes one host packet and returns a device packet when the endpoint responds.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedInterruptInDeviceError::Endpoint`] if endpoint packet processing fails.
+    pub fn handle_packet(
+        &mut self,
+        packet: &UsbPacket,
+    ) -> Result<Option<UsbPacket>, HighSpeedInterruptInDeviceError> {
+        self.device.handle_packet(packet)
+    }
+
+    /// Returns the number of queued packets waiting for host acknowledgement.
+    pub fn buffered_packet_count(&self) -> usize {
+        self.device.buffered_packet_count()
+    }
+
+    /// Sets the halted state; clearing a halt resets the DATA toggle to DATA0.
+    pub const fn set_halted(&mut self, halted: bool) {
+        self.device.set_halted(halted);
     }
 }
 
