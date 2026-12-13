@@ -109,6 +109,35 @@ fn configuration_with_descriptors(interface_count: u8, descriptors: &[u8]) -> Ve
     configuration
 }
 
+fn low_speed_configuration_descriptor(
+    transfer_type: u8,
+    maximum_packet_size: u16,
+    interval: u8,
+) -> Vec<u8> {
+    let [packet_size_low, packet_size_high] = maximum_packet_size.to_le_bytes();
+    configuration_with_descriptors(
+        1,
+        &[
+            9,
+            4,
+            0,
+            0,
+            1,
+            0xff,
+            0,
+            0,
+            0,
+            7,
+            5,
+            0x81,
+            transfer_type,
+            packet_size_low,
+            packet_size_high,
+            interval,
+        ],
+    )
+}
+
 fn isochronous_configuration_descriptor() -> Vec<u8> {
     isochronous_configuration_descriptor_with_intervals(2, 3)
 }
@@ -228,6 +257,14 @@ fn enumerable_device() -> FullSpeedDevice {
     device
 }
 
+fn low_speed_device(configuration: Vec<u8>) -> FullSpeedDevice {
+    let mut device = enumerable_device();
+    device
+        .configure_low_speed_descriptors(device_descriptor(), configuration)
+        .expect("Low-Speed descriptors satisfy their endpoint limits");
+    device
+}
+
 fn bulk_duplex_device() -> FullSpeedDevice {
     let configuration = configuration_with_descriptors(
         1,
@@ -303,7 +340,14 @@ impl ScriptedBus {
     }
 
     fn complete_enumeration_with_configurations(&mut self, configurations: &[Vec<u8>]) {
-        let mut descriptor = device_descriptor();
+        self.complete_enumeration_with_device_descriptor(device_descriptor(), configurations);
+    }
+
+    fn complete_enumeration_with_device_descriptor(
+        &mut self,
+        mut descriptor: [u8; 18],
+        configurations: &[Vec<u8>],
+    ) {
         descriptor[17] = u8::try_from(configurations.len()).expect("configuration count fits");
         self.setup_acknowledged();
         self.in_data_acknowledged(DataPid::Data1, descriptor[..8].to_vec());
@@ -2398,6 +2442,85 @@ fn packet_level_host_enumerates_single_configuration_device() {
     assert_eq!(endpoint.maximum_packet_size(), 64);
     assert_eq!(endpoint.interval(), 1);
     assert_eq!(device.address(), address);
+}
+
+#[test]
+fn low_speed_enumeration_accepts_interrupt_endpoint_limits() {
+    let address = Address::new(5).expect("assigned address fits");
+    for (maximum_packet_size, interval) in [(1, 10), (8, u8::MAX)] {
+        let configuration = low_speed_configuration_descriptor(3, maximum_packet_size, interval);
+        let mut device = low_speed_device(configuration.clone());
+        let mut host = FullSpeedHost::new();
+
+        let enumerated = host
+            .enumerate_low_speed(&mut device, address)
+            .expect("legal Low-Speed interrupt descriptors enumerate");
+
+        let endpoint = enumerated
+            .interfaces(0)
+            .and_then(|interfaces| interfaces.first())
+            .and_then(|interface| interface.endpoints().first())
+            .expect("the Low-Speed interface declares an endpoint");
+        assert_eq!(endpoint.transfer_type(), EndpointTransferType::Interrupt);
+        assert_eq!(endpoint.maximum_packet_size(), maximum_packet_size);
+        assert_eq!(endpoint.interval(), interval);
+        assert_eq!(device.address(), address);
+    }
+}
+
+#[test]
+fn low_speed_device_and_host_reject_illegal_endpoint_descriptors() {
+    let invalid_descriptors = [
+        (2, 8, 10),
+        (1, 8, 10),
+        (3, 0, 10),
+        (3, 9, 10),
+        (3, 8, 9),
+        (3, 8, 0),
+    ];
+
+    for (transfer_type, maximum_packet_size, interval) in invalid_descriptors {
+        let configuration =
+            low_speed_configuration_descriptor(transfer_type, maximum_packet_size, interval);
+        let mut device = enumerable_device();
+        assert_eq!(
+            device.configure_low_speed_descriptors(device_descriptor(), configuration.clone()),
+            Err(DeviceError::InvalidConfigurationDescriptor),
+            "Low-Speed device configuration must reject illegal endpoint constraints"
+        );
+
+        let mut bus = ScriptedBus::default();
+        bus.complete_enumeration_for(configuration);
+        let mut host = FullSpeedHost::new();
+        assert_eq!(
+            host.enumerate_low_speed(&mut bus, Address::new(5).expect("assigned address fits")),
+            Err(EnumerationError::InvalidConfigurationDescriptor(0)),
+            "Low-Speed host enumeration must reject illegal endpoint constraints"
+        );
+    }
+}
+
+#[test]
+fn low_speed_requires_eight_byte_control_endpoint_zero() {
+    let mut invalid_device_descriptor = device_descriptor();
+    invalid_device_descriptor[7] = 16;
+    let configuration = low_speed_configuration_descriptor(3, 8, 10);
+    let mut device = enumerable_device();
+
+    assert_eq!(
+        device.configure_low_speed_descriptors(invalid_device_descriptor, configuration.clone(),),
+        Err(DeviceError::InvalidDeviceDescriptor),
+        "Low-Speed devices must use an eight-byte endpoint zero"
+    );
+
+    let mut bus = ScriptedBus::default();
+    bus.complete_enumeration_with_device_descriptor(invalid_device_descriptor, &[configuration]);
+    let mut host = FullSpeedHost::new();
+    assert_eq!(
+        host.enumerate_low_speed(&mut bus, Address::new(5).expect("assigned address fits")),
+        Err(EnumerationError::InvalidDeviceDescriptor),
+        "Low-Speed enumeration must reject a non-eight-byte endpoint zero"
+    );
 }
 
 #[test]

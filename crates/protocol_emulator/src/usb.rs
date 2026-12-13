@@ -1290,8 +1290,19 @@ enum ConfigurationParseError {
 
 #[derive(Clone, Copy)]
 enum DescriptorSpeed {
+    Low,
     Full,
     High,
+}
+
+impl DescriptorSpeed {
+    const fn valid_endpoint_zero_size(self, maximum_packet_size: u8) -> bool {
+        match self {
+            Self::Low => maximum_packet_size == 8,
+            Self::Full => matches!(maximum_packet_size, 8 | 16 | 32 | 64),
+            Self::High => maximum_packet_size == 64,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1487,6 +1498,12 @@ fn parse_configuration_interfaces(
                 };
                 let maximum_packet_size = u16::from_le_bytes([item[4], item[5]]);
                 let supported_endpoint = match speed {
+                    DescriptorSpeed::Low => {
+                        (1..=8).contains(&maximum_packet_size)
+                            && transfer_type == EndpointTransferType::Interrupt
+                            && attributes & 0xfc == 0
+                            && item[6] >= 10
+                    }
                     DescriptorSpeed::Full => {
                         maximum_packet_size & !0x07ff == 0
                             && match transfer_type {
@@ -1757,6 +1774,46 @@ impl FullSpeedDevice {
         )
     }
 
+    /// Configures a Low-Speed device descriptor and its indexed configuration descriptors.
+    ///
+    /// Endpoint zero must be configured in both directions with an 8-byte maximum packet size.
+    /// Non-control endpoints must be interrupt endpoints with 1–8-byte packets and intervals of
+    /// 10–255 frames. Packet timing and electrical behavior are outside this model.
+    ///
+    /// # Errors
+    /// Returns [`DeviceError::InvalidDeviceDescriptor`] or
+    /// [`DeviceError::InvalidConfigurationDescriptor`] for invalid descriptors, or
+    /// [`DeviceError::EndpointNotConfigured`] if endpoint zero is missing in either direction.
+    pub fn configure_low_speed_configuration_descriptors(
+        &mut self,
+        device_descriptor: [u8; DEVICE_DESCRIPTOR_LENGTH],
+        configuration_descriptors: Vec<Vec<u8>>,
+    ) -> Result<(), DeviceError> {
+        self.configure_configuration_descriptors_at_speed(
+            device_descriptor,
+            configuration_descriptors,
+            DescriptorSpeed::Low,
+        )?;
+        self.configure_descriptor_endpoint_status();
+        Ok(())
+    }
+
+    /// Configures a Low-Speed device descriptor and one complete configuration descriptor.
+    ///
+    /// # Errors
+    /// Returns the same validation errors as
+    /// [`Self::configure_low_speed_configuration_descriptors`].
+    pub fn configure_low_speed_descriptors(
+        &mut self,
+        device_descriptor: [u8; DEVICE_DESCRIPTOR_LENGTH],
+        configuration_descriptor: Vec<u8>,
+    ) -> Result<(), DeviceError> {
+        self.configure_low_speed_configuration_descriptors(
+            device_descriptor,
+            vec![configuration_descriptor],
+        )
+    }
+
     pub(crate) fn configure_high_speed_configuration_descriptors(
         &mut self,
         device_descriptor: [u8; DEVICE_DESCRIPTOR_LENGTH],
@@ -1767,6 +1824,11 @@ impl FullSpeedDevice {
             configuration_descriptors,
             DescriptorSpeed::High,
         )?;
+        self.configure_descriptor_endpoint_status();
+        Ok(())
+    }
+
+    fn configure_descriptor_endpoint_status(&mut self) {
         let mut endpoint_statuses = Vec::new();
         for endpoint in self
             .configuration_interfaces
@@ -1795,7 +1857,6 @@ impl FullSpeedDevice {
             });
         }
         self.descriptor_endpoint_status = endpoint_statuses;
-        Ok(())
     }
 
     fn configure_configuration_descriptors_at_speed(
@@ -1806,7 +1867,7 @@ impl FullSpeedDevice {
     ) -> Result<(), DeviceError> {
         if usize::from(device_descriptor[0]) != DEVICE_DESCRIPTOR_LENGTH
             || device_descriptor[1] != DESCRIPTOR_DEVICE
-            || !matches!(device_descriptor[7], 8 | 16 | 32 | 64)
+            || !speed.valid_endpoint_zero_size(device_descriptor[7])
             || configuration_descriptors.is_empty()
             || configuration_descriptors.len() != usize::from(device_descriptor[17])
         {
@@ -4103,6 +4164,34 @@ impl FullSpeedHost {
         self.enumerate_with_retries_at_speed(bus, assigned_address, attempts, DescriptorSpeed::Full)
     }
 
+    /// Enumerates a Low-Speed device and selects its first configuration.
+    ///
+    /// The packet model validates Low-Speed endpoint constraints but does not model bit timing,
+    /// clock recovery, reset signaling or electrical behavior.
+    ///
+    /// # Errors
+    /// Returns the descriptor, response and transport errors from [`EnumerationError`].
+    pub fn enumerate_low_speed<B: UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        assigned_address: Address,
+    ) -> Result<EnumeratedDevice, EnumerationError<B::Error>> {
+        self.enumerate_low_speed_with_retries(bus, assigned_address, NonZeroUsize::MIN)
+    }
+
+    /// Enumerates a Low-Speed device with bounded retries for unanswered control transactions.
+    ///
+    /// # Errors
+    /// Returns the same errors as [`Self::enumerate_low_speed`].
+    pub fn enumerate_low_speed_with_retries<B: UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        assigned_address: Address,
+        attempts: NonZeroUsize,
+    ) -> Result<EnumeratedDevice, EnumerationError<B::Error>> {
+        self.enumerate_with_retries_at_speed(bus, assigned_address, attempts, DescriptorSpeed::Low)
+    }
+
     fn enumerate_with_retries_at_speed<B: UsbPacketBus>(
         &mut self,
         bus: &mut B,
@@ -4125,6 +4214,7 @@ impl FullSpeedHost {
         )?;
         if usize::from(device_descriptor[0]) != DEVICE_DESCRIPTOR_LENGTH
             || device_descriptor[1] != DESCRIPTOR_DEVICE
+            || !speed.valid_endpoint_zero_size(device_descriptor[7])
             || device_descriptor[17] == 0
         {
             return Err(EnumerationError::InvalidDeviceDescriptor);
