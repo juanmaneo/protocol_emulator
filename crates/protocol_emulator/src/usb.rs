@@ -2329,6 +2329,67 @@ impl Default for HostEndpointToggles {
     }
 }
 
+struct HostDeviceState {
+    configurations: HashMap<u8, Vec<UsbInterfaceDescriptor>>,
+    selected_configuration: u8,
+    interface_alternates: Vec<(u8, u8)>,
+}
+
+impl HostDeviceState {
+    fn new(
+        configurations: HashMap<u8, Vec<UsbInterfaceDescriptor>>,
+        selected_configuration: u8,
+    ) -> Self {
+        let interface_alternates = configurations
+            .get(&selected_configuration)
+            .map_or_else(Vec::new, |interfaces| {
+                default_interface_alternates(interfaces)
+            });
+        Self {
+            configurations,
+            selected_configuration,
+            interface_alternates,
+        }
+    }
+
+    fn active_interfaces(&self) -> Option<&[UsbInterfaceDescriptor]> {
+        self.configurations
+            .get(&self.selected_configuration)
+            .map(Vec::as_slice)
+    }
+
+    fn select_configuration(&mut self, configuration: u8) {
+        self.selected_configuration = configuration;
+        self.interface_alternates = self
+            .configurations
+            .get(&configuration)
+            .map_or_else(Vec::new, |interfaces| {
+                default_interface_alternates(interfaces)
+            });
+    }
+
+    fn select_interface(&mut self, interface_number: u8, alternate_setting: u8) {
+        if let Some((_, current_setting)) = self
+            .interface_alternates
+            .iter_mut()
+            .find(|(number, _)| *number == interface_number)
+        {
+            *current_setting = alternate_setting;
+        } else {
+            self.interface_alternates
+                .push((interface_number, alternate_setting));
+        }
+    }
+}
+
+fn default_interface_alternates(interfaces: &[UsbInterfaceDescriptor]) -> Vec<(u8, u8)> {
+    interfaces
+        .iter()
+        .filter(|interface| interface.alternate_setting == 0)
+        .map(|interface| (interface.number, interface.alternate_setting))
+        .collect()
+}
+
 /// Runs packet-level full-speed host transactions over a [`FullSpeedPacketBus`].
 ///
 /// It maintains DATA toggles, ACKs received IN packets, suppresses duplicates, supports bounded
@@ -2338,12 +2399,80 @@ impl Default for HostEndpointToggles {
 #[derive(Default)]
 pub struct FullSpeedHost {
     toggles: HashMap<(Address, Endpoint), HostEndpointToggles>,
+    devices: HashMap<Address, HostDeviceState>,
 }
 
 impl FullSpeedHost {
     /// Creates a host with DATA0 as the initial toggle for every endpoint.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn reset_non_control_toggles(&mut self, address: Address) {
+        self.toggles.retain(|(device_address, endpoint), _| {
+            *device_address != address || *endpoint == CONTROL_ENDPOINT
+        });
+    }
+
+    fn interface_endpoints_to_reset(
+        &self,
+        address: Address,
+        interface_number: u8,
+        next_setting: u8,
+    ) -> Option<Vec<(Endpoint, EndpointDirection)>> {
+        let state = self.devices.get(&address)?;
+        let interfaces = state.active_interfaces()?;
+        let current_setting = state
+            .interface_alternates
+            .iter()
+            .find(|(number, _)| *number == interface_number)
+            .map(|(_, setting)| *setting);
+        Some(
+            interfaces
+                .iter()
+                .filter(|interface| {
+                    interface.number == interface_number
+                        && (Some(interface.alternate_setting) == current_setting
+                            || interface.alternate_setting == next_setting)
+                })
+                .flat_map(|interface| {
+                    interface
+                        .endpoints
+                        .iter()
+                        .map(|endpoint| (endpoint.endpoint, endpoint.direction))
+                })
+                .collect(),
+        )
+    }
+
+    fn reset_endpoint_toggles(
+        &mut self,
+        address: Address,
+        endpoints: &[(Endpoint, EndpointDirection)],
+    ) {
+        for (endpoint, direction) in endpoints {
+            if let Some(toggles) = self.toggles.get_mut(&(address, *endpoint)) {
+                match direction {
+                    EndpointDirection::Out => toggles.next_out = DataToggle::Zero,
+                    EndpointDirection::In => toggles.expected_in = DataToggle::Zero,
+                }
+            }
+        }
+    }
+
+    fn reset_interface_toggles(
+        &mut self,
+        address: Address,
+        interface_number: u8,
+        next_setting: u8,
+    ) {
+        if let Some(endpoints) =
+            self.interface_endpoints_to_reset(address, interface_number, next_setting)
+        {
+            self.reset_endpoint_toggles(address, &endpoints);
+        } else {
+            self.reset_non_control_toggles(address);
+        }
     }
 
     /// Issues a packet-level bus reset and clears host-side endpoint DATA toggles.
@@ -2356,6 +2485,7 @@ impl FullSpeedHost {
     pub fn bus_reset<B: FullSpeedPacketBus>(&mut self, bus: &mut B) -> Result<(), B::Error> {
         bus.bus_reset()?;
         self.toggles.clear();
+        self.devices.clear();
         Ok(())
     }
 
@@ -2370,7 +2500,7 @@ impl FullSpeedHost {
         bus: &mut B,
         address: Address,
     ) -> Result<u8, StandardRequestError<B::Error>> {
-        self.read_standard_byte(
+        let configuration = self.read_standard_byte(
             bus,
             address,
             SetupPacket::new(
@@ -2380,7 +2510,18 @@ impl FullSpeedHost {
                 0,
                 1,
             ),
-        )
+        )?;
+        if self
+            .devices
+            .get(&address)
+            .is_some_and(|state| state.selected_configuration != configuration)
+        {
+            self.reset_non_control_toggles(address);
+            if let Some(state) = self.devices.get_mut(&address) {
+                state.select_configuration(configuration);
+            }
+        }
+        Ok(configuration)
     }
 
     /// Selects a configuration value, or zero to unconfigure the device.
@@ -2407,7 +2548,12 @@ impl FullSpeedHost {
                 0,
                 0,
             ),
-        )
+        )?;
+        self.reset_non_control_toggles(address);
+        if let Some(state) = self.devices.get_mut(&address) {
+            state.select_configuration(configuration);
+        }
+        Ok(())
     }
 
     /// Reads an interface's current alternate setting over endpoint zero.
@@ -2422,7 +2568,7 @@ impl FullSpeedHost {
         address: Address,
         interface_number: u8,
     ) -> Result<u8, StandardRequestError<B::Error>> {
-        self.read_standard_byte(
+        let alternate_setting = self.read_standard_byte(
             bus,
             address,
             SetupPacket::new(
@@ -2432,7 +2578,24 @@ impl FullSpeedHost {
                 u16::from(interface_number),
                 1,
             ),
-        )
+        )?;
+        let changed = self
+            .devices
+            .get(&address)
+            .and_then(|state| {
+                state
+                    .interface_alternates
+                    .iter()
+                    .find(|(number, _)| *number == interface_number)
+            })
+            .is_some_and(|(_, selected)| *selected != alternate_setting);
+        if changed {
+            self.reset_interface_toggles(address, interface_number, alternate_setting);
+            if let Some(state) = self.devices.get_mut(&address) {
+                state.select_interface(interface_number, alternate_setting);
+            }
+        }
+        Ok(alternate_setting)
     }
 
     /// Selects an alternate setting for an interface over endpoint zero.
@@ -2450,6 +2613,8 @@ impl FullSpeedHost {
         interface_number: u8,
         alternate_setting: u8,
     ) -> Result<(), StandardRequestError<B::Error>> {
+        let endpoints =
+            self.interface_endpoints_to_reset(address, interface_number, alternate_setting);
         self.send_standard_status_request(
             bus,
             address,
@@ -2460,7 +2625,16 @@ impl FullSpeedHost {
                 u16::from(interface_number),
                 0,
             ),
-        )
+        )?;
+        if endpoints.is_some() {
+            self.reset_interface_toggles(address, interface_number, alternate_setting);
+        } else {
+            self.reset_non_control_toggles(address);
+        }
+        if let Some(state) = self.devices.get_mut(&address) {
+            state.select_interface(interface_number, alternate_setting);
+        }
+        Ok(())
     }
 
     /// Enumerates a device and selects its first configuration at the supplied nonzero address.
@@ -2608,6 +2782,17 @@ impl FullSpeedHost {
             endpoint_zero,
             attempts,
         )?)?;
+
+        let configurations = configuration_descriptors
+            .iter()
+            .zip(&configuration_interfaces)
+            .map(|(descriptor, interfaces)| (descriptor[5], interfaces.clone()))
+            .collect();
+        self.reset_non_control_toggles(assigned_address);
+        self.devices.insert(
+            assigned_address,
+            HostDeviceState::new(configurations, first_configuration[5]),
+        );
 
         Ok(EnumeratedDevice {
             address: assigned_address,

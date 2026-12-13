@@ -429,6 +429,84 @@ fn active_endpoint_alternate_device() -> FullSpeedDevice {
     device
 }
 
+fn multi_interface_endpoint_device() -> FullSpeedDevice {
+    let configuration = configuration_with_descriptors(
+        2,
+        &[
+            9, 4, 0, 0, 2, 0xff, 0, 0, 0, 7, 5, 0x01, 2, 8, 0, 0, 7, 5, 0x82, 2, 8, 0, 0, 9, 4, 0,
+            1, 2, 0xff, 0, 0, 0, 7, 5, 0x03, 2, 8, 0, 0, 7, 5, 0x84, 2, 8, 0, 0, 9, 4, 1, 0, 2,
+            0xff, 0, 0, 0, 7, 5, 0x05, 2, 8, 0, 0, 7, 5, 0x81, 2, 8, 0, 0,
+        ],
+    );
+    let mut device = enumerable_device();
+    device
+        .configure_descriptors(device_descriptor(), configuration)
+        .expect("two-interface descriptor is valid");
+    for (number, direction) in [
+        (1, EndpointDirection::Out),
+        (2, EndpointDirection::In),
+        (3, EndpointDirection::Out),
+        (4, EndpointDirection::In),
+        (5, EndpointDirection::Out),
+        (1, EndpointDirection::In),
+    ] {
+        device
+            .configure_endpoint(Endpoint::new(number).expect("endpoint fits"), direction, 8)
+            .expect("endpoint matches a descriptor");
+    }
+    device
+}
+
+fn advance_host_toggles(host: &mut FullSpeedHost, address: Address) {
+    for number in [1, 3, 5] {
+        assert_eq!(
+            host.accept_out_response(
+                address,
+                Endpoint::new(number).expect("endpoint fits"),
+                HandshakePid::Ack,
+            ),
+            HostTransactionResponse::Acknowledged
+        );
+    }
+    for number in [1, 2, 4] {
+        assert_eq!(
+            host.accept_in_response(
+                address,
+                Endpoint::new(number).expect("endpoint fits"),
+                UsbPacket::data(DataPid::Data0, Vec::new()),
+            ),
+            HostTransactionResponse::Data(Vec::new())
+        );
+    }
+}
+
+fn assert_host_out_toggle(host: &mut FullSpeedHost, address: Address, number: u8, toggle: DataPid) {
+    let endpoint = Endpoint::new(number).expect("endpoint fits");
+    let mut bus = ScriptedBus::default();
+    bus.respond(None);
+    bus.respond(Some(UsbPacket::handshake(HandshakePid::Ack)));
+    assert_eq!(
+        host.send_out(&mut bus, address, endpoint, vec![0x5a]),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        bus.packets.get(1),
+        Some(&UsbPacket::data(toggle, vec![0x5a])),
+        "host should send the expected DATA PID for OUT endpoint {number}"
+    );
+}
+
+fn assert_host_in_toggle(host: &mut FullSpeedHost, address: Address, number: u8, toggle: DataPid) {
+    let endpoint = Endpoint::new(number).expect("endpoint fits");
+    let mut bus = ScriptedBus::default();
+    bus.in_data_acknowledged(toggle, vec![0xa5]);
+    assert_eq!(
+        host.receive_in(&mut bus, address, endpoint),
+        Ok(HostTransactionResponse::Data(vec![0xa5])),
+        "host should accept the expected DATA PID for IN endpoint {number}"
+    );
+}
+
 fn complete_endpoint_feature(device: &mut FullSpeedDevice, request: u8, endpoint_address: u16) {
     assert_eq!(
         send_setup(
@@ -2094,6 +2172,44 @@ fn host_standard_state_requests_read_and_change_configuration_and_interfaces() {
         Ok(0),
         "changing configuration should restore the default alternate setting"
     );
+}
+
+#[test]
+fn host_interface_change_resets_only_that_interfaces_endpoint_toggles() {
+    let address = Address::new(5).expect("assigned address fits");
+    let mut device = multi_interface_endpoint_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("device enumeration succeeds");
+    advance_host_toggles(&mut host, address);
+
+    assert_eq!(host.set_interface(&mut device, address, 0, 1), Ok(()));
+
+    assert_host_out_toggle(&mut host, address, 1, DataPid::Data0);
+    assert_host_out_toggle(&mut host, address, 3, DataPid::Data0);
+    assert_host_out_toggle(&mut host, address, 5, DataPid::Data1);
+    assert_host_in_toggle(&mut host, address, 1, DataPid::Data1);
+    assert_host_in_toggle(&mut host, address, 2, DataPid::Data0);
+    assert_host_in_toggle(&mut host, address, 4, DataPid::Data0);
+}
+
+#[test]
+fn host_configuration_change_resets_all_non_control_endpoint_toggles() {
+    let address = Address::new(5).expect("assigned address fits");
+    let mut device = multi_interface_endpoint_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("device enumeration succeeds");
+    advance_host_toggles(&mut host, address);
+
+    assert_eq!(host.set_configuration(&mut device, address, 1), Ok(()));
+
+    for number in [1, 3, 5] {
+        assert_host_out_toggle(&mut host, address, number, DataPid::Data0);
+    }
+    for number in [1, 2, 4] {
+        assert_host_in_toggle(&mut host, address, number, DataPid::Data0);
+    }
 }
 
 #[test]
