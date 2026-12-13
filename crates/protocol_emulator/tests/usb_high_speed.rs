@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! Checks the public USB 2.0 High-Speed bulk OUT endpoint API.
+//! Checks the public packet-level USB 2.0 High-Speed bulk APIs.
 
 // Test assertions use expect and panic; these are permitted only in integration tests.
 #![allow(clippy::expect_used, clippy::panic)]
@@ -8,13 +8,14 @@
 use std::num::NonZeroUsize;
 
 use protocol_emulator::usb::high_speed::{
-    HIGH_SPEED_BULK_MAX_PACKET_SIZE, HighSpeedBulkInDevice, HighSpeedBulkInDeviceError,
-    HighSpeedBulkInEndpoint, HighSpeedBulkInError, HighSpeedBulkInHost, HighSpeedBulkInHostError,
+    HIGH_SPEED_BULK_MAX_PACKET_SIZE, HighSpeedBulkDevice, HighSpeedBulkDeviceError,
+    HighSpeedBulkInDevice, HighSpeedBulkInDeviceError, HighSpeedBulkInEndpoint,
+    HighSpeedBulkInError, HighSpeedBulkInHost, HighSpeedBulkInHostError,
     HighSpeedBulkInHostProgress, HighSpeedBulkOutDevice, HighSpeedBulkOutDeviceError,
     HighSpeedBulkOutEndpoint, HighSpeedBulkOutError, HighSpeedBulkOutHost,
     HighSpeedBulkOutHostError, HighSpeedBulkOutHostProgress,
 };
-use protocol_emulator::usb::{DataPid, HandshakePid, TokenPid, UsbPacket};
+use protocol_emulator::usb::{DataPid, EndpointDirection, HandshakePid, TokenPid, UsbPacket};
 
 fn token(pid: TokenPid, address: u8, endpoint: u8) -> UsbPacket {
     UsbPacket::token(pid, address, endpoint).expect("valid token fields")
@@ -1164,5 +1165,274 @@ fn bulk_in_host_does_not_finish_on_a_short_duplicate_packet() {
             overflow: false,
         }),
         "only the next expected DATA PID contributes to completion"
+    );
+}
+
+#[test]
+fn composite_bulk_device_routes_multiple_endpoint_directions() {
+    let mut device = HighSpeedBulkDevice::new(7).expect("valid device address");
+    device
+        .configure_bulk_out_endpoint(1, 1)
+        .expect("configure OUT endpoint 1");
+    device
+        .configure_bulk_out_endpoint(2, 1)
+        .expect("configure OUT endpoint 2");
+    device
+        .configure_bulk_in_endpoint(1, 1)
+        .expect("IN endpoint 1 can share a number with OUT endpoint 1");
+    device
+        .configure_bulk_in_endpoint(3, 1)
+        .expect("configure IN endpoint 3");
+    assert_eq!(
+        device.endpoint_count(),
+        4,
+        "all four directions are configured"
+    );
+    device
+        .enqueue_in_payload(1, &[0xA1])
+        .expect("queue endpoint 1 IN payload");
+    device
+        .enqueue_in_payload(3, &[0xA3])
+        .expect("queue endpoint 3 IN payload");
+
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Out, 7, 1)),
+        Ok(None),
+        "OUT endpoint 1 accepts its token without responding yet"
+    );
+    assert_eq!(
+        device.handle_packet(&data(DataPid::Data0, vec![0xB1])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Nyet))),
+        "OUT endpoint 1 applies its own one-packet buffer flow control"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Out, 7, 2)),
+        Ok(None),
+        "OUT endpoint 2 accepts its independent token"
+    );
+    assert_eq!(
+        device.handle_packet(&data(DataPid::Data0, vec![0xB2])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Nyet))),
+        "OUT endpoint 2 maintains an independent DATA0 toggle and buffer"
+    );
+    assert_eq!(
+        device.pop_received_payload(1),
+        Ok(Some(vec![0xB1])),
+        "endpoint 1 receives only its payload"
+    );
+    assert_eq!(
+        device.pop_received_payload(2),
+        Ok(Some(vec![0xB2])),
+        "endpoint 2 receives only its payload"
+    );
+
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(data(DataPid::Data0, vec![0xA1]))),
+        "IN endpoint 1 returns its queued payload"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "the host ACK retires endpoint 1 data"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 3)),
+        Ok(Some(data(DataPid::Data0, vec![0xA3]))),
+        "IN endpoint 3 has a separate initial DATA0 packet"
+    );
+}
+
+#[test]
+fn composite_bulk_device_rejects_invalid_or_duplicate_configuration() {
+    assert_eq!(
+        HighSpeedBulkDevice::new(128).err(),
+        Some(HighSpeedBulkDeviceError::Packet(
+            protocol_emulator::usb::PacketError::AddressOutOfRange(128)
+        )),
+        "device addresses must fit the token field"
+    );
+    let mut device = HighSpeedBulkDevice::new(7).expect("valid device address");
+    assert_eq!(
+        device.configure_bulk_in_endpoint(0, 1),
+        Err(HighSpeedBulkDeviceError::EndpointZero),
+        "endpoint zero remains reserved for control transfers"
+    );
+    assert_eq!(
+        device.configure_bulk_out_endpoint(16, 1),
+        Err(HighSpeedBulkDeviceError::Packet(
+            protocol_emulator::usb::PacketError::EndpointOutOfRange(16)
+        )),
+        "endpoint numbers must fit the token field"
+    );
+    assert_eq!(
+        device.configure_bulk_out_endpoint(1, 0),
+        Err(HighSpeedBulkDeviceError::OutEndpoint(
+            HighSpeedBulkOutDeviceError::Endpoint(HighSpeedBulkOutError::InvalidBufferCapacity)
+        )),
+        "an OUT endpoint requires a receive slot"
+    );
+    device
+        .configure_bulk_out_endpoint(1, 1)
+        .expect("configure OUT endpoint 1");
+    assert_eq!(
+        device.configure_bulk_out_endpoint(1, 1),
+        Err(HighSpeedBulkDeviceError::EndpointAlreadyConfigured {
+            endpoint: 1,
+            direction: EndpointDirection::Out,
+        }),
+        "a direction cannot be configured twice for one endpoint number"
+    );
+    assert_eq!(
+        device.configure_bulk_in_endpoint(2, 0),
+        Err(HighSpeedBulkDeviceError::InEndpoint(
+            HighSpeedBulkInDeviceError::Endpoint(HighSpeedBulkInError::InvalidBufferCapacity)
+        )),
+        "an IN endpoint requires a transmit slot"
+    );
+    device
+        .configure_bulk_in_endpoint(2, 1)
+        .expect("configure IN endpoint 2");
+    assert_eq!(
+        device.enqueue_in_payload(2, &[0; HIGH_SPEED_BULK_MAX_PACKET_SIZE]),
+        Ok(()),
+        "an endpoint accepts one maximum-sized packet"
+    );
+    assert_eq!(
+        device.enqueue_in_payload(2, &[0x44]),
+        Err(HighSpeedBulkDeviceError::InEndpoint(
+            HighSpeedBulkInDeviceError::Endpoint(HighSpeedBulkInError::BufferFull)
+        )),
+        "a full IN queue rejects another payload"
+    );
+    assert_eq!(
+        device.enqueue_in_payload(2, &[0; HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1]),
+        Err(HighSpeedBulkDeviceError::InEndpoint(
+            HighSpeedBulkInDeviceError::Endpoint(HighSpeedBulkInError::PayloadTooLarge {
+                length: HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1,
+                maximum: HIGH_SPEED_BULK_MAX_PACKET_SIZE,
+            })
+        )),
+        "the composite device propagates oversized IN payload errors"
+    );
+    assert_eq!(
+        device.enqueue_in_payload(3, &[0x44]),
+        Err(HighSpeedBulkDeviceError::EndpointNotConfigured {
+            endpoint: 3,
+            direction: EndpointDirection::In,
+        }),
+        "payloads cannot be queued to an unconfigured direction"
+    );
+    assert_eq!(
+        device.set_halted(2, EndpointDirection::Out, true),
+        Err(HighSpeedBulkDeviceError::EndpointNotConfigured {
+            endpoint: 2,
+            direction: EndpointDirection::Out,
+        }),
+        "halt state cannot be changed for an unconfigured endpoint"
+    );
+}
+
+#[test]
+fn composite_bulk_device_acknowledges_only_the_matching_in_endpoint() {
+    let mut device = HighSpeedBulkDevice::new(7).expect("valid device address");
+    device
+        .configure_bulk_in_endpoint(1, 1)
+        .expect("configure IN endpoint 1");
+    device
+        .configure_bulk_in_endpoint(2, 1)
+        .expect("configure IN endpoint 2");
+    device
+        .enqueue_in_payload(1, &[0x11])
+        .expect("queue endpoint 1 payload");
+    device
+        .enqueue_in_payload(2, &[0x22])
+        .expect("queue endpoint 2 payload");
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(data(DataPid::Data0, vec![0x11]))),
+        "endpoint 1 starts its IN transaction"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 2)),
+        Ok(Some(data(DataPid::Data0, vec![0x22]))),
+        "a new endpoint token is routed independently"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "the ACK belongs to endpoint 2, the current IN transaction"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(data(DataPid::Data0, vec![0x11]))),
+        "endpoint 1 retains its payload when endpoint 2 is acknowledged"
+    );
+}
+
+#[test]
+fn composite_bulk_device_clears_pending_ack_when_an_endpoint_is_halted() {
+    let mut device = HighSpeedBulkDevice::new(7).expect("valid device address");
+    device
+        .configure_bulk_in_endpoint(1, 1)
+        .expect("configure IN endpoint 1");
+    device
+        .enqueue_in_payload(1, &[0x11])
+        .expect("queue endpoint payload");
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(data(DataPid::Data0, vec![0x11]))),
+        "the endpoint begins an IN transaction"
+    );
+    assert_eq!(
+        device.set_halted(1, EndpointDirection::Out, true),
+        Err(HighSpeedBulkDeviceError::EndpointNotConfigured {
+            endpoint: 1,
+            direction: EndpointDirection::Out,
+        }),
+        "an invalid direction cannot mutate an IN transaction"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "the still-pending IN transaction accepts its ACK"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Nak))),
+        "the acknowledged payload was retired despite the invalid halt request"
+    );
+    device
+        .enqueue_in_payload(1, &[0x22])
+        .expect("queue a second endpoint payload");
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(data(DataPid::Data1, vec![0x22]))),
+        "the next accepted packet uses DATA1"
+    );
+    assert_eq!(
+        device.set_halted(1, EndpointDirection::In, true),
+        Ok(()),
+        "halting an endpoint cancels its pending acknowledgement state"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "an ACK after halt is not routed to a cleared transaction"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall))),
+        "a halted endpoint responds with STALL"
+    );
+    assert_eq!(
+        device.set_halted(1, EndpointDirection::In, false),
+        Ok(()),
+        "clearing halt restarts the endpoint"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(data(DataPid::Data0, vec![0x22]))),
+        "the retained payload is retransmitted from DATA0"
     );
 }

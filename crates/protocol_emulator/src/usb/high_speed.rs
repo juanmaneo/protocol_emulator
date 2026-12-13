@@ -11,7 +11,8 @@ use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 
 use super::{
-    Address, DataPid, Endpoint, HandshakePid, PacketError, PacketKind, TokenPid, UsbPacket,
+    Address, DataPid, Endpoint, EndpointDirection, HandshakePid, PacketError, PacketKind, TokenPid,
+    UsbPacket,
 };
 
 /// Maximum packet size for a USB 2.0 High-Speed bulk endpoint, in bytes.
@@ -52,6 +53,7 @@ const fn validate_buffer_capacity(buffer_capacity: usize) -> Result<(), HighSpee
 /// accepted, but the host must PING before sending more data. PING receives ACK when a slot is free,
 /// NAK when the queue is full, and STALL while halted. Repeated packets using the previous toggle
 /// are ACKed but are not queued again.
+#[derive(Debug)]
 pub struct HighSpeedBulkOutEndpoint {
     buffer_capacity: usize,
     expected_toggle: DataToggle,
@@ -245,6 +247,7 @@ enum PendingTransaction {
 /// handshake. An addressed PING token returns the endpoint's current readiness handshake. Packets
 /// for other addresses or endpoints receive no response. This type does not model enumeration,
 /// descriptors, host retries, packet timing, or the electrical bus.
+#[derive(Debug)]
 pub struct HighSpeedBulkOutDevice {
     address: Address,
     endpoint_number: Endpoint,
@@ -1159,5 +1162,358 @@ impl HighSpeedBulkInHost {
                 endpoint: self.endpoint_number,
             },
         }
+    }
+}
+
+/// Reports invalid endpoint configuration or packet routing in a High-Speed bulk device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum HighSpeedBulkDeviceError {
+    /// The configured USB address or endpoint number is outside its token field width.
+    #[error(transparent)]
+    Packet(#[from] PacketError),
+    /// Endpoint zero is reserved for control transfers.
+    #[error("endpoint zero cannot be configured as a bulk endpoint")]
+    EndpointZero,
+    /// An endpoint with this number and direction already exists.
+    #[error("High-Speed bulk endpoint {endpoint} {direction:?} is already configured")]
+    EndpointAlreadyConfigured {
+        endpoint: u8,
+        direction: EndpointDirection,
+    },
+    /// No endpoint with this number and direction is configured.
+    #[error("High-Speed bulk endpoint {endpoint} {direction:?} is not configured")]
+    EndpointNotConfigured {
+        endpoint: u8,
+        direction: EndpointDirection,
+    },
+    /// An OUT endpoint rejected its configuration or packet sequence.
+    #[error(transparent)]
+    OutEndpoint(#[from] HighSpeedBulkOutDeviceError),
+    /// An IN endpoint rejected its configuration or packet sequence.
+    #[error(transparent)]
+    InEndpoint(#[from] HighSpeedBulkInDeviceError),
+}
+
+#[derive(Debug)]
+enum ConfiguredHighSpeedBulkEndpoint {
+    Out {
+        number: Endpoint,
+        device: HighSpeedBulkOutDevice,
+    },
+    In {
+        number: Endpoint,
+        device: HighSpeedBulkInDevice,
+    },
+}
+
+impl ConfiguredHighSpeedBulkEndpoint {
+    fn matches(&self, endpoint: Endpoint, direction: EndpointDirection) -> bool {
+        match self {
+            Self::Out { number, .. } => *number == endpoint && direction == EndpointDirection::Out,
+            Self::In { number, .. } => *number == endpoint && direction == EndpointDirection::In,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingBulkDeviceTransaction {
+    Idle,
+    Out(Endpoint),
+    In(Endpoint),
+}
+
+/// Routes packet-level High-Speed bulk traffic for a device with multiple IN and OUT endpoints.
+///
+/// Each endpoint owns its queue and DATA toggle. Endpoint descriptors and enumeration are supplied
+/// outside this model; only bulk endpoints can be configured here.
+#[derive(Debug)]
+pub struct HighSpeedBulkDevice {
+    address: Address,
+    endpoints: Vec<ConfiguredHighSpeedBulkEndpoint>,
+    pending_transaction: PendingBulkDeviceTransaction,
+}
+
+impl HighSpeedBulkDevice {
+    /// Creates an unconfigured bulk device at `address`.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkDeviceError::Packet`] for an address above 127.
+    pub fn new(address: u8) -> Result<Self, HighSpeedBulkDeviceError> {
+        Ok(Self {
+            address: Address::new(address)?,
+            endpoints: Vec::new(),
+            pending_transaction: PendingBulkDeviceTransaction::Idle,
+        })
+    }
+
+    /// Adds a bounded bulk OUT endpoint.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkDeviceError::Packet`] for an endpoint above 15,
+    /// [`HighSpeedBulkDeviceError::EndpointZero`] for endpoint zero,
+    /// [`HighSpeedBulkDeviceError::EndpointAlreadyConfigured`] for a duplicate OUT endpoint, or
+    /// [`HighSpeedBulkDeviceError::OutEndpoint`] when `buffer_capacity` is zero.
+    pub fn configure_bulk_out_endpoint(
+        &mut self,
+        endpoint_number: u8,
+        buffer_capacity: usize,
+    ) -> Result<(), HighSpeedBulkDeviceError> {
+        let endpoint = Endpoint::new(endpoint_number)?;
+        if endpoint_number == 0 {
+            return Err(HighSpeedBulkDeviceError::EndpointZero);
+        }
+        if self.endpoint_is_configured(endpoint, EndpointDirection::Out) {
+            return Err(HighSpeedBulkDeviceError::EndpointAlreadyConfigured {
+                endpoint: endpoint_number,
+                direction: EndpointDirection::Out,
+            });
+        }
+        let device =
+            HighSpeedBulkOutDevice::new(self.address.get(), endpoint_number, buffer_capacity)?;
+        self.endpoints.push(ConfiguredHighSpeedBulkEndpoint::Out {
+            number: endpoint,
+            device,
+        });
+        Ok(())
+    }
+
+    /// Adds a bounded bulk IN endpoint.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkDeviceError::Packet`] for an endpoint above 15,
+    /// [`HighSpeedBulkDeviceError::EndpointZero`] for endpoint zero,
+    /// [`HighSpeedBulkDeviceError::EndpointAlreadyConfigured`] for a duplicate IN endpoint, or
+    /// [`HighSpeedBulkDeviceError::InEndpoint`] when `buffer_capacity` is zero.
+    pub fn configure_bulk_in_endpoint(
+        &mut self,
+        endpoint_number: u8,
+        buffer_capacity: usize,
+    ) -> Result<(), HighSpeedBulkDeviceError> {
+        let endpoint = Endpoint::new(endpoint_number)?;
+        if endpoint_number == 0 {
+            return Err(HighSpeedBulkDeviceError::EndpointZero);
+        }
+        if self.endpoint_is_configured(endpoint, EndpointDirection::In) {
+            return Err(HighSpeedBulkDeviceError::EndpointAlreadyConfigured {
+                endpoint: endpoint_number,
+                direction: EndpointDirection::In,
+            });
+        }
+        let device =
+            HighSpeedBulkInDevice::new(self.address.get(), endpoint_number, buffer_capacity)?;
+        self.endpoints.push(ConfiguredHighSpeedBulkEndpoint::In {
+            number: endpoint,
+            device,
+        });
+        Ok(())
+    }
+
+    /// Queues a payload for the selected bulk IN endpoint.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkDeviceError::Packet`] for an endpoint above 15,
+    /// [`HighSpeedBulkDeviceError::EndpointNotConfigured`] when the IN endpoint is absent, or
+    /// [`HighSpeedBulkDeviceError::InEndpoint`] when its packet queue is full or the payload exceeds
+    /// 512 bytes.
+    pub fn enqueue_in_payload(
+        &mut self,
+        endpoint_number: u8,
+        payload: &[u8],
+    ) -> Result<(), HighSpeedBulkDeviceError> {
+        let endpoint = Endpoint::new(endpoint_number)?;
+        match self.endpoint_mut(endpoint, EndpointDirection::In) {
+            Some(ConfiguredHighSpeedBulkEndpoint::In { device, .. }) => {
+                device.enqueue_payload(payload)?;
+                Ok(())
+            }
+            _ => Err(HighSpeedBulkDeviceError::EndpointNotConfigured {
+                endpoint: endpoint_number,
+                direction: EndpointDirection::In,
+            }),
+        }
+    }
+
+    /// Removes the oldest payload accepted by the selected bulk OUT endpoint.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkDeviceError::Packet`] for an endpoint above 15 or
+    /// [`HighSpeedBulkDeviceError::EndpointNotConfigured`] when the OUT endpoint is absent.
+    pub fn pop_received_payload(
+        &mut self,
+        endpoint_number: u8,
+    ) -> Result<Option<Vec<u8>>, HighSpeedBulkDeviceError> {
+        let endpoint = Endpoint::new(endpoint_number)?;
+        match self.endpoint_mut(endpoint, EndpointDirection::Out) {
+            Some(ConfiguredHighSpeedBulkEndpoint::Out { device, .. }) => {
+                Ok(device.pop_received_payload())
+            }
+            _ => Err(HighSpeedBulkDeviceError::EndpointNotConfigured {
+                endpoint: endpoint_number,
+                direction: EndpointDirection::Out,
+            }),
+        }
+    }
+
+    /// Sets an endpoint's halt state; clearing halt resets its DATA toggle.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkDeviceError::Packet`] for an endpoint above 15 or
+    /// [`HighSpeedBulkDeviceError::EndpointNotConfigured`] when the endpoint is absent.
+    pub fn set_halted(
+        &mut self,
+        endpoint_number: u8,
+        direction: EndpointDirection,
+        halted: bool,
+    ) -> Result<(), HighSpeedBulkDeviceError> {
+        let endpoint = Endpoint::new(endpoint_number)?;
+        let clear_pending_transaction = match (direction, self.pending_transaction) {
+            (EndpointDirection::Out, PendingBulkDeviceTransaction::Out(pending_endpoint))
+            | (EndpointDirection::In, PendingBulkDeviceTransaction::In(pending_endpoint)) => {
+                pending_endpoint == endpoint
+            }
+            _ => false,
+        };
+        match self.endpoint_mut(endpoint, direction) {
+            Some(ConfiguredHighSpeedBulkEndpoint::Out { device, .. }) => {
+                device.set_halted(halted);
+            }
+            Some(ConfiguredHighSpeedBulkEndpoint::In { device, .. }) => {
+                device.set_halted(halted);
+            }
+            None => {
+                return Err(HighSpeedBulkDeviceError::EndpointNotConfigured {
+                    endpoint: endpoint_number,
+                    direction,
+                });
+            }
+        }
+        if clear_pending_transaction {
+            self.pending_transaction = PendingBulkDeviceTransaction::Idle;
+        }
+        Ok(())
+    }
+
+    /// Returns the number of configured bulk endpoints.
+    pub fn endpoint_count(&self) -> usize {
+        self.endpoints.len()
+    }
+
+    /// Processes a packet and returns a response when a configured endpoint responds.
+    ///
+    /// A DATA packet is paired only with a matching OUT token. An ACK retires DATA only for the
+    /// endpoint whose IN transaction is pending; a new token cancels the prior transaction context.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkDeviceError::OutEndpoint`] or
+    /// [`HighSpeedBulkDeviceError::InEndpoint`] when endpoint packet processing fails.
+    pub fn handle_packet(
+        &mut self,
+        packet: &UsbPacket,
+    ) -> Result<Option<UsbPacket>, HighSpeedBulkDeviceError> {
+        match &packet.kind {
+            PacketKind::Token {
+                pid,
+                address,
+                endpoint,
+            } => {
+                self.pending_transaction = PendingBulkDeviceTransaction::Idle;
+                if *address != self.address {
+                    return Ok(None);
+                }
+                match pid {
+                    TokenPid::Out => {
+                        let Some(ConfiguredHighSpeedBulkEndpoint::Out { device, .. }) =
+                            self.endpoint_mut(*endpoint, EndpointDirection::Out)
+                        else {
+                            return Ok(None);
+                        };
+                        let response = device.handle_packet(packet)?;
+                        self.pending_transaction = PendingBulkDeviceTransaction::Out(*endpoint);
+                        Ok(response)
+                    }
+                    TokenPid::In => {
+                        let Some(ConfiguredHighSpeedBulkEndpoint::In { device, .. }) =
+                            self.endpoint_mut(*endpoint, EndpointDirection::In)
+                        else {
+                            return Ok(None);
+                        };
+                        let response = device.handle_packet(packet)?;
+                        if matches!(
+                            response.as_ref().map(|response| &response.kind),
+                            Some(PacketKind::Data { .. })
+                        ) {
+                            self.pending_transaction = PendingBulkDeviceTransaction::In(*endpoint);
+                        }
+                        Ok(response)
+                    }
+                    TokenPid::Ping => match self.endpoint_mut(*endpoint, EndpointDirection::Out) {
+                        Some(ConfiguredHighSpeedBulkEndpoint::Out { device, .. }) => {
+                            device.handle_packet(packet).map_err(Into::into)
+                        }
+                        _ => Ok(None),
+                    },
+                    TokenPid::Setup => Ok(None),
+                }
+            }
+            PacketKind::Data { .. } => {
+                let current_transaction = std::mem::replace(
+                    &mut self.pending_transaction,
+                    PendingBulkDeviceTransaction::Idle,
+                );
+                match current_transaction {
+                    PendingBulkDeviceTransaction::Out(endpoint) => {
+                        match self.endpoint_mut(endpoint, EndpointDirection::Out) {
+                            Some(ConfiguredHighSpeedBulkEndpoint::Out { device, .. }) => {
+                                device.handle_packet(packet).map_err(Into::into)
+                            }
+                            _ => Ok(None),
+                        }
+                    }
+                    PendingBulkDeviceTransaction::Idle | PendingBulkDeviceTransaction::In(_) => {
+                        Ok(None)
+                    }
+                }
+            }
+            PacketKind::Handshake(HandshakePid::Ack) => {
+                let current_transaction = std::mem::replace(
+                    &mut self.pending_transaction,
+                    PendingBulkDeviceTransaction::Idle,
+                );
+                match current_transaction {
+                    PendingBulkDeviceTransaction::In(endpoint) => {
+                        match self.endpoint_mut(endpoint, EndpointDirection::In) {
+                            Some(ConfiguredHighSpeedBulkEndpoint::In { device, .. }) => {
+                                device.handle_packet(packet).map_err(Into::into)
+                            }
+                            _ => Ok(None),
+                        }
+                    }
+                    PendingBulkDeviceTransaction::Idle | PendingBulkDeviceTransaction::Out(_) => {
+                        Ok(None)
+                    }
+                }
+            }
+            PacketKind::Sof(_) | PacketKind::Handshake(_) => {
+                self.pending_transaction = PendingBulkDeviceTransaction::Idle;
+                Ok(None)
+            }
+        }
+    }
+
+    fn endpoint_is_configured(&self, endpoint: Endpoint, direction: EndpointDirection) -> bool {
+        self.endpoints
+            .iter()
+            .any(|configured| configured.matches(endpoint, direction))
+    }
+
+    fn endpoint_mut(
+        &mut self,
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    ) -> Option<&mut ConfiguredHighSpeedBulkEndpoint> {
+        self.endpoints
+            .iter_mut()
+            .find(|configured| configured.matches(endpoint, direction))
     }
 }
