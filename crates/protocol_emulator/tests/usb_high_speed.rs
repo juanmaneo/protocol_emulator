@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! Checks the public packet-level USB 2.0 High-Speed bulk APIs.
+//! Checks public packet-level USB 2.0 High-Speed endpoint and host APIs.
 
 // Test assertions use expect and panic; these are permitted only in integration tests.
 #![allow(clippy::expect_used, clippy::panic)]
@@ -21,11 +21,12 @@ use protocol_emulator::usb::high_speed::{
     HighSpeedInterruptInHostProgress, HighSpeedInterruptOutDevice, HighSpeedInterruptOutEndpoint,
     HighSpeedInterruptOutError, HighSpeedInterruptOutHost, HighSpeedInterruptOutHostError,
     HighSpeedInterruptOutHostProgress, HighSpeedIsochronousEndpointError,
-    HighSpeedIsochronousInEndpoint, HighSpeedIsochronousOutEndpoint,
+    HighSpeedIsochronousInEndpoint, HighSpeedIsochronousOutEndpoint, HighSpeedMicroframe,
+    HighSpeedPeriodicTransferError,
 };
 use protocol_emulator::usb::{
     Address, DataPid, Endpoint, EndpointDirection, EndpointTransferType, EnumerationError,
-    HandshakePid, TokenPid, UsbPacket,
+    HandshakePid, HostTransactionResponse, TokenPid, UsbPacket, UsbPacketBus,
 };
 
 fn token(pid: TokenPid, address: u8, endpoint: u8) -> UsbPacket {
@@ -69,6 +70,14 @@ fn high_speed_bulk_configuration() -> Vec<u8> {
 }
 
 fn high_speed_interrupt_configuration(endpoint_address: u8, maximum_packet_size: u16) -> Vec<u8> {
+    high_speed_interrupt_configuration_with_interval(endpoint_address, maximum_packet_size, 4)
+}
+
+fn high_speed_interrupt_configuration_with_interval(
+    endpoint_address: u8,
+    maximum_packet_size: u16,
+    interval: u8,
+) -> Vec<u8> {
     let [packet_size_low, packet_size_high] = maximum_packet_size.to_le_bytes();
     configuration_with_descriptors(
         1,
@@ -88,12 +97,20 @@ fn high_speed_interrupt_configuration(endpoint_address: u8, maximum_packet_size:
             3,
             packet_size_low,
             packet_size_high,
-            4,
+            interval,
         ],
     )
 }
 
 fn high_speed_isochronous_configuration(endpoint_address: u8, maximum_packet_size: u16) -> Vec<u8> {
+    high_speed_isochronous_configuration_with_interval(endpoint_address, maximum_packet_size, 1)
+}
+
+fn high_speed_isochronous_configuration_with_interval(
+    endpoint_address: u8,
+    maximum_packet_size: u16,
+    interval: u8,
+) -> Vec<u8> {
     let [packet_size_low, packet_size_high] = maximum_packet_size.to_le_bytes();
     configuration_with_descriptors(
         1,
@@ -113,9 +130,40 @@ fn high_speed_isochronous_configuration(endpoint_address: u8, maximum_packet_siz
             1,
             packet_size_low,
             packet_size_high,
-            1,
+            interval,
         ],
     )
+}
+
+struct OversizedDataBus;
+
+impl UsbPacketBus for OversizedDataBus {
+    type Error = std::convert::Infallible;
+
+    fn exchange(&mut self, _packet: &UsbPacket) -> Result<Option<UsbPacket>, Self::Error> {
+        Ok(Some(data(DataPid::Data0, vec![0xF1, 0xF2])))
+    }
+
+    fn bus_reset(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
+}
+
+struct FailingPacketBus;
+
+impl UsbPacketBus for FailingPacketBus {
+    type Error = std::io::Error;
+
+    fn exchange(&mut self, _packet: &UsbPacket) -> Result<Option<UsbPacket>, Self::Error> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "test packet transport failure",
+        ))
+    }
+
+    fn bus_reset(&mut self) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 #[test]
@@ -2652,5 +2700,430 @@ fn high_speed_enumeration_rejects_invalid_device_setup_before_bus_traffic() {
         ),
         Err(EnumerationError::AssignedAddressIsZero),
         "enumeration requires a nonzero address for the completed device"
+    );
+}
+
+#[test]
+fn high_speed_interrupt_in_uses_descriptor_microframe_intervals() {
+    let mut device = HighSpeedDevice::new(0, 2).expect("valid device address and queue capacity");
+    device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_interrupt_configuration_with_interval(0x81, 32, 3),
+        )
+        .expect("valid interrupt IN descriptor");
+    let mut host = HighSpeedHost::new();
+    let address = Address::new(7).expect("assigned address fits");
+    host.enumerate(&mut device, address)
+        .expect("High-Speed device enumerates");
+    device
+        .enqueue_in_payload(1, &[0xA1])
+        .expect("first interrupt payload fits");
+    device
+        .enqueue_in_payload(1, &[0xA2])
+        .expect("second interrupt payload fits");
+
+    assert_eq!(
+        host.poll_interrupt_in(
+            &mut device,
+            address,
+            Endpoint::new(1).expect("endpoint fits"),
+            HighSpeedMicroframe::new(100)
+        ),
+        Ok(Some(HostTransactionResponse::Data(vec![0xA1]))),
+        "the first interrupt poll is immediately due"
+    );
+    assert_eq!(
+        host.poll_interrupt_in(
+            &mut device,
+            address,
+            Endpoint::new(1).expect("endpoint fits"),
+            HighSpeedMicroframe::new(103)
+        ),
+        Ok(None),
+        "bInterval 3 suppresses polls until four microframes have elapsed"
+    );
+    assert_eq!(
+        host.poll_interrupt_in(
+            &mut device,
+            address,
+            Endpoint::new(1).expect("endpoint fits"),
+            HighSpeedMicroframe::new(104)
+        ),
+        Ok(Some(HostTransactionResponse::Data(vec![0xA2]))),
+        "the next interrupt poll is due on the fourth microframe"
+    );
+}
+
+#[test]
+fn high_speed_interrupt_out_and_isochronous_out_are_microframe_scheduled() {
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut interrupt_device =
+        HighSpeedDevice::new(0, 2).expect("valid device address and queue capacity");
+    interrupt_device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_interrupt_configuration_with_interval(0x01, 8, 2),
+        )
+        .expect("valid interrupt OUT descriptor");
+    let mut interrupt_host = HighSpeedHost::new();
+    interrupt_host
+        .enumerate(&mut interrupt_device, address)
+        .expect("High-Speed device enumerates");
+
+    assert_eq!(
+        interrupt_host.send_interrupt_out(
+            &mut interrupt_device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(7),
+            vec![0xB1],
+        ),
+        Ok(Some(HostTransactionResponse::Acknowledged)),
+        "the first interrupt OUT transaction is immediately due"
+    );
+    assert_eq!(
+        interrupt_host.send_interrupt_out(
+            &mut interrupt_device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(8),
+            vec![0xB2],
+        ),
+        Ok(None),
+        "an interrupt OUT transaction is suppressed before its interval"
+    );
+    assert_eq!(
+        interrupt_device.pop_received_payload(1),
+        Ok(Some(vec![0xB1])),
+        "a suppressed transaction does not reach the device"
+    );
+    assert_eq!(
+        interrupt_host.send_interrupt_out(
+            &mut interrupt_device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(9),
+            vec![0xB2],
+        ),
+        Ok(Some(HostTransactionResponse::Acknowledged)),
+        "the next interrupt OUT transaction is due after two microframes"
+    );
+
+    let mut isochronous_device =
+        HighSpeedDevice::new(0, 2).expect("valid device address and queue capacity");
+    isochronous_device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_isochronous_configuration_with_interval(0x01, 8, 2),
+        )
+        .expect("valid isochronous OUT descriptor");
+    let mut isochronous_host = HighSpeedHost::new();
+    isochronous_host
+        .enumerate(&mut isochronous_device, address)
+        .expect("High-Speed device enumerates");
+
+    assert_eq!(
+        isochronous_host.send_isochronous_out(
+            &mut isochronous_device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(20),
+            vec![0xC1],
+        ),
+        Ok(Some(HostTransactionResponse::IsochronousOut)),
+        "the first isochronous OUT transaction completes without a handshake"
+    );
+    assert_eq!(
+        isochronous_host.send_isochronous_out(
+            &mut isochronous_device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(21),
+            vec![0xC2],
+        ),
+        Ok(None),
+        "an isochronous OUT transaction is suppressed before its interval"
+    );
+    assert_eq!(
+        isochronous_device.pop_received_payload(1),
+        Ok(Some(vec![0xC1])),
+        "a suppressed isochronous transaction does not reach the device"
+    );
+    assert_eq!(
+        isochronous_host.send_isochronous_out(
+            &mut isochronous_device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(22),
+            vec![0xC2],
+        ),
+        Ok(Some(HostTransactionResponse::IsochronousOut)),
+        "the next isochronous OUT transaction is due after two microframes"
+    );
+}
+
+#[test]
+fn high_speed_isochronous_in_uses_large_monotonic_microframe_ordinals() {
+    let mut device = HighSpeedDevice::new(0, 2).expect("valid device address and queue capacity");
+    device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_isochronous_configuration_with_interval(0x81, 32, 16),
+        )
+        .expect("valid maximum-interval isochronous IN descriptor");
+    let mut host = HighSpeedHost::new();
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    host.enumerate(&mut device, address)
+        .expect("High-Speed device enumerates");
+    device
+        .enqueue_in_payload(1, &[0xD1])
+        .expect("first isochronous payload fits");
+    device
+        .enqueue_in_payload(1, &[0xD2])
+        .expect("second isochronous payload fits");
+    let first_microframe = u64::MAX - 32_768;
+
+    assert_eq!(
+        host.poll_isochronous_in(
+            &mut device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(first_microframe),
+        ),
+        Ok(Some(HostTransactionResponse::IsochronousData(vec![0xD1]))),
+        "the first isochronous poll is immediately due"
+    );
+    assert_eq!(
+        host.poll_isochronous_in(
+            &mut device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(first_microframe + 32_767),
+        ),
+        Ok(None),
+        "bInterval 16 waits for all 32768 microframes without wrapping"
+    );
+    assert_eq!(
+        host.poll_isochronous_in(
+            &mut device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(u64::MAX),
+        ),
+        Ok(Some(HostTransactionResponse::IsochronousData(vec![0xD2]))),
+        "the interval becomes due at the maximum representable ordinal"
+    );
+    assert_eq!(
+        host.poll_isochronous_in(
+            &mut device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(u64::MAX - 1),
+        ),
+        Err(HighSpeedPeriodicTransferError::NonMonotonicMicroframe {
+            previous: u64::MAX,
+            current: u64::MAX - 1,
+        }),
+        "the host rejects a timepoint that moves backwards"
+    );
+}
+
+#[test]
+fn high_speed_periodic_host_validates_endpoint_type_and_payload_size() {
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut device = HighSpeedDevice::new(0, 1).expect("valid device address and queue capacity");
+    device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_interrupt_configuration_with_interval(0x01, 1, 1),
+        )
+        .expect("valid interrupt OUT descriptor");
+    let mut host = HighSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("High-Speed device enumerates");
+
+    assert_eq!(
+        host.send_interrupt_out(
+            &mut device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(0),
+            vec![0xE1, 0xE2],
+        ),
+        Err(HighSpeedPeriodicTransferError::PayloadTooLarge {
+            length: 2,
+            maximum: 1,
+        }),
+        "interrupt OUT rejects a payload above wMaxPacketSize"
+    );
+    assert_eq!(
+        host.poll_interrupt_in(
+            &mut device,
+            address,
+            Endpoint::new(2).expect("endpoint fits"),
+            HighSpeedMicroframe::new(0),
+        ),
+        Err(HighSpeedPeriodicTransferError::EndpointNotActive {
+            endpoint: Endpoint::new(2).expect("endpoint fits"),
+            direction: EndpointDirection::In,
+        }),
+        "the host rejects an inactive periodic endpoint"
+    );
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, endpoint, HighSpeedMicroframe::new(0),),
+        Err(HighSpeedPeriodicTransferError::EndpointNotActive {
+            endpoint,
+            direction: EndpointDirection::In,
+        }),
+        "endpoint direction is part of the active endpoint identity"
+    );
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, endpoint, HighSpeedMicroframe::new(0),),
+        Err(HighSpeedPeriodicTransferError::EndpointNotActive {
+            endpoint,
+            direction: EndpointDirection::In,
+        }),
+        "the host rejects an isochronous direction that is not configured"
+    );
+
+    let mut bulk_device = HighSpeedDevice::new(0, 1).expect("valid device address and capacity");
+    bulk_device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_bulk_configuration(),
+        )
+        .expect("valid bulk endpoints");
+    let mut bulk_host = HighSpeedHost::new();
+    bulk_host
+        .enumerate(&mut bulk_device, address)
+        .expect("High-Speed device enumerates");
+    assert_eq!(
+        bulk_host.poll_interrupt_in(
+            &mut bulk_device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(0),
+        ),
+        Err(HighSpeedPeriodicTransferError::NotInterruptEndpoint {
+            endpoint,
+            direction: EndpointDirection::In,
+        }),
+        "the host rejects an active bulk endpoint as an interrupt endpoint"
+    );
+    assert_eq!(
+        bulk_host.poll_isochronous_in(
+            &mut bulk_device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(0),
+        ),
+        Err(HighSpeedPeriodicTransferError::NotIsochronousEndpoint {
+            endpoint,
+            direction: EndpointDirection::In,
+        }),
+        "the host rejects an active bulk endpoint as an isochronous endpoint"
+    );
+
+    let mut isochronous_device =
+        HighSpeedDevice::new(0, 1).expect("valid device address and capacity");
+    isochronous_device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_isochronous_configuration_with_interval(0x81, 1, 1),
+        )
+        .expect("valid isochronous IN endpoint");
+    let mut isochronous_host = HighSpeedHost::new();
+    isochronous_host
+        .enumerate(&mut isochronous_device, address)
+        .expect("High-Speed device enumerates");
+    assert_eq!(
+        isochronous_host.poll_isochronous_in(
+            &mut OversizedDataBus,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(1),
+        ),
+        Err(HighSpeedPeriodicTransferError::PayloadTooLarge {
+            length: 2,
+            maximum: 1,
+        }),
+        "isochronous IN rejects data larger than the descriptor maximum"
+    );
+
+    let mut interrupt_device =
+        HighSpeedDevice::new(0, 1).expect("valid device address and capacity");
+    interrupt_device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_interrupt_configuration_with_interval(0x81, 1, 1),
+        )
+        .expect("valid interrupt IN endpoint");
+    let mut interrupt_host = HighSpeedHost::new();
+    interrupt_host
+        .enumerate(&mut interrupt_device, address)
+        .expect("High-Speed device enumerates");
+    let transfer = interrupt_host.poll_interrupt_in(
+        &mut FailingPacketBus,
+        address,
+        endpoint,
+        HighSpeedMicroframe::new(1),
+    );
+    assert!(
+        matches!(transfer, Err(HighSpeedPeriodicTransferError::Bus(error)) if error.kind() == std::io::ErrorKind::BrokenPipe),
+        "periodic transfers preserve packet transport failures"
+    );
+}
+
+#[test]
+fn high_speed_host_resets_periodic_schedule_on_configuration_and_bus_reset() {
+    let mut device = HighSpeedDevice::new(0, 2).expect("valid device address and capacity");
+    device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_interrupt_configuration_with_interval(0x81, 8, 3),
+        )
+        .expect("valid interrupt IN endpoint");
+    let mut host = HighSpeedHost::new();
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    host.enumerate(&mut device, address)
+        .expect("High-Speed device enumerates");
+    device
+        .enqueue_in_payload(1, &[0x91])
+        .expect("initial packet fits");
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, endpoint, HighSpeedMicroframe::new(40),),
+        Ok(Some(HostTransactionResponse::Data(vec![0x91]))),
+        "the initial periodic transaction is due"
+    );
+
+    host.set_configuration(&mut device, address, 0)
+        .expect("the device can be unconfigured");
+    host.set_configuration(&mut device, address, 1)
+        .expect("the active configuration can be selected again");
+    device
+        .enqueue_in_payload(1, &[0x92])
+        .expect("configuration selection recreated the endpoint");
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, endpoint, HighSpeedMicroframe::new(41),),
+        Ok(Some(HostTransactionResponse::Data(vec![0x92]))),
+        "configuration changes reset endpoint schedule state"
+    );
+
+    host.bus_reset(&mut device)
+        .expect("the packet bus accepts reset");
+    host.enumerate(&mut device, address)
+        .expect("the device can enumerate after reset");
+    device
+        .enqueue_in_payload(1, &[0x93])
+        .expect("the endpoint is active again after enumeration");
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, endpoint, HighSpeedMicroframe::new(42),),
+        Ok(Some(HostTransactionResponse::Data(vec![0x93]))),
+        "bus reset clears endpoint schedules while preserving monotonic time"
     );
 }

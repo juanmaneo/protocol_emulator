@@ -5,10 +5,10 @@
 //! Endpoint and device models cover DATA toggles where required, bounded buffering and transaction
 //! handshakes. Bulk transfers include NAK, NYET and PING flow control; interrupt and isochronous
 //! transfers model one caller-scheduled transaction at a time. The host also performs packet-level
-//! endpoint-zero enumeration. Hosts can opt into a retry limit for bulk transfers. Microframe
-//! scheduling and the High-Speed PHY are not modeled.
+//! endpoint-zero enumeration. Hosts can opt into a retry limit for bulk transfers. Periodic host
+//! transfers use caller-supplied microframe ordinals; the High-Speed PHY is not modeled.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
 
 use super::{
@@ -3181,20 +3181,231 @@ impl super::UsbPacketBus for HighSpeedDevice {
     }
 }
 
+/// Identifies a monotonically increasing USB 2.0 High-Speed microframe position.
+///
+/// This is an absolute ordinal supplied by the caller, not the wrapping 11-bit SOF frame number.
+/// Consecutive microframes are 125 microseconds apart on a real High-Speed bus; this type does not
+/// enforce wall-clock timing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct HighSpeedMicroframe(u64);
+
+impl HighSpeedMicroframe {
+    /// Creates a microframe position from its monotonic ordinal.
+    pub const fn new(ordinal: u64) -> Self {
+        Self(ordinal)
+    }
+
+    /// Returns the absolute microframe ordinal.
+    pub const fn ordinal(self) -> u64 {
+        self.0
+    }
+}
+
+/// Reports an invalid High-Speed periodic endpoint, timepoint, payload, or transport operation.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum HighSpeedPeriodicTransferError<E: std::error::Error + 'static> {
+    /// The endpoint is not active in the selected configuration and alternate setting.
+    #[error("USB endpoint {endpoint:?} {direction:?} is not active")]
+    EndpointNotActive {
+        endpoint: super::Endpoint,
+        direction: super::EndpointDirection,
+    },
+    /// The active endpoint is not an interrupt endpoint.
+    #[error("USB endpoint {endpoint:?} {direction:?} is not an interrupt endpoint")]
+    NotInterruptEndpoint {
+        endpoint: super::Endpoint,
+        direction: super::EndpointDirection,
+    },
+    /// The active endpoint is not an isochronous endpoint.
+    #[error("USB endpoint {endpoint:?} {direction:?} is not an isochronous endpoint")]
+    NotIsochronousEndpoint {
+        endpoint: super::Endpoint,
+        direction: super::EndpointDirection,
+    },
+    /// A packet payload exceeds the endpoint's advertised maximum packet size.
+    #[error("USB periodic payload length {length} exceeds endpoint maximum {maximum}")]
+    PayloadTooLarge { length: usize, maximum: usize },
+    /// The caller supplied a position earlier than a previously observed microframe.
+    #[error("microframe ordinal {current} precedes previously observed ordinal {previous}")]
+    NonMonotonicMicroframe { previous: u64, current: u64 },
+    /// The packet transport failed.
+    #[error(transparent)]
+    Bus(#[from] E),
+}
+
+#[derive(Clone, Copy)]
+enum PeriodicTransferType {
+    Interrupt,
+    Isochronous,
+}
+
+enum PeriodicTransfer {
+    In,
+    Out(Vec<u8>),
+}
+
+type PeriodicEndpointKey = (super::Address, super::Endpoint, super::EndpointDirection);
+
+const fn periodic_interval_microframes(b_interval: u8) -> u64 {
+    1_u64 << (b_interval - 1)
+}
+
+fn periodic_response_payload_length(response: &super::HostTransactionResponse) -> Option<usize> {
+    match response {
+        super::HostTransactionResponse::Data(payload)
+        | super::HostTransactionResponse::IsochronousData(payload) => Some(payload.len()),
+        _ => None,
+    }
+}
+
 /// Enumerates USB 2.0 High-Speed devices using packet-level endpoint-zero transfers.
 ///
 /// Enumeration reads the device descriptor and all configuration descriptors, assigns the requested
-/// address, and selects the first configuration. It does not model reset timing, chirp negotiation,
-/// or a High-Speed PHY.
+/// address, and selects the first configuration. Periodic transfers are scheduled against caller-
+/// supplied microframe ordinals. The host does not model reset timing, chirp negotiation, or a
+/// High-Speed PHY.
 #[derive(Default)]
 pub struct HighSpeedHost {
     host: super::FullSpeedHost,
+    periodic_transfers: HashMap<PeriodicEndpointKey, HighSpeedMicroframe>,
+    last_microframe: Option<HighSpeedMicroframe>,
 }
 
 impl HighSpeedHost {
     /// Creates a host with DATA0 as the initial control-endpoint toggle.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn microframe_regresses(&self, microframe: HighSpeedMicroframe) -> Option<u64> {
+        self.last_microframe
+            .filter(|previous| microframe < *previous)
+            .map(HighSpeedMicroframe::ordinal)
+    }
+
+    fn periodic_transfer_is_due(
+        &self,
+        key: PeriodicEndpointKey,
+        microframe: HighSpeedMicroframe,
+        interval_microframes: u64,
+    ) -> bool {
+        self.periodic_transfers.get(&key).is_none_or(|previous| {
+            microframe.ordinal() - previous.ordinal() >= interval_microframes
+        })
+    }
+
+    fn record_periodic_transfer(
+        &mut self,
+        key: PeriodicEndpointKey,
+        microframe: HighSpeedMicroframe,
+    ) {
+        self.periodic_transfers.insert(key, microframe);
+        self.last_microframe = Some(microframe);
+    }
+
+    const fn record_microframe(&mut self, microframe: HighSpeedMicroframe) {
+        self.last_microframe = Some(microframe);
+    }
+
+    fn reset_periodic_transfers(&mut self, address: super::Address) {
+        self.periodic_transfers
+            .retain(|(candidate_address, _, _), _| *candidate_address != address);
+    }
+
+    fn transact_periodic<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: super::Address,
+        endpoint: super::Endpoint,
+        microframe: HighSpeedMicroframe,
+        transfer_type: PeriodicTransferType,
+        transfer: PeriodicTransfer,
+    ) -> Result<Option<super::HostTransactionResponse>, HighSpeedPeriodicTransferError<B::Error>>
+    {
+        let direction = match &transfer {
+            PeriodicTransfer::In => super::EndpointDirection::In,
+            PeriodicTransfer::Out(_) => super::EndpointDirection::Out,
+        };
+        let Some(descriptor) = self.host.endpoint_descriptor(address, endpoint, direction) else {
+            return Err(HighSpeedPeriodicTransferError::EndpointNotActive {
+                endpoint,
+                direction,
+            });
+        };
+        let descriptor_type = descriptor.transfer_type();
+        let expected_type = match transfer_type {
+            PeriodicTransferType::Interrupt => super::EndpointTransferType::Interrupt,
+            PeriodicTransferType::Isochronous => super::EndpointTransferType::Isochronous,
+        };
+        if descriptor_type != expected_type {
+            return Err(match transfer_type {
+                PeriodicTransferType::Interrupt => {
+                    HighSpeedPeriodicTransferError::NotInterruptEndpoint {
+                        endpoint,
+                        direction,
+                    }
+                }
+                PeriodicTransferType::Isochronous => {
+                    HighSpeedPeriodicTransferError::NotIsochronousEndpoint {
+                        endpoint,
+                        direction,
+                    }
+                }
+            });
+        }
+        let maximum_packet_size = usize::from(descriptor.maximum_packet_size() & 0x07ff);
+        let interval_microframes = periodic_interval_microframes(descriptor.interval());
+        if let PeriodicTransfer::Out(payload) = &transfer {
+            if payload.len() > maximum_packet_size {
+                return Err(HighSpeedPeriodicTransferError::PayloadTooLarge {
+                    length: payload.len(),
+                    maximum: maximum_packet_size,
+                });
+            }
+        }
+        if let Some(previous) = self.microframe_regresses(microframe) {
+            return Err(HighSpeedPeriodicTransferError::NonMonotonicMicroframe {
+                previous,
+                current: microframe.ordinal(),
+            });
+        }
+        let key = (address, endpoint, direction);
+        if !self.periodic_transfer_is_due(key, microframe, interval_microframes) {
+            self.record_microframe(microframe);
+            return Ok(None);
+        }
+        let response = match transfer {
+            PeriodicTransfer::In => self.host.receive_in(bus, address, endpoint)?,
+            PeriodicTransfer::Out(payload) => {
+                self.host.send_out(bus, address, endpoint, payload)?
+            }
+        };
+        self.record_periodic_transfer(key, microframe);
+        if direction == super::EndpointDirection::In {
+            if let Some(length) = periodic_response_payload_length(&response)
+                .filter(|length| *length > maximum_packet_size)
+            {
+                return Err(HighSpeedPeriodicTransferError::PayloadTooLarge {
+                    length,
+                    maximum: maximum_packet_size,
+                });
+            }
+        }
+        Ok(Some(response))
+    }
+
+    /// Issues a packet-level bus reset and clears endpoint schedules.
+    ///
+    /// The absolute microframe clock remains monotonic across reset. Reset timing and electrical
+    /// signaling are not modeled.
+    ///
+    /// # Errors
+    /// Returns the packet-bus error if the reset cannot be issued.
+    pub fn bus_reset<B: super::UsbPacketBus>(&mut self, bus: &mut B) -> Result<(), B::Error> {
+        self.host.bus_reset(bus)?;
+        self.periodic_transfers.clear();
+        Ok(())
     }
 
     /// Enumerates a High-Speed device and selects its first configuration.
@@ -3264,7 +3475,9 @@ impl HighSpeedHost {
         address: Address,
         configuration: u8,
     ) -> Result<(), super::StandardRequestError<B::Error>> {
-        self.host.set_configuration(bus, address, configuration)
+        self.host.set_configuration(bus, address, configuration)?;
+        self.reset_periodic_transfers(address);
+        Ok(())
     }
 
     /// Reads an interface's two-byte status over endpoint zero.
@@ -3373,6 +3586,133 @@ impl HighSpeedHost {
         alternate_setting: u8,
     ) -> Result<(), super::StandardRequestError<B::Error>> {
         self.host
-            .set_interface(bus, address, interface_number, alternate_setting)
+            .set_interface(bus, address, interface_number, alternate_setting)?;
+        self.reset_periodic_transfers(address);
+        Ok(())
+    }
+
+    /// Polls an active interrupt IN endpoint when its descriptor interval is due.
+    ///
+    /// The first poll is immediately due. Later polls use `2^(bInterval - 1)` microframes. A due
+    /// opportunity is consumed even when the device returns no data. `microframe` must not precede
+    /// any microframe previously supplied to this host. Returns `None` without bus traffic when not
+    /// due.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedPeriodicTransferError::EndpointNotActive`] for an inactive endpoint,
+    /// [`HighSpeedPeriodicTransferError::NotInterruptEndpoint`] for another transfer type,
+    /// [`HighSpeedPeriodicTransferError::NonMonotonicMicroframe`] for a regressing timepoint,
+    /// [`HighSpeedPeriodicTransferError::PayloadTooLarge`] for oversized IN data, or
+    /// [`HighSpeedPeriodicTransferError::Bus`] if the packet transport fails.
+    pub fn poll_interrupt_in<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: super::Address,
+        endpoint: super::Endpoint,
+        microframe: HighSpeedMicroframe,
+    ) -> Result<Option<super::HostTransactionResponse>, HighSpeedPeriodicTransferError<B::Error>>
+    {
+        self.transact_periodic(
+            bus,
+            address,
+            endpoint,
+            microframe,
+            PeriodicTransferType::Interrupt,
+            PeriodicTransfer::In,
+        )
+    }
+
+    /// Sends an interrupt OUT payload when its descriptor interval is due.
+    ///
+    /// The first transfer is immediately due. Later transfers use `2^(bInterval - 1)` microframes.
+    /// A due opportunity is consumed after a successful packet exchange. The host applies the
+    /// endpoint DATA toggle and ACK handling; `microframe` must not regress. Returns `None` without
+    /// bus traffic when not due.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedPeriodicTransferError::EndpointNotActive`] for an inactive endpoint,
+    /// [`HighSpeedPeriodicTransferError::NotInterruptEndpoint`] for another transfer type,
+    /// [`HighSpeedPeriodicTransferError::PayloadTooLarge`] above the descriptor limit,
+    /// [`HighSpeedPeriodicTransferError::NonMonotonicMicroframe`] for a regressing timepoint, or
+    /// [`HighSpeedPeriodicTransferError::Bus`] if the packet transport fails.
+    pub fn send_interrupt_out<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: super::Address,
+        endpoint: super::Endpoint,
+        microframe: HighSpeedMicroframe,
+        payload: Vec<u8>,
+    ) -> Result<Option<super::HostTransactionResponse>, HighSpeedPeriodicTransferError<B::Error>>
+    {
+        self.transact_periodic(
+            bus,
+            address,
+            endpoint,
+            microframe,
+            PeriodicTransferType::Interrupt,
+            PeriodicTransfer::Out(payload),
+        )
+    }
+
+    /// Polls an active isochronous IN endpoint when its descriptor interval is due.
+    ///
+    /// The first poll is immediately due. Later polls use `2^(bInterval - 1)` microframes. A due
+    /// opportunity is consumed even when no packet arrives. The host expects DATA0 and performs no
+    /// ACK or duplicate suppression. `microframe` must not precede a previously supplied timepoint.
+    /// Returns `None` without bus traffic when not due.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedPeriodicTransferError::EndpointNotActive`] for an inactive endpoint,
+    /// [`HighSpeedPeriodicTransferError::NotIsochronousEndpoint`] for another transfer type,
+    /// [`HighSpeedPeriodicTransferError::NonMonotonicMicroframe`] for a regressing timepoint,
+    /// [`HighSpeedPeriodicTransferError::PayloadTooLarge`] for oversized IN data, or
+    /// [`HighSpeedPeriodicTransferError::Bus`] if the packet transport fails.
+    pub fn poll_isochronous_in<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: super::Address,
+        endpoint: super::Endpoint,
+        microframe: HighSpeedMicroframe,
+    ) -> Result<Option<super::HostTransactionResponse>, HighSpeedPeriodicTransferError<B::Error>>
+    {
+        self.transact_periodic(
+            bus,
+            address,
+            endpoint,
+            microframe,
+            PeriodicTransferType::Isochronous,
+            PeriodicTransfer::In,
+        )
+    }
+
+    /// Sends an isochronous OUT payload when its descriptor interval is due.
+    ///
+    /// The first transfer is immediately due. Later transfers use `2^(bInterval - 1)` microframes.
+    /// A due transaction uses DATA0 and completes without ACK or retry. `microframe` must not
+    /// precede a previously supplied timepoint. Returns `None` without bus traffic when not due.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedPeriodicTransferError::EndpointNotActive`] for an inactive endpoint,
+    /// [`HighSpeedPeriodicTransferError::NotIsochronousEndpoint`] for another transfer type,
+    /// [`HighSpeedPeriodicTransferError::PayloadTooLarge`] above the descriptor limit,
+    /// [`HighSpeedPeriodicTransferError::NonMonotonicMicroframe`] for a regressing timepoint, or
+    /// [`HighSpeedPeriodicTransferError::Bus`] if the packet transport fails.
+    pub fn send_isochronous_out<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: super::Address,
+        endpoint: super::Endpoint,
+        microframe: HighSpeedMicroframe,
+        payload: Vec<u8>,
+    ) -> Result<Option<super::HostTransactionResponse>, HighSpeedPeriodicTransferError<B::Error>>
+    {
+        self.transact_periodic(
+            bus,
+            address,
+            endpoint,
+            microframe,
+            PeriodicTransferType::Isochronous,
+            PeriodicTransfer::Out(payload),
+        )
     }
 }

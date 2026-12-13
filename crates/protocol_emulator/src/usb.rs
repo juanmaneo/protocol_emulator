@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 //! Builds USB 1.x and USB 2.0 packet waveforms and models packet-level USB transactions.
-//! Full-Speed host/device transfers and packet-level High-Speed bulk OUT endpoint behavior are
-//! modeled, but electrical PHY behavior, receiver sampling tolerance, bus timing, and link negotiation
-//! are not.
+//! Full-Speed host/device transfers and packet-level High-Speed bulk and periodic endpoint behavior
+//! are modeled, but electrical PHY behavior, receiver sampling tolerance, bus timing, and link
+//! negotiation are not.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
