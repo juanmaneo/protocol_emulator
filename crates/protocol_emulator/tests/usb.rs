@@ -4632,6 +4632,77 @@ fn all_packet_types_round_trip_through_the_public_decoder() {
 }
 
 #[test]
+fn high_speed_packets_round_trip_with_32_bit_sync_and_eight_bit_eop() {
+    let packets = [
+        UsbPacket::token(TokenPid::Out, 7, 0).expect("OUT token fields fit"),
+        UsbPacket::token(TokenPid::In, 127, 15).expect("IN token fields fit"),
+        UsbPacket::token(TokenPid::Setup, 1, 2).expect("SETUP token fields fit"),
+        UsbPacket::token(TokenPid::Ping, 7, 0).expect("PING fields fit"),
+        UsbPacket::sof(0x123).expect("frame number fits"),
+        UsbPacket::data(DataPid::Data0, vec![0xFF; 4]),
+        UsbPacket::data(DataPid::Data1, b"payload".to_vec()),
+        UsbPacket::data(DataPid::Data2, vec![0xA5]),
+        UsbPacket::data(DataPid::Mdata, vec![0x5A]),
+        UsbPacket::handshake(HandshakePid::Ack),
+        UsbPacket::handshake(HandshakePid::Nak),
+        UsbPacket::handshake(HandshakePid::Stall),
+        UsbPacket::handshake(HandshakePid::Nyet),
+    ];
+
+    for packet in packets {
+        let waveform = packet.high_speed_line_states();
+        assert_eq!(
+            UsbPacket::decode_high_speed_line_states(&waveform),
+            Ok(packet),
+            "High-Speed packet must decode to its original fields"
+        );
+    }
+
+    let ack = UsbPacket::handshake(HandshakePid::Ack).high_speed_line_states();
+    assert_eq!(
+        ack.len(),
+        50,
+        "ACK has idle, 32-bit SYNC, PID and 9 EOP states"
+    );
+    assert_eq!(ack[1], LineState::K, "SYNC starts with a J-to-K transition");
+    assert!(ack[1..32].windows(2).all(|pair| pair[0] != pair[1]));
+    assert_eq!(ack[31], LineState::K);
+    assert_eq!(ack[32], LineState::K, "the final SYNC bit holds the line");
+    assert!(
+        ack[ack.len() - 9..ack.len() - 1]
+            .iter()
+            .all(|state| *state == LineState::Se0)
+    );
+    assert_eq!(ack.last(), Some(&LineState::J));
+}
+
+#[test]
+fn high_speed_decoder_rejects_invalid_sync_and_eop() {
+    let packet = UsbPacket::handshake(HandshakePid::Ack);
+    let mut invalid_sync = packet.high_speed_line_states();
+    invalid_sync[1] = LineState::J;
+    assert_eq!(
+        UsbPacket::decode_high_speed_line_states(&invalid_sync),
+        Err(protocol_emulator::usb::PacketError::InvalidSync)
+    );
+
+    let mut invalid_eop = packet.high_speed_line_states();
+    let eop_start = invalid_eop.len() - 9;
+    invalid_eop[eop_start] = LineState::K;
+    assert_eq!(
+        UsbPacket::decode_high_speed_line_states(&invalid_eop),
+        Err(protocol_emulator::usb::PacketError::InvalidFraming)
+    );
+
+    let mut missing_eop_j = packet.high_speed_line_states();
+    *missing_eop_j.last_mut().expect("packet has trailing J") = LineState::Se0;
+    assert_eq!(
+        UsbPacket::decode_high_speed_line_states(&missing_eop_j),
+        Err(protocol_emulator::usb::PacketError::InvalidFraming)
+    );
+}
+
+#[test]
 fn decoder_rejects_invalid_idle_or_eop_framing() {
     let mut waveform = UsbPacket::handshake(HandshakePid::Ack).full_speed_line_states();
     waveform[0] = LineState::K;

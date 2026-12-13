@@ -404,6 +404,28 @@ impl UsbPacket {
         states
     }
 
+    /// Encodes this packet using High-Speed framing: 32 SYNC bits and eight SE0 EOP slots.
+    ///
+    /// The returned states are one per bit slot, with no 480 Mb/s timing expansion. They model
+    /// NRZI, bit stuffing and packet framing, not chirp negotiation or the electrical PHY.
+    pub fn high_speed_line_states(&self) -> Vec<LineState> {
+        const SYNC_BITS: usize = 32;
+        const FULL_SPEED_SYNC_STATES: usize = 8;
+        const FULL_SPEED_EOP_STATES: usize = 3;
+        const HIGH_SPEED_EOP_SE0_STATES: usize = 8;
+
+        let full_speed_states = self.full_speed_line_states();
+        let body_end = full_speed_states.len() - FULL_SPEED_EOP_STATES;
+        let packet_body = &full_speed_states[1 + FULL_SPEED_SYNC_STATES..body_end];
+        let mut states = Vec::with_capacity(full_speed_states.len() + 30);
+        states.push(LineState::J);
+        states.extend(sync_line_states(SYNC_BITS));
+        states.extend_from_slice(packet_body);
+        states.extend([LineState::Se0; HIGH_SPEED_EOP_SE0_STATES]);
+        states.push(LineState::J);
+        states
+    }
+
     /// Encodes the packet's low-speed J, K and SE0 bit-slot states.
     ///
     /// USB low speed uses the same NRZI packet fields, bit stuffing and two-bit EOP as full speed;
@@ -411,6 +433,46 @@ impl UsbPacket {
     /// expand each to 64 clocks at 96 MHz and map J to D− high, K to D+ high, and SE0 to both low.
     pub fn low_speed_line_states(&self) -> Vec<LineState> {
         self.full_speed_line_states()
+    }
+
+    /// Decodes one High-Speed packet from sampled J, K and SE0 bit-slot states.
+    ///
+    /// The sequence must contain idle J, the 32-bit High-Speed SYNC field, packet fields and an
+    /// eight-bit SE0 EOP followed by J. This parser validates packet fields using the shared USB
+    /// decoder; it does not model 480 Mb/s sampling or PHY behavior.
+    ///
+    /// # Errors
+    /// Returns a typed error for invalid framing, SYNC, stuffing, PID, packet length or CRC.
+    pub fn decode_high_speed_line_states(states: &[LineState]) -> Result<Self, PacketError> {
+        const SYNC_BITS: usize = 32;
+        const EOP_SE0_STATES: usize = 8;
+        const EOP_STATES: usize = EOP_SE0_STATES + 1;
+        const MINIMUM_STATES: usize = 1 + SYNC_BITS + 8 + EOP_STATES;
+
+        if states.len() < MINIMUM_STATES || states.first() != Some(&LineState::J) {
+            return Err(PacketError::InvalidFraming);
+        }
+        let eop_start = states.len() - EOP_STATES;
+        if states[eop_start..eop_start + EOP_SE0_STATES]
+            .iter()
+            .any(|state| *state != LineState::Se0)
+            || states.last() != Some(&LineState::J)
+        {
+            return Err(PacketError::InvalidFraming);
+        }
+        if states[1..1 + SYNC_BITS] != sync_line_states(SYNC_BITS) {
+            return Err(PacketError::InvalidSync);
+        }
+
+        const FULL_SPEED_SYNC_STATES: usize = 8;
+        const FULL_SPEED_EOP_STATES: [LineState; 3] =
+            [LineState::Se0, LineState::Se0, LineState::J];
+        let mut full_speed_states = Vec::with_capacity(states.len() - 30);
+        full_speed_states.push(LineState::J);
+        full_speed_states.extend(sync_line_states(FULL_SPEED_SYNC_STATES));
+        full_speed_states.extend_from_slice(&states[1 + SYNC_BITS..eop_start]);
+        full_speed_states.extend(FULL_SPEED_EOP_STATES);
+        Self::decode_full_speed_line_states(&full_speed_states)
     }
 
     /// Decodes one low-speed packet from sampled J, K and SE0 bit-slot states.
@@ -580,6 +642,22 @@ impl UsbPacket {
             _ => Err(PacketError::UnsupportedPid(pid)),
         }
     }
+}
+
+fn sync_line_states(bit_count: usize) -> Vec<LineState> {
+    let mut line = LineState::J;
+    (0..bit_count)
+        .map(|index| {
+            if index + 1 < bit_count {
+                line = if line == LineState::J {
+                    LineState::K
+                } else {
+                    LineState::J
+                };
+            }
+            line
+        })
+        .collect()
 }
 
 const fn token_pid(pid: TokenPid) -> u8 {
