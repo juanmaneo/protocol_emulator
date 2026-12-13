@@ -42,9 +42,10 @@ for how to run the flow.
 
 ## Protocols
 
-- USB 2.0 High Speed, USB 3.x and USB4 are not implemented ([protocols](protocols.md)).
-- USB full speed lacks DATA0/DATA1 with CRC16, SOF and a receive path.
-- Higher-speed scope and line-rate support are not decided.
+- The Rust packet codec now handles USB 2.0 token, SOF, DATA0/DATA1 and handshake packets, including packet decoding. A USB host/device controller, enumeration and transaction state machines are not implemented.
+- The full-speed CPU examples still do not transmit DATA0/DATA1 payloads or receive packets as firmware; their pin programs remain fixed, unrolled packets.
+- USB 2.0 High Speed, USB 3.x and USB4 software protocol models are not implemented. None can run at line rate on this 96 MHz bit-banging CPU ([protocols](protocols.md)).
+- ULPI/eFPGA feasibility and the brick's clock/floorplan targets need to be re-evaluated against the current architecture.
 
 ## Multi-brick
 

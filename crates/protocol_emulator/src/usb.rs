@@ -1,0 +1,516 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+//! Builds USB 1.x and USB 2.0 packet waveforms in software. This is a packet-level model; it does
+//! not model the electrical PHY, receiver sampling tolerance, bus reset or link negotiation.
+
+/// Names the PID for a USB token packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenPid {
+    /// Sends an OUT token.
+    Out,
+    /// Sends an IN token.
+    In,
+    /// Sends a SETUP token.
+    Setup,
+}
+
+/// Names the PID for a USB data packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DataPid {
+    /// Sends a DATA0 packet.
+    Data0,
+    /// Sends a DATA1 packet.
+    Data1,
+}
+
+/// Names the PID for a USB handshake packet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandshakePid {
+    /// Sends an ACK handshake.
+    Ack,
+    /// Sends a NAK handshake.
+    Nak,
+    /// Sends a STALL handshake.
+    Stall,
+}
+
+/// Holds a validated USB device address in the range `0..=127`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Address(u8);
+
+impl Address {
+    /// Creates an address if it fits the seven-bit USB token field.
+    ///
+    /// # Errors
+    /// Returns [`PacketError::AddressOutOfRange`] for values above 127.
+    pub const fn new(value: u8) -> Result<Self, PacketError> {
+        if value <= 127 {
+            Ok(Self(value))
+        } else {
+            Err(PacketError::AddressOutOfRange(value))
+        }
+    }
+
+    /// Returns the seven-bit address value.
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// Holds a validated USB endpoint number in the range `0..=15`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Endpoint(u8);
+
+impl Endpoint {
+    /// Creates an endpoint if it fits the four-bit USB token field.
+    ///
+    /// # Errors
+    /// Returns [`PacketError::EndpointOutOfRange`] for values above 15.
+    pub const fn new(value: u8) -> Result<Self, PacketError> {
+        if value <= 15 {
+            Ok(Self(value))
+        } else {
+            Err(PacketError::EndpointOutOfRange(value))
+        }
+    }
+
+    /// Returns the four-bit endpoint number.
+    pub const fn get(self) -> u8 {
+        self.0
+    }
+}
+
+/// Holds a validated USB frame number in the range `0..=2047`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameNumber(u16);
+
+impl FrameNumber {
+    /// Creates a frame number if it fits the eleven-bit SOF field.
+    ///
+    /// # Errors
+    /// Returns [`PacketError::FrameOutOfRange`] for values above 2047.
+    pub const fn new(value: u16) -> Result<Self, PacketError> {
+        if value <= 2047 {
+            Ok(Self(value))
+        } else {
+            Err(PacketError::FrameOutOfRange(value))
+        }
+    }
+
+    /// Returns the eleven-bit frame number.
+    pub const fn get(self) -> u16 {
+        self.0
+    }
+}
+
+/// Names one differential bus state at the packet-level logic interface.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineState {
+    /// Full-speed J state: D+ high, D− low.
+    J,
+    /// Full-speed K state: D+ low, D− high.
+    K,
+    /// Single-ended zero: both data lines low.
+    Se0,
+}
+
+/// Reports invalid USB packet fields.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PacketError {
+    /// The device address does not fit the USB token field.
+    #[error("USB address {0} is outside 0..=127")]
+    AddressOutOfRange(u8),
+    /// The endpoint number does not fit the USB token field.
+    #[error("USB endpoint {0} is outside 0..=15")]
+    EndpointOutOfRange(u8),
+    /// The frame number does not fit the SOF field.
+    #[error("USB frame number {0} is outside 0..=2047")]
+    FrameOutOfRange(u16),
+    /// The waveform has no idle J slot or has an invalid end-of-packet sequence.
+    #[error("USB waveform has an invalid idle or EOP sequence")]
+    InvalidFraming,
+    /// The waveform contains SE0 before the end-of-packet sequence.
+    #[error("USB waveform contains SE0 before EOP")]
+    UnexpectedSe0,
+    /// The decoded packet does not begin with the USB SYNC pattern.
+    #[error("USB packet has an invalid SYNC field")]
+    InvalidSync,
+    /// A run of six one bits has no following stuffed bit.
+    #[error("USB packet ends before a required stuffed bit")]
+    MissingStuffedBit,
+    /// The bit following six consecutive one bits is not zero.
+    #[error("USB packet has a non-zero stuffed bit")]
+    InvalidStuffedBit,
+    /// The packet fields do not end on a byte boundary.
+    #[error("USB packet fields do not form whole bytes")]
+    IncompleteByte,
+    /// A PID does not contain a nibble and its complement.
+    #[error("USB PID byte 0x{0:02X} has an invalid complement")]
+    InvalidPidComplement(u8),
+    /// The PID nibble is not supported by this packet model.
+    #[error("USB PID 0x{0:X} is not supported by this packet model")]
+    UnsupportedPid(u8),
+    /// A packet has a field length that does not match its PID.
+    #[error("USB packet has an invalid field length")]
+    InvalidPacketLength,
+    /// The token or SOF CRC5 did not match.
+    #[error("USB CRC5 mismatch: received 0x{received:02X}, expected 0x{expected:02X}")]
+    Crc5Mismatch { received: u8, expected: u8 },
+    /// The data-packet CRC16 did not match.
+    #[error("USB CRC16 mismatch: received 0x{received:04X}, expected 0x{expected:04X}")]
+    Crc16Mismatch { received: u16, expected: u16 },
+}
+
+/// Holds a USB 2.0 token, SOF, data or handshake packet for software encoding.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsbPacket {
+    kind: PacketKind,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum PacketKind {
+    Token {
+        pid: TokenPid,
+        address: Address,
+        endpoint: Endpoint,
+    },
+    Sof(FrameNumber),
+    Data {
+        pid: DataPid,
+        payload: Vec<u8>,
+    },
+    Handshake(HandshakePid),
+}
+
+impl UsbPacket {
+    /// Creates an OUT, IN or SETUP token packet.
+    ///
+    /// # Errors
+    /// Returns an error if `address` or `endpoint` is outside its USB field width.
+    pub fn token(pid: TokenPid, address: u8, endpoint: u8) -> Result<Self, PacketError> {
+        Ok(Self {
+            kind: PacketKind::Token {
+                pid,
+                address: Address::new(address)?,
+                endpoint: Endpoint::new(endpoint)?,
+            },
+        })
+    }
+
+    /// Creates a start-of-frame packet.
+    ///
+    /// # Errors
+    /// Returns [`PacketError::FrameOutOfRange`] if `frame` exceeds 2047.
+    pub fn sof(frame: u16) -> Result<Self, PacketError> {
+        Ok(Self {
+            kind: PacketKind::Sof(FrameNumber::new(frame)?),
+        })
+    }
+
+    /// Creates a DATA0 or DATA1 packet with an owned payload.
+    pub const fn data(pid: DataPid, payload: Vec<u8>) -> Self {
+        Self {
+            kind: PacketKind::Data { pid, payload },
+        }
+    }
+
+    /// Creates an ACK, NAK or STALL handshake packet.
+    pub const fn handshake(pid: HandshakePid) -> Self {
+        Self {
+            kind: PacketKind::Handshake(pid),
+        }
+    }
+
+    /// Encodes this packet as full-speed J, K and SE0 line states, including idle J, SYNC and EOP.
+    ///
+    /// The returned samples are one per bit slot, not one per core clock. At 12 Mb/s, expand each
+    /// state to eight 96 MHz clocks to create the nominal digital waveform.
+    pub fn full_speed_line_states(&self) -> Vec<LineState> {
+        let mut packet_bits = Vec::new();
+        match &self.kind {
+            PacketKind::Token {
+                pid,
+                address,
+                endpoint,
+            } => {
+                packet_bits.extend(bits_lsb(pid_byte(token_pid(*pid)), 8));
+                let mut fields: Vec<bool> = bits_lsb(address.get(), 7).collect();
+                fields.extend(bits_lsb(endpoint.get(), 4));
+                let crc = crc5(&fields);
+                packet_bits.extend(fields);
+                packet_bits.extend(bits_msb(crc, 5));
+            }
+            PacketKind::Sof(frame) => {
+                packet_bits.extend(bits_lsb(pid_byte(0b0101), 8));
+                let fields: Vec<bool> = bits_lsb_u16(frame.get(), 11).collect();
+                let crc = crc5(&fields);
+                packet_bits.extend(fields);
+                packet_bits.extend(bits_msb(crc, 5));
+            }
+            PacketKind::Data { pid, payload } => {
+                packet_bits.extend(bits_lsb(pid_byte(data_pid(*pid)), 8));
+                for byte in payload {
+                    packet_bits.extend(bits_lsb(*byte, 8));
+                }
+                let crc = crc16(payload);
+                for byte in crc.to_le_bytes() {
+                    packet_bits.extend(bits_lsb(byte, 8));
+                }
+            }
+            PacketKind::Handshake(pid) => {
+                packet_bits.extend(bits_lsb(pid_byte(handshake_pid(*pid)), 8));
+            }
+        }
+
+        const SYNC: [bool; 8] = [false, false, false, false, false, false, false, true];
+        let mut encoded = Vec::with_capacity(SYNC.len() + packet_bits.len() + 3);
+        encoded.extend(SYNC);
+        let mut ones = 0;
+        for bit in packet_bits {
+            encoded.push(bit);
+            ones = if bit { ones + 1 } else { 0 };
+            if ones == 6 {
+                encoded.push(false);
+                ones = 0;
+            }
+        }
+
+        let mut line = LineState::J;
+        let mut states = Vec::with_capacity(encoded.len() + 4);
+        states.push(LineState::J);
+        for bit in encoded {
+            if !bit {
+                line = if line == LineState::J {
+                    LineState::K
+                } else {
+                    LineState::J
+                };
+            }
+            states.push(line);
+        }
+        states.extend([LineState::Se0, LineState::Se0, LineState::J]);
+        states
+    }
+
+    /// Decodes one full-speed packet from sampled J, K and SE0 bit-slot states.
+    ///
+    /// The input contains the initial idle J, SYNC, the packet fields and EOP. It must contain one
+    /// sample per bit slot, without the eight-clock expansion used by the 96 MHz pin model.
+    ///
+    /// # Errors
+    /// Returns a typed error for invalid framing, SYNC, stuffing, PID, packet length or CRC.
+    pub fn decode_full_speed_line_states(states: &[LineState]) -> Result<Self, PacketError> {
+        if states.len() < 1 + 8 + 3
+            || states.first() != Some(&LineState::J)
+            || states[states.len() - 3..] != [LineState::Se0, LineState::Se0, LineState::J]
+        {
+            return Err(PacketError::InvalidFraming);
+        }
+
+        let packet_states = &states[1..states.len() - 3];
+        let mut previous = LineState::J;
+        let mut encoded_bits = Vec::with_capacity(packet_states.len());
+        for &state in packet_states {
+            if state == LineState::Se0 {
+                return Err(PacketError::UnexpectedSe0);
+            }
+            encoded_bits.push(state == previous);
+            previous = state;
+        }
+        if encoded_bits.len() < 8
+            || encoded_bits[..8] != [false, false, false, false, false, false, false, true]
+        {
+            return Err(PacketError::InvalidSync);
+        }
+
+        let mut packet_bits = encoded_bits[..8].to_vec();
+        let mut ones = 0;
+        let mut index = 8;
+        while index < encoded_bits.len() {
+            let bit = encoded_bits[index];
+            packet_bits.push(bit);
+            ones = if bit { ones + 1 } else { 0 };
+            index += 1;
+            if ones == 6 {
+                let Some(&stuffed_bit) = encoded_bits.get(index) else {
+                    return Err(PacketError::MissingStuffedBit);
+                };
+                if stuffed_bit {
+                    return Err(PacketError::InvalidStuffedBit);
+                }
+                index += 1;
+                ones = 0;
+            }
+        }
+
+        let field_bits = &packet_bits[8..];
+        if field_bits.len() % 8 != 0 {
+            return Err(PacketError::IncompleteByte);
+        }
+        let bytes: Vec<u8> = field_bits
+            .chunks_exact(8)
+            .map(|chunk| {
+                chunk
+                    .iter()
+                    .enumerate()
+                    .fold(0_u8, |byte, (bit, &set)| byte | (u8::from(set) << bit))
+            })
+            .collect();
+        let Some(&pid_byte) = bytes.first() else {
+            return Err(PacketError::InvalidPacketLength);
+        };
+        let pid = pid_byte & 0x0f;
+        if pid_byte >> 4 != !pid & 0x0f {
+            return Err(PacketError::InvalidPidComplement(pid_byte));
+        }
+
+        match pid {
+            0b0001 | 0b1001 | 0b1101 => {
+                if bytes.len() != 3 {
+                    return Err(PacketError::InvalidPacketLength);
+                }
+                let address = bytes[1] & 0x7f;
+                let endpoint = ((bytes[1] >> 7) | ((bytes[2] & 0x07) << 1)) & 0x0f;
+                let fields: Vec<bool> = bits_lsb(address, 7).chain(bits_lsb(endpoint, 4)).collect();
+                let expected = crc5(&fields);
+                let received = reverse_five_bits(bytes[2] >> 3);
+                if received != expected {
+                    return Err(PacketError::Crc5Mismatch { received, expected });
+                }
+                let token_pid = match pid {
+                    0b0001 => TokenPid::Out,
+                    0b1001 => TokenPid::In,
+                    _ => TokenPid::Setup,
+                };
+                Ok(Self {
+                    kind: PacketKind::Token {
+                        pid: token_pid,
+                        address: Address(address),
+                        endpoint: Endpoint(endpoint),
+                    },
+                })
+            }
+            0b0101 => {
+                if bytes.len() != 3 {
+                    return Err(PacketError::InvalidPacketLength);
+                }
+                let frame = u16::from(bytes[1]) | (u16::from(bytes[2] & 0x07) << 8);
+                let fields: Vec<bool> = bits_lsb_u16(frame, 11).collect();
+                let expected = crc5(&fields);
+                let received = reverse_five_bits(bytes[2] >> 3);
+                if received != expected {
+                    return Err(PacketError::Crc5Mismatch { received, expected });
+                }
+                Ok(Self {
+                    kind: PacketKind::Sof(FrameNumber(frame)),
+                })
+            }
+            0b0011 | 0b1011 => {
+                if bytes.len() < 3 {
+                    return Err(PacketError::InvalidPacketLength);
+                }
+                let crc_offset = bytes.len() - 2;
+                let payload = bytes[1..crc_offset].to_vec();
+                let received = u16::from_le_bytes([bytes[crc_offset], bytes[crc_offset + 1]]);
+                let expected = crc16(&payload);
+                if received != expected {
+                    return Err(PacketError::Crc16Mismatch { received, expected });
+                }
+                let data_pid = if pid == 0b0011 {
+                    DataPid::Data0
+                } else {
+                    DataPid::Data1
+                };
+                Ok(Self {
+                    kind: PacketKind::Data {
+                        pid: data_pid,
+                        payload,
+                    },
+                })
+            }
+            0b0010 | 0b1010 | 0b1110 => {
+                if bytes.len() != 1 {
+                    return Err(PacketError::InvalidPacketLength);
+                }
+                let handshake_pid = match pid {
+                    0b0010 => HandshakePid::Ack,
+                    0b1010 => HandshakePid::Nak,
+                    _ => HandshakePid::Stall,
+                };
+                Ok(Self {
+                    kind: PacketKind::Handshake(handshake_pid),
+                })
+            }
+            _ => Err(PacketError::UnsupportedPid(pid)),
+        }
+    }
+}
+
+const fn token_pid(pid: TokenPid) -> u8 {
+    match pid {
+        TokenPid::Out => 0b0001,
+        TokenPid::In => 0b1001,
+        TokenPid::Setup => 0b1101,
+    }
+}
+
+const fn data_pid(pid: DataPid) -> u8 {
+    match pid {
+        DataPid::Data0 => 0b0011,
+        DataPid::Data1 => 0b1011,
+    }
+}
+
+const fn handshake_pid(pid: HandshakePid) -> u8 {
+    match pid {
+        HandshakePid::Ack => 0b0010,
+        HandshakePid::Nak => 0b1010,
+        HandshakePid::Stall => 0b1110,
+    }
+}
+
+const fn pid_byte(pid: u8) -> u8 {
+    pid | ((!pid & 0b1111) << 4)
+}
+
+fn bits_lsb(value: u8, width: u32) -> impl Iterator<Item = bool> {
+    (0..width).map(move |bit| value & (1 << bit) != 0)
+}
+
+fn bits_lsb_u16(value: u16, width: u32) -> impl Iterator<Item = bool> {
+    (0..width).map(move |bit| value & (1 << bit) != 0)
+}
+
+fn bits_msb(value: u8, width: u32) -> impl Iterator<Item = bool> {
+    (0..width).rev().map(move |bit| value & (1 << bit) != 0)
+}
+
+fn reverse_five_bits(value: u8) -> u8 {
+    (0..5).fold(0, |reversed, bit| {
+        reversed | (((value >> bit) & 1) << (4 - bit))
+    })
+}
+
+fn crc5(bits: &[bool]) -> u8 {
+    bits.iter().fold(0b1_1111, |crc, &bit| {
+        let feedback = ((crc >> 4) & 1) != u8::from(bit);
+        let shifted = (crc << 1) & 0b1_1111;
+        if feedback {
+            shifted ^ 0b0_0101
+        } else {
+            shifted
+        }
+    }) ^ 0b1_1111
+}
+
+fn crc16(payload: &[u8]) -> u16 {
+    payload.iter().fold(0xffff, |crc, byte| {
+        (0..8).fold(crc ^ u16::from(*byte), |value, _| {
+            if value & 1 == 1 {
+                (value >> 1) ^ 0xa001
+            } else {
+                value >> 1
+            }
+        })
+    }) ^ 0xffff
+}

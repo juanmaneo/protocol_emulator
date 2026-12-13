@@ -8,3 +8,4 @@ pub mod brick;
 pub mod cpu;
 pub mod isa;
 pub mod slice;
+pub mod usb;
