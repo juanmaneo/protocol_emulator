@@ -106,6 +106,47 @@ fn high_speed_isochronous_configuration(endpoint_address: u8, maximum_packet_siz
     high_speed_isochronous_configuration_with_interval(endpoint_address, maximum_packet_size, 1)
 }
 
+fn high_speed_isochronous_configuration_with_transactions(
+    endpoint_address: u8,
+    maximum_packet_size: u16,
+    transactions: u16,
+) -> Vec<u8> {
+    high_speed_isochronous_configuration_with_interval_and_transactions(
+        endpoint_address,
+        maximum_packet_size | ((transactions - 1) << 11),
+        1,
+    )
+}
+
+fn high_speed_isochronous_configuration_with_interval_and_transactions(
+    endpoint_address: u8,
+    encoded_packet_size: u16,
+    interval: u8,
+) -> Vec<u8> {
+    let [packet_size_low, packet_size_high] = encoded_packet_size.to_le_bytes();
+    configuration_with_descriptors(
+        1,
+        &[
+            9,
+            4,
+            0,
+            0,
+            1,
+            0xff,
+            0,
+            0,
+            0,
+            7,
+            5,
+            endpoint_address,
+            1,
+            packet_size_low,
+            packet_size_high,
+            interval,
+        ],
+    )
+}
+
 fn high_speed_isochronous_configuration_with_interval(
     endpoint_address: u8,
     maximum_packet_size: u16,
@@ -2464,11 +2505,13 @@ fn high_speed_isochronous_endpoints_deliver_data0_without_duplicate_suppression(
         .expect("valid isochronous OUT endpoint capacity and packet size");
     let packet = data(DataPid::Data0, vec![0xA1]);
     assert_eq!(out.receive_data_packet(&packet), Ok(true));
+    out.begin_microframe();
     assert_eq!(out.receive_data_packet(&packet), Ok(true));
     assert_eq!(out.buffered_packet_count(), 2);
     assert_eq!(out.pop_received_payload(), Some(vec![0xA1]));
     assert_eq!(out.pop_received_payload(), Some(vec![0xA1]));
 
+    out.begin_microframe();
     assert_eq!(
         out.receive_data_packet(&data(DataPid::Data1, vec![0xA2])),
         Err(HighSpeedIsochronousEndpointError::UnsupportedDataPid(
@@ -2487,8 +2530,11 @@ fn high_speed_isochronous_endpoints_deliver_data0_without_duplicate_suppression(
         })
     );
 
+    out.begin_microframe();
     assert_eq!(out.receive_data_packet(&packet), Ok(true));
+    out.begin_microframe();
     assert_eq!(out.receive_data_packet(&packet), Ok(true));
+    out.begin_microframe();
     assert_eq!(out.receive_data_packet(&packet), Ok(false));
     assert_eq!(out.buffered_packet_count(), 2);
 }
@@ -2506,7 +2552,7 @@ fn high_speed_isochronous_in_endpoints_bound_packets_and_emit_data0() {
         ))
     );
 
-    let mut endpoint = HighSpeedIsochronousInEndpoint::new(2, 4)
+    let mut endpoint = HighSpeedIsochronousInEndpoint::new_with_transactions(2, 4, 2)
         .expect("valid isochronous IN endpoint capacity and packet size");
     assert_eq!(endpoint.next_packet(), None);
     endpoint
@@ -2528,7 +2574,7 @@ fn high_speed_isochronous_in_endpoints_bound_packets_and_emit_data0() {
     );
     assert_eq!(
         endpoint.next_packet(),
-        Some(data(DataPid::Data0, vec![0xA1]))
+        Some(data(DataPid::Data1, vec![0xA1]))
     );
     assert_eq!(
         endpoint.next_packet(),
@@ -2561,6 +2607,7 @@ fn high_speed_composite_device_routes_isochronous_packets_without_handshakes() {
         Ok(None),
         "an ACK is not part of an isochronous IN transaction"
     );
+    in_device.begin_microframe(2);
     assert_eq!(
         in_device.handle_packet(&token(TokenPid::In, 7, 1)),
         Ok(Some(data(DataPid::Data0, vec![0xA2])))
@@ -2632,10 +2679,10 @@ fn high_speed_isochronous_descriptor_rejects_high_bandwidth_transactions() {
         .expect("initial single-transaction configuration");
     assert_eq!(
         device.configure_from_configuration_descriptor(
-            &high_speed_isochronous_configuration(0x81, 0x0840),
+            &high_speed_isochronous_configuration_with_interval_and_transactions(0x81, 0x0840, 3),
             1,
         ),
-        Err(HighSpeedBulkDeviceError::UnsupportedHighBandwidthIsochronous { endpoint: 1 })
+        Err(HighSpeedBulkDeviceError::InvalidConfigurationDescriptor)
     );
     assert_eq!(device.endpoint_count(), 1);
     assert_eq!(device.enqueue_in_payload(1, &[0xA1]), Ok(()));
@@ -2643,11 +2690,386 @@ fn high_speed_isochronous_descriptor_rejects_high_bandwidth_transactions() {
     let mut out_device = HighSpeedBulkDevice::new(7).expect("valid device address");
     assert_eq!(
         out_device.configure_from_configuration_descriptor(
-            &high_speed_isochronous_configuration(0x01, 0x0840),
+            &high_speed_isochronous_configuration_with_interval_and_transactions(0x01, 0x0840, 3),
             1,
         ),
-        Err(HighSpeedBulkDeviceError::UnsupportedHighBandwidthIsochronous { endpoint: 1 })
+        Err(HighSpeedBulkDeviceError::InvalidConfigurationDescriptor)
     );
+}
+
+#[test]
+fn high_speed_isochronous_endpoints_follow_high_bandwidth_pid_sequences() {
+    let mut out = HighSpeedIsochronousOutEndpoint::new_with_transactions(4, 8, 3)
+        .expect("valid three-transaction OUT endpoint");
+    out.begin_microframe();
+    assert_eq!(
+        out.receive_data_packet(&data(DataPid::Mdata, vec![0x01])),
+        Ok(true),
+        "the first of three OUT transactions uses MDATA"
+    );
+    assert_eq!(
+        out.receive_data_packet(&data(DataPid::Mdata, vec![0x02])),
+        Ok(true),
+        "the second of three OUT transactions uses MDATA"
+    );
+    assert_eq!(
+        out.receive_data_packet(&data(DataPid::Data2, vec![0x03])),
+        Ok(true),
+        "the third of three OUT transactions uses DATA2"
+    );
+    assert_eq!(
+        out.receive_data_packet(&data(DataPid::Data0, vec![0x04])),
+        Err(HighSpeedIsochronousEndpointError::TooManyTransactions),
+        "a fourth transaction in one microframe is rejected"
+    );
+    out.begin_microframe();
+    assert_eq!(
+        out.receive_data_packet(&data(DataPid::Mdata, vec![0x05])),
+        Ok(true),
+        "the PID sequence restarts at the next microframe"
+    );
+    assert_eq!(
+        out.receive_data_packet(&data(DataPid::Data0, vec![0x06])),
+        Err(HighSpeedIsochronousEndpointError::UnsupportedDataPid(
+            DataPid::Data0
+        )),
+        "an out-of-sequence PID is rejected"
+    );
+    assert_eq!(out.pop_received_payload(), Some(vec![0x01]));
+    assert_eq!(out.pop_received_payload(), Some(vec![0x02]));
+    assert_eq!(out.pop_received_payload(), Some(vec![0x03]));
+    assert_eq!(out.pop_received_payload(), Some(vec![0x05]));
+
+    let mut two_transaction_out = HighSpeedIsochronousOutEndpoint::new_with_transactions(2, 8, 2)
+        .expect("valid two-transaction OUT endpoint");
+    two_transaction_out.begin_microframe();
+    assert_eq!(
+        two_transaction_out.receive_data_packet(&data(DataPid::Mdata, vec![0x11])),
+        Ok(true),
+        "the first of two OUT transactions uses MDATA"
+    );
+    assert_eq!(
+        two_transaction_out.receive_data_packet(&data(DataPid::Data1, vec![0x12])),
+        Ok(true),
+        "the second of two OUT transactions uses DATA1"
+    );
+
+    let mut one_transaction_out =
+        HighSpeedIsochronousOutEndpoint::new(2, 8).expect("valid one-transaction OUT endpoint");
+    one_transaction_out.begin_microframe();
+    assert_eq!(
+        one_transaction_out.receive_data_packet(&data(DataPid::Data0, vec![0x21])),
+        Ok(true),
+        "a single-transaction endpoint still uses DATA0"
+    );
+
+    let mut input = HighSpeedIsochronousInEndpoint::new_with_transactions(4, 8, 3)
+        .expect("valid three-transaction IN endpoint");
+    input.begin_microframe();
+    assert_eq!(
+        input.enqueue_payload(vec![0x31]),
+        Ok(()),
+        "the first payload fits"
+    );
+    assert_eq!(
+        input.enqueue_payload(vec![0x32]),
+        Ok(()),
+        "the second payload fits"
+    );
+    assert_eq!(
+        input.enqueue_payload(vec![0x33]),
+        Ok(()),
+        "the third payload fits"
+    );
+    assert_eq!(
+        input.next_packet(),
+        Some(data(DataPid::Data2, vec![0x31])),
+        "the first of three IN transactions uses DATA2"
+    );
+    assert_eq!(
+        input.next_packet(),
+        Some(data(DataPid::Data1, vec![0x32])),
+        "the second of three IN transactions uses DATA1"
+    );
+    assert_eq!(
+        input.next_packet(),
+        Some(data(DataPid::Data0, vec![0x33])),
+        "the third of three IN transactions uses DATA0"
+    );
+    assert_eq!(
+        input.next_packet(),
+        None,
+        "a fourth IN transaction in one microframe is not produced"
+    );
+    input.begin_microframe();
+    assert_eq!(
+        input.enqueue_payload(vec![0x34]),
+        Ok(()),
+        "the next microframe accepts a payload"
+    );
+    assert_eq!(
+        input.next_packet(),
+        Some(data(DataPid::Data2, vec![0x34])),
+        "the IN PID sequence restarts at the next microframe"
+    );
+
+    assert_eq!(
+        HighSpeedIsochronousOutEndpoint::new_with_transactions(1, 8, 0).err(),
+        Some(HighSpeedIsochronousEndpointError::InvalidTransactionsPerMicroframe(0)),
+        "zero transactions per microframe is rejected"
+    );
+    assert_eq!(
+        HighSpeedIsochronousInEndpoint::new_with_transactions(1, 8, 4).err(),
+        Some(HighSpeedIsochronousEndpointError::InvalidTransactionsPerMicroframe(4)),
+        "four transactions per microframe is rejected"
+    );
+}
+
+#[test]
+fn high_speed_host_schedules_high_bandwidth_isochronous_in_sequences() {
+    let mut device = HighSpeedDevice::new(0, 4).expect("valid device address and queue capacity");
+    device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_isochronous_configuration_with_transactions(0x81, 8, 3),
+        )
+        .expect("valid three-transaction isochronous IN descriptor");
+    let mut host = HighSpeedHost::new();
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    host.enumerate(&mut device, address)
+        .expect("High-Speed device enumerates");
+    device
+        .enqueue_in_payload(1, &[0xA1; 8])
+        .expect("first full-size isochronous payload fits");
+    device
+        .enqueue_in_payload(1, &[0xA2; 8])
+        .expect("second full-size isochronous payload fits");
+    device
+        .enqueue_in_payload(1, &[0xA3])
+        .expect("short isochronous payload fits");
+    device
+        .enqueue_in_payload(1, &[0xA4])
+        .expect("next-microframe isochronous payload fits");
+
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, endpoint, HighSpeedMicroframe::new(10)),
+        Ok(Some(HostTransactionResponse::IsochronousData(vec![
+            0xA1;
+            8
+        ]))),
+        "the first of three IN transactions uses DATA2"
+    );
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, endpoint, HighSpeedMicroframe::new(10)),
+        Ok(Some(HostTransactionResponse::IsochronousData(vec![
+            0xA2;
+            8
+        ]))),
+        "the second of three IN transactions uses DATA1"
+    );
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, endpoint, HighSpeedMicroframe::new(10)),
+        Ok(Some(HostTransactionResponse::IsochronousData(vec![0xA3]))),
+        "the third of three IN transactions uses DATA0 and is short, ending the microframe"
+    );
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, endpoint, HighSpeedMicroframe::new(10)),
+        Ok(None),
+        "a fourth IN transaction in one microframe is not scheduled"
+    );
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, endpoint, HighSpeedMicroframe::new(11)),
+        Ok(Some(HostTransactionResponse::IsochronousData(vec![0xA4]))),
+        "the PID sequence restarts at the next microframe"
+    );
+}
+
+#[test]
+fn high_speed_host_ends_isochronous_in_transactions_on_short_packets() {
+    let mut device = HighSpeedDevice::new(0, 3).expect("valid device address and queue capacity");
+    device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_isochronous_configuration_with_transactions(0x81, 8, 3),
+        )
+        .expect("valid three-transaction isochronous IN descriptor");
+    let mut host = HighSpeedHost::new();
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    host.enumerate(&mut device, address)
+        .expect("High-Speed device enumerates");
+    device
+        .enqueue_in_payload(1, &[0xB1])
+        .expect("the short payload fits");
+
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, endpoint, HighSpeedMicroframe::new(5)),
+        Ok(Some(HostTransactionResponse::IsochronousData(vec![0xB1]))),
+        "the short packet is delivered"
+    );
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, endpoint, HighSpeedMicroframe::new(5)),
+        Ok(None),
+        "a short IN packet ends the transactions for that microframe"
+    );
+    device
+        .enqueue_in_payload(1, &[0xB2])
+        .expect("the next payload fits");
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, endpoint, HighSpeedMicroframe::new(6)),
+        Ok(Some(HostTransactionResponse::IsochronousData(vec![0xB2]))),
+        "the sequence restarts at the next microframe"
+    );
+}
+
+#[test]
+fn high_speed_host_sends_high_bandwidth_isochronous_out_sequences() {
+    let mut device = HighSpeedDevice::new(0, 4).expect("valid device address and queue capacity");
+    device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_isochronous_configuration_with_transactions(0x01, 8, 3),
+        )
+        .expect("valid three-transaction isochronous OUT descriptor");
+    let mut host = HighSpeedHost::new();
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    host.enumerate(&mut device, address)
+        .expect("High-Speed device enumerates");
+
+    assert_eq!(
+        host.send_isochronous_out(
+            &mut device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(3),
+            vec![0xC1],
+        ),
+        Ok(Some(HostTransactionResponse::IsochronousOut)),
+        "the first of three OUT transactions completes"
+    );
+    assert_eq!(
+        host.send_isochronous_out(
+            &mut device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(3),
+            vec![0xC2],
+        ),
+        Ok(Some(HostTransactionResponse::IsochronousOut)),
+        "the second of three OUT transactions completes"
+    );
+    assert_eq!(
+        host.send_isochronous_out(
+            &mut device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(3),
+            vec![0xC3],
+        ),
+        Ok(Some(HostTransactionResponse::IsochronousOut)),
+        "the third of three OUT transactions completes"
+    );
+    assert_eq!(
+        host.send_isochronous_out(
+            &mut device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(3),
+            vec![0xC4],
+        ),
+        Ok(None),
+        "a fourth OUT transaction in one microframe is not scheduled"
+    );
+    assert_eq!(device.pop_received_payload(1), Ok(Some(vec![0xC1])));
+    assert_eq!(device.pop_received_payload(1), Ok(Some(vec![0xC2])));
+    assert_eq!(device.pop_received_payload(1), Ok(Some(vec![0xC3])));
+    assert_eq!(
+        host.send_isochronous_out(
+            &mut device,
+            address,
+            endpoint,
+            HighSpeedMicroframe::new(4),
+            vec![0xC5],
+        ),
+        Ok(Some(HostTransactionResponse::IsochronousOut)),
+        "the OUT PID sequence restarts at the next microframe"
+    );
+    assert_eq!(device.pop_received_payload(1), Ok(Some(vec![0xC5])));
+}
+
+#[test]
+fn high_speed_isochronous_device_rejects_out_of_sequence_out_pids() {
+    let mut device = HighSpeedDevice::new(0, 2).expect("valid device address and queue capacity");
+    device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_isochronous_configuration_with_transactions(0x01, 8, 2),
+        )
+        .expect("valid two-transaction isochronous OUT descriptor");
+    let mut host = HighSpeedHost::new();
+    let address = Address::new(7).expect("assigned address fits");
+    host.enumerate(&mut device, address)
+        .expect("High-Speed device enumerates");
+    device.set_high_speed_microframe(9);
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Out, 7, 1)),
+        Ok(None),
+        "the OUT token is accepted"
+    );
+    assert_eq!(
+        device.handle_packet(&data(DataPid::Data1, vec![0xD1])),
+        Err(HighSpeedDeviceError::Bulk(
+            HighSpeedBulkDeviceError::IsochronousEndpoint(
+                HighSpeedIsochronousEndpointError::UnsupportedDataPid(DataPid::Data1),
+            )
+        )),
+        "the first of two OUT transactions must be MDATA"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Out, 7, 1)),
+        Ok(None),
+        "the OUT token is accepted"
+    );
+    assert_eq!(
+        device.handle_packet(&data(DataPid::Mdata, vec![0xD2])),
+        Ok(None),
+        "the correctly sequenced MDATA packet is accepted"
+    );
+    assert_eq!(device.pop_received_payload(1), Ok(Some(vec![0xD2])));
+    device.set_high_speed_microframe(10);
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Out, 7, 1)),
+        Ok(None),
+        "the next microframe's OUT token is accepted"
+    );
+    assert_eq!(
+        device.handle_packet(&data(DataPid::Mdata, vec![0xD3])),
+        Ok(None),
+        "the sequence restarts at the next microframe"
+    );
+    assert_eq!(device.pop_received_payload(1), Ok(Some(vec![0xD3])));
+}
+
+#[test]
+fn high_speed_isochronous_descriptor_requires_interval_one_for_high_bandwidth() {
+    let mut device = HighSpeedBulkDevice::new(7).expect("valid device address");
+    assert_eq!(
+        device.configure_from_configuration_descriptor(
+            &high_speed_isochronous_configuration_with_interval_and_transactions(0x81, 0x0808, 2),
+            1,
+        ),
+        Err(HighSpeedBulkDeviceError::InvalidConfigurationDescriptor),
+        "a two-transaction endpoint with bInterval 2 is rejected"
+    );
+    device
+        .configure_from_configuration_descriptor(
+            &high_speed_isochronous_configuration_with_interval_and_transactions(0x81, 0x0808, 1),
+            1,
+        )
+        .expect("a two-transaction endpoint with bInterval 1 is accepted");
+    assert_eq!(device.endpoint_count(), 1);
 }
 
 #[test]

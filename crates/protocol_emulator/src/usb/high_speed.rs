@@ -4,7 +4,8 @@
 //!
 //! Endpoint and device models cover DATA toggles where required, bounded buffering and transaction
 //! handshakes. Bulk transfers include NAK, NYET and PING flow control; interrupt and isochronous
-//! transfers model one caller-scheduled transaction at a time. The host also performs packet-level
+//! transfers model caller-scheduled transactions with the USB 2.0 high-bandwidth PID sequences. The
+//! host also performs packet-level
 //! endpoint-zero enumeration. Hosts can opt into a retry limit for bulk transfers. Periodic host
 //! transfers use caller-supplied microframe ordinals; the High-Speed PHY is not modeled.
 
@@ -562,9 +563,15 @@ pub enum HighSpeedIsochronousEndpointError {
     /// A queued or received payload exceeds the endpoint's configured maximum.
     #[error("payload length {length} exceeds High-Speed isochronous endpoint maximum {maximum}")]
     PayloadTooLarge { length: usize, maximum: usize },
-    /// The OUT endpoint received a packet other than DATA0.
-    #[error("High-Speed isochronous OUT requires a DATA0 packet")]
+    /// The OUT endpoint received a DATA PID that does not match the transaction sequence.
+    #[error("unexpected High-Speed isochronous DATA PID {0:?}")]
     UnsupportedDataPid(DataPid),
+    /// The endpoint received more transactions in one microframe than configured.
+    #[error("High-Speed isochronous transaction limit reached for this microframe")]
+    TooManyTransactions,
+    /// The configured transaction count must be from one through three.
+    #[error("High-Speed isochronous transactions per microframe {0} is outside 1..=3")]
+    InvalidTransactionsPerMicroframe(u8),
     /// The OUT endpoint received a packet other than a DATA packet.
     #[error("expected a High-Speed isochronous DATA packet")]
     NotDataPacket,
@@ -575,12 +582,15 @@ pub enum HighSpeedIsochronousEndpointError {
 
 /// Models the bounded receive queue of one High-Speed isochronous OUT endpoint.
 ///
-/// Each transaction uses DATA0 and is delivered independently; there is no duplicate suppression,
-/// handshake, retry or DATA toggle. Packets arriving while the software queue is full are dropped.
+/// The endpoint validates the DATA PID sequence for one to three transactions per microframe. The
+/// caller starts each new microframe with [`Self::begin_microframe`]. There is no handshake, retry or
+/// DATA toggle. Packets arriving while the software queue is full are dropped.
 #[derive(Debug)]
 pub struct HighSpeedIsochronousOutEndpoint {
     buffer_capacity: usize,
     maximum_packet_size: usize,
+    maximum_transactions: u8,
+    next_transaction: u8,
     received_payloads: VecDeque<Vec<u8>>,
 }
 
@@ -593,22 +603,44 @@ impl HighSpeedIsochronousOutEndpoint {
         buffer_capacity: usize,
         maximum_packet_size: usize,
     ) -> Result<Self, HighSpeedIsochronousEndpointError> {
+        Self::new_with_transactions(buffer_capacity, maximum_packet_size, 1)
+    }
+
+    /// Creates an isochronous OUT endpoint with a high-bandwidth transaction limit.
+    ///
+    /// # Errors
+    /// Returns an error for zero buffer capacity, packet sizes outside `1..=1024`, or transaction
+    /// counts outside `1..=3`.
+    pub fn new_with_transactions(
+        buffer_capacity: usize,
+        maximum_packet_size: usize,
+        maximum_transactions: u8,
+    ) -> Result<Self, HighSpeedIsochronousEndpointError> {
         validate_isochronous_endpoint(buffer_capacity, maximum_packet_size)?;
+        validate_isochronous_transactions(maximum_transactions)?;
         Ok(Self {
             buffer_capacity,
             maximum_packet_size,
+            maximum_transactions,
+            next_transaction: 0,
             received_payloads: VecDeque::new(),
         })
     }
 
-    /// Delivers one DATA0 transaction when a receive slot is available.
+    /// Resets the DATA PID sequence at the start of a new microframe.
+    pub const fn begin_microframe(&mut self) {
+        self.next_transaction = 0;
+    }
+
+    /// Delivers the next correctly sequenced transaction when a receive slot is available.
     ///
     /// Returns `false` when the queue is full; isochronous traffic has no handshake to back-pressure
     /// the host.
     ///
     /// # Errors
     /// Returns [`HighSpeedIsochronousEndpointError::NotDataPacket`],
-    /// [`HighSpeedIsochronousEndpointError::UnsupportedDataPid`], or
+    /// [`HighSpeedIsochronousEndpointError::UnsupportedDataPid`],
+    /// [`HighSpeedIsochronousEndpointError::TooManyTransactions`], or
     /// [`HighSpeedIsochronousEndpointError::PayloadTooLarge`] for invalid packet data.
     pub fn receive_data_packet(
         &mut self,
@@ -617,10 +649,15 @@ impl HighSpeedIsochronousOutEndpoint {
         let PacketKind::Data { pid, payload } = &packet.kind else {
             return Err(HighSpeedIsochronousEndpointError::NotDataPacket);
         };
-        if *pid != DataPid::Data0 {
+        if self.next_transaction >= self.maximum_transactions {
+            return Err(HighSpeedIsochronousEndpointError::TooManyTransactions);
+        }
+        let expected_pid = isochronous_out_pid(self.maximum_transactions, self.next_transaction);
+        if *pid != expected_pid {
             return Err(HighSpeedIsochronousEndpointError::UnsupportedDataPid(*pid));
         }
         validate_isochronous_payload(payload, self.maximum_packet_size)?;
+        self.next_transaction += 1;
         if self.received_payloads.len() == self.buffer_capacity {
             return Ok(false);
         }
@@ -641,11 +678,14 @@ impl HighSpeedIsochronousOutEndpoint {
 
 /// Models the bounded transmit queue of one High-Speed isochronous IN endpoint.
 ///
-/// Each IN token returns one DATA0 packet without awaiting ACK. An empty queue produces no response.
+/// IN tokens return the DATA PID for the configured transaction sequence without awaiting ACK. An
+/// empty queue produces no response; call [`Self::begin_microframe`] at each new microframe.
 #[derive(Debug)]
 pub struct HighSpeedIsochronousInEndpoint {
     buffer_capacity: usize,
     maximum_packet_size: usize,
+    maximum_transactions: u8,
+    next_transaction: u8,
     pending_payloads: VecDeque<Vec<u8>>,
 }
 
@@ -658,12 +698,33 @@ impl HighSpeedIsochronousInEndpoint {
         buffer_capacity: usize,
         maximum_packet_size: usize,
     ) -> Result<Self, HighSpeedIsochronousEndpointError> {
+        Self::new_with_transactions(buffer_capacity, maximum_packet_size, 1)
+    }
+
+    /// Creates an isochronous IN endpoint with a high-bandwidth transaction limit.
+    ///
+    /// # Errors
+    /// Returns an error for zero buffer capacity, packet sizes outside `1..=1024`, or transaction
+    /// counts outside `1..=3`.
+    pub fn new_with_transactions(
+        buffer_capacity: usize,
+        maximum_packet_size: usize,
+        maximum_transactions: u8,
+    ) -> Result<Self, HighSpeedIsochronousEndpointError> {
         validate_isochronous_endpoint(buffer_capacity, maximum_packet_size)?;
+        validate_isochronous_transactions(maximum_transactions)?;
         Ok(Self {
             buffer_capacity,
             maximum_packet_size,
+            maximum_transactions,
+            next_transaction: 0,
             pending_payloads: VecDeque::new(),
         })
+    }
+
+    /// Resets the DATA PID sequence at the start of a new microframe.
+    pub const fn begin_microframe(&mut self) {
+        self.next_transaction = 0;
     }
 
     /// Queues one packet for the next IN token.
@@ -683,11 +744,18 @@ impl HighSpeedIsochronousInEndpoint {
         Ok(())
     }
 
-    /// Returns one queued DATA0 packet, or `None` when no data is available.
+    /// Returns the next correctly sequenced DATA packet, or `None` when unavailable.
+    ///
+    /// An empty queue leaves the transaction sequence untouched, so the next microframe still
+    /// starts at its first PID.
     pub fn next_packet(&mut self) -> Option<UsbPacket> {
-        self.pending_payloads
-            .pop_front()
-            .map(|payload| UsbPacket::data(DataPid::Data0, payload))
+        if self.next_transaction >= self.maximum_transactions {
+            return None;
+        }
+        let payload = self.pending_payloads.pop_front()?;
+        let pid = isochronous_in_pid(self.maximum_transactions, self.next_transaction);
+        self.next_transaction += 1;
+        Some(UsbPacket::data(pid, payload))
     }
 
     /// Returns the number of payloads waiting to be transmitted.
@@ -709,6 +777,38 @@ fn validate_isochronous_endpoint(
         ));
     }
     Ok(())
+}
+
+const fn validate_isochronous_transactions(
+    maximum_transactions: u8,
+) -> Result<(), HighSpeedIsochronousEndpointError> {
+    if maximum_transactions == 0 || maximum_transactions > 3 {
+        return Err(
+            HighSpeedIsochronousEndpointError::InvalidTransactionsPerMicroframe(
+                maximum_transactions,
+            ),
+        );
+    }
+    Ok(())
+}
+
+const fn isochronous_in_pid(maximum_transactions: u8, transaction: u8) -> DataPid {
+    match (maximum_transactions, transaction) {
+        (1, 0) | (2, 1) | (3, 2) => DataPid::Data0,
+        (2, 0) | (3, 1) => DataPid::Data1,
+        (3, 0) => DataPid::Data2,
+        _ => DataPid::Data0,
+    }
+}
+
+const fn isochronous_out_pid(maximum_transactions: u8, transaction: u8) -> DataPid {
+    match (maximum_transactions, transaction) {
+        (1, 0) => DataPid::Data0,
+        (2, 1) => DataPid::Data1,
+        (2, 0) | (3, 0) | (3, 1) => DataPid::Mdata,
+        (3, 2) => DataPid::Data2,
+        _ => DataPid::Data0,
+    }
 }
 
 const fn validate_isochronous_payload(
@@ -2073,11 +2173,7 @@ pub enum HighSpeedBulkDeviceError {
         endpoint: u8,
         direction: EndpointDirection,
     },
-    /// A selected High-Speed isochronous endpoint requests multiple transactions per microframe.
-    #[error(
-        "High-Speed isochronous endpoint {endpoint} requires unsupported high-bandwidth transactions"
-    )]
-    UnsupportedHighBandwidthIsochronous { endpoint: u8 },
+
     /// Isochronous endpoints do not support the endpoint halt feature.
     #[error("High-Speed isochronous endpoint {endpoint} {direction:?} cannot be halted")]
     IsochronousEndpointCannotHalt {
@@ -2103,18 +2199,12 @@ const fn descriptor_interrupt_transactions(encoded_packet_size: u16) -> u8 {
     (((encoded_packet_size >> 11) & 0x03) as u8) + 1
 }
 
-fn descriptor_isochronous_packet_size(
-    encoded_packet_size: u16,
-    endpoint: Endpoint,
-) -> Result<usize, HighSpeedBulkDeviceError> {
-    if (encoded_packet_size >> 11) & 0x03 != 0 {
-        return Err(
-            HighSpeedBulkDeviceError::UnsupportedHighBandwidthIsochronous {
-                endpoint: endpoint.get(),
-            },
-        );
-    }
-    Ok(usize::from(encoded_packet_size & 0x07ff))
+const fn descriptor_isochronous_packet_size(encoded_packet_size: u16) -> usize {
+    (encoded_packet_size & 0x07ff) as usize
+}
+
+const fn descriptor_isochronous_transactions(encoded_packet_size: u16) -> u8 {
+    (((encoded_packet_size >> 11) & 0x03) as u8) + 1
 }
 
 #[derive(Debug)]
@@ -2180,6 +2270,7 @@ pub struct HighSpeedBulkDevice {
     address: Address,
     endpoints: Vec<ConfiguredHighSpeedBulkEndpoint>,
     pending_transaction: PendingBulkDeviceTransaction,
+    current_microframe: Option<u64>,
 }
 
 impl HighSpeedBulkDevice {
@@ -2192,14 +2283,14 @@ impl HighSpeedBulkDevice {
             address: Address::new(address)?,
             endpoints: Vec::new(),
             pending_transaction: PendingBulkDeviceTransaction::Idle,
+            current_microframe: None,
         })
     }
 
     /// Configures supported endpoints declared by a selected High-Speed configuration descriptor.
     ///
     /// Only alternate setting zero is active after configuration. Bulk, interrupt and isochronous
-    /// IN/OUT endpoints are modeled. Bulk endpoints require a 512-byte maximum packet size; high-
-    /// bandwidth interrupt descriptors retain their transaction count for host scheduling. This
+    /// IN/OUT endpoints are modeled. Bulk endpoints require a 512-byte maximum packet size. This
     /// replaces all configured endpoints and resets their queues, toggles and halt states.
     ///
     /// # Errors
@@ -2222,9 +2313,9 @@ impl HighSpeedBulkDevice {
     ///
     /// Each pair is `(interface_number, alternate_setting)`. Interfaces omitted from the slice use
     /// alternate setting zero. Bulk, interrupt and isochronous IN/OUT endpoints are modeled. Bulk
-    /// endpoints require 512-byte packets. High-bandwidth interrupt transaction counts are retained
-    /// for host scheduling; high-bandwidth isochronous endpoints remain unsupported. This replaces
-    /// all configured endpoints and resets their queues, toggles and halt states.
+    /// endpoints require 512-byte packets. High-bandwidth interrupt and isochronous transaction
+    /// counts are retained from their descriptors. This replaces all configured endpoints and resets
+    /// their queues, toggles and halt states.
     ///
     /// # Errors
     /// Returns [`HighSpeedBulkDeviceError::InvalidConfigurationDescriptor`] for malformed
@@ -2321,28 +2412,32 @@ impl HighSpeedBulkDevice {
                         }
                     }
                     (EndpointTransferType::Isochronous, EndpointDirection::In) => {
-                        let maximum_packet_size = descriptor_isochronous_packet_size(
-                            endpoint.maximum_packet_size(),
-                            number,
-                        )?;
+                        let encoded_packet_size = endpoint.maximum_packet_size();
+                        let maximum_packet_size =
+                            descriptor_isochronous_packet_size(encoded_packet_size);
+                        let maximum_transactions =
+                            descriptor_isochronous_transactions(encoded_packet_size);
                         ConfiguredHighSpeedBulkEndpoint::IsochronousIn {
                             number,
-                            device: HighSpeedIsochronousInEndpoint::new(
+                            device: HighSpeedIsochronousInEndpoint::new_with_transactions(
                                 buffer_capacity,
                                 maximum_packet_size,
+                                maximum_transactions,
                             )?,
                         }
                     }
                     (EndpointTransferType::Isochronous, EndpointDirection::Out) => {
-                        let maximum_packet_size = descriptor_isochronous_packet_size(
-                            endpoint.maximum_packet_size(),
-                            number,
-                        )?;
+                        let encoded_packet_size = endpoint.maximum_packet_size();
+                        let maximum_packet_size =
+                            descriptor_isochronous_packet_size(encoded_packet_size);
+                        let maximum_transactions =
+                            descriptor_isochronous_transactions(encoded_packet_size);
                         ConfiguredHighSpeedBulkEndpoint::IsochronousOut {
                             number,
-                            device: HighSpeedIsochronousOutEndpoint::new(
+                            device: HighSpeedIsochronousOutEndpoint::new_with_transactions(
                                 buffer_capacity,
                                 maximum_packet_size,
+                                maximum_transactions,
                             )?,
                         }
                     }
@@ -2352,7 +2447,30 @@ impl HighSpeedBulkDevice {
         }
         self.endpoints = endpoints;
         self.pending_transaction = PendingBulkDeviceTransaction::Idle;
+        self.current_microframe = None;
         Ok(())
+    }
+
+    /// Starts a microframe and resets each isochronous endpoint's transaction PID sequence.
+    pub fn begin_microframe(&mut self, ordinal: u64) {
+        if self.current_microframe == Some(ordinal) {
+            return;
+        }
+        for endpoint in &mut self.endpoints {
+            match endpoint {
+                ConfiguredHighSpeedBulkEndpoint::IsochronousIn { device, .. } => {
+                    device.begin_microframe();
+                }
+                ConfiguredHighSpeedBulkEndpoint::IsochronousOut { device, .. } => {
+                    device.begin_microframe();
+                }
+                ConfiguredHighSpeedBulkEndpoint::Out { .. }
+                | ConfiguredHighSpeedBulkEndpoint::InterruptOut { .. }
+                | ConfiguredHighSpeedBulkEndpoint::In { .. }
+                | ConfiguredHighSpeedBulkEndpoint::InterruptIn { .. } => {}
+            }
+        }
+        self.current_microframe = Some(ordinal);
     }
 
     /// Adds a bounded bulk OUT endpoint.
@@ -3157,6 +3275,10 @@ impl HighSpeedDevice {
 impl super::UsbPacketBus for HighSpeedDevice {
     type Error = HighSpeedDeviceError;
 
+    fn set_high_speed_microframe(&mut self, ordinal: u64) {
+        self.endpoint_runtime.begin_microframe(ordinal);
+    }
+
     fn exchange(&mut self, packet: &UsbPacket) -> Result<Option<UsbPacket>, Self::Error> {
         self.handle_packet(packet)
     }
@@ -3219,7 +3341,7 @@ pub enum HighSpeedPeriodicTransferError<E: std::error::Error + 'static> {
     Bus(#[from] E),
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum PeriodicTransferType {
     Interrupt,
     Isochronous,
@@ -3366,7 +3488,9 @@ impl HighSpeedHost {
             PeriodicTransferType::Interrupt => {
                 descriptor_interrupt_transactions(descriptor.maximum_packet_size())
             }
-            PeriodicTransferType::Isochronous => 1,
+            PeriodicTransferType::Isochronous => {
+                descriptor_isochronous_transactions(descriptor.maximum_packet_size())
+            }
         };
         let interval_microframes = periodic_interval_microframes(descriptor.interval());
         if let PeriodicTransfer::Out(payload) = &transfer {
@@ -3393,13 +3517,43 @@ impl HighSpeedHost {
             self.record_microframe(microframe);
             return Ok(None);
         }
-        let response = match transfer {
-            PeriodicTransfer::In => self.host.receive_in(bus, address, endpoint)?,
-            PeriodicTransfer::Out(payload) => {
+        let transaction_index = self
+            .periodic_transfers
+            .get(&key)
+            .filter(|schedule| schedule.microframe == microframe)
+            .map_or(0, |schedule| schedule.transactions);
+        bus.set_high_speed_microframe(microframe.ordinal());
+        let response = match (transfer_type, transfer) {
+            (PeriodicTransferType::Interrupt, PeriodicTransfer::In) => {
+                self.host.receive_in(bus, address, endpoint)?
+            }
+            (PeriodicTransferType::Interrupt, PeriodicTransfer::Out(payload)) => {
                 self.host.send_out(bus, address, endpoint, payload)?
+            }
+            (PeriodicTransferType::Isochronous, PeriodicTransfer::In) => {
+                let pid = isochronous_in_pid(maximum_transactions, transaction_index);
+                self.host
+                    .receive_isochronous_in_with_pid(bus, address, endpoint, pid)?
+            }
+            (PeriodicTransferType::Isochronous, PeriodicTransfer::Out(payload)) => {
+                let pid = isochronous_out_pid(maximum_transactions, transaction_index);
+                self.host
+                    .send_isochronous_out_with_pid(bus, address, endpoint, pid, payload)?
             }
         };
         self.record_periodic_transfer(key, microframe);
+        if transfer_type == PeriodicTransferType::Isochronous
+            && direction == super::EndpointDirection::In
+            && matches!(
+                &response,
+                super::HostTransactionResponse::IsochronousData(payload)
+                    if payload.len() < maximum_packet_size
+            )
+        {
+            if let Some(schedule) = self.periodic_transfers.get_mut(&key) {
+                schedule.transactions = maximum_transactions;
+            }
+        }
         if direction == super::EndpointDirection::In {
             if let Some(length) = periodic_response_payload_length(&response)
                 .filter(|length| *length > maximum_packet_size)
@@ -3678,9 +3832,11 @@ impl HighSpeedHost {
 
     /// Polls an active isochronous IN endpoint when its descriptor interval is due.
     ///
-    /// The first poll is immediately due. Later polls use `2^(bInterval - 1)` microframes. A due
-    /// opportunity is consumed even when no packet arrives. The host expects DATA0 and performs no
-    /// ACK or duplicate suppression. `microframe` must not precede a previously supplied timepoint.
+    /// The first poll is immediately due. Later polls use `2^(bInterval - 1)` microframes. Up to
+    /// the descriptor's one-to-three transactions may be polled in one microframe. A short packet
+    /// ends that endpoint's IN transactions for the microframe. Opportunities are consumed even
+    /// when no packet arrives; no ACK or duplicate suppression is used. `microframe` must not
+    /// precede a previously supplied timepoint.
     /// Returns `None` without bus traffic when not due.
     ///
     /// # Errors
@@ -3710,8 +3866,10 @@ impl HighSpeedHost {
     /// Sends an isochronous OUT payload when its descriptor interval is due.
     ///
     /// The first transfer is immediately due. Later transfers use `2^(bInterval - 1)` microframes.
-    /// A due transaction uses DATA0 and completes without ACK or retry. `microframe` must not
-    /// precede a previously supplied timepoint. Returns `None` without bus traffic when not due.
+    /// Up to the descriptor's one-to-three transactions may be sent in one microframe, using the
+    /// High-Speed isochronous OUT PID sequence. Transactions complete without ACK or retry.
+    /// `microframe` must not precede a previously supplied timepoint. Returns `None` without bus
+    /// traffic when not due.
     ///
     /// # Errors
     /// Returns [`HighSpeedPeriodicTransferError::EndpointNotActive`] for an inactive endpoint,

@@ -1535,6 +1535,7 @@ fn parse_configuration_interfaces(
                                         && (1..=1024).contains(&payload_size)
                                         && transactions != 0x03
                                         && (1..=16).contains(&item[6])
+                                        && (transactions == 0 || item[6] == 1)
                                 }
                                 EndpointTransferType::Bulk => {
                                     attributes & 0xfc == 0 && maximum_packet_size == 512
@@ -3002,6 +3003,11 @@ impl FullSpeedDevice {
 pub trait UsbPacketBus {
     /// Reports failures from the packet transport or device model.
     type Error: std::error::Error + 'static;
+
+    /// Supplies the absolute High-Speed microframe before a periodic transaction.
+    ///
+    /// Packet transports that do not need timing context can keep the default implementation.
+    fn set_high_speed_microframe(&mut self, _ordinal: u64) {}
 
     /// Sends one host packet; `None` means the device did not respond.
     ///
@@ -4849,7 +4855,7 @@ impl FullSpeedHost {
     /// Sends an OUT token followed by the endpoint's next DATA packet.
     ///
     /// The host advances its DATA toggle only after ACK; NAK, STALL and no response retain it.
-    /// Isochronous endpoints always use DATA0 and complete without a handshake.
+    /// Full-Speed isochronous endpoints always use DATA0 and complete without a handshake.
     ///
     /// # Errors
     /// Returns the packet-bus error if an exchange fails.
@@ -4886,6 +4892,25 @@ impl FullSpeedHost {
         Ok(self.accept_out_packet_response(address, endpoint, response))
     }
 
+    pub(super) fn send_isochronous_out_with_pid<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        endpoint: Endpoint,
+        pid: DataPid,
+        payload: Vec<u8>,
+    ) -> Result<HostTransactionResponse, B::Error> {
+        let out_token = token_packet(TokenPid::Out, address, endpoint);
+        if let Some(response) = bus.exchange(&out_token)? {
+            return Ok(HostTransactionResponse::Unexpected(response));
+        }
+        let data = UsbPacket::data(pid, payload);
+        match bus.exchange(&data)? {
+            None => Ok(HostTransactionResponse::IsochronousOut),
+            Some(packet) => Ok(HostTransactionResponse::Unexpected(packet)),
+        }
+    }
+
     /// Performs at most `attempts` OUT transactions when the device does not respond.
     ///
     /// A NAK, STALL, unexpected packet or transport error is returned immediately. Retried DATA
@@ -4915,7 +4940,7 @@ impl FullSpeedHost {
     /// Sends an IN token, accepts a new data packet, and returns NAK/STALL/no-response outcomes.
     ///
     /// A duplicate DATA PID is acknowledged but reported as [`HostTransactionResponse::DuplicateData`]
-    /// and not delivered to the caller. Isochronous IN packets use DATA0 and are not acknowledged.
+    /// and not delivered to the caller. Full-Speed isochronous IN packets use DATA0 and are not acknowledged.
     ///
     /// # Errors
     /// Returns the packet-bus error if an exchange fails.
@@ -4952,6 +4977,25 @@ impl FullSpeedHost {
             }
         }
         Ok(outcome)
+    }
+
+    pub(super) fn receive_isochronous_in_with_pid<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        endpoint: Endpoint,
+        expected_pid: DataPid,
+    ) -> Result<HostTransactionResponse, B::Error> {
+        let in_token = token_packet(TokenPid::In, address, endpoint);
+        let Some(response) = bus.exchange(&in_token)? else {
+            return Ok(HostTransactionResponse::NoResponse);
+        };
+        match response.kind {
+            PacketKind::Data { pid, payload } if pid == expected_pid => {
+                Ok(HostTransactionResponse::IsochronousData(payload))
+            }
+            kind => Ok(HostTransactionResponse::Unexpected(UsbPacket { kind })),
+        }
     }
 
     fn read_standard_byte<B: FullSpeedPacketBus>(
