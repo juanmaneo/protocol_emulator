@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Builds USB 1.x and USB 2.0 packet waveforms and models full-speed host/device transactions.
 //! This is a packet-level model; it does not model the electrical PHY, receiver sampling tolerance,
-//! bus-reset signaling and timing, frame schedules or link negotiation.
+//! bus-reset signaling and timing, SOF timing, periodic-transfer scheduling or link negotiation.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
@@ -2227,6 +2227,18 @@ pub enum HostTransactionResponse {
     Unexpected(UsbPacket),
 }
 
+/// Reports an unexpected response or transport failure while sending a start-of-frame packet.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum StartOfFrameError<E: std::error::Error + 'static> {
+    /// A device responded to a broadcast SOF packet.
+    #[error("USB device responded to SOF with {0:?}")]
+    UnexpectedResponse(UsbPacket),
+    /// The packet transport failed.
+    #[error(transparent)]
+    Bus(#[from] E),
+}
+
 /// Reports a failed full-speed standard control request.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -2394,12 +2406,14 @@ fn default_interface_alternates(interfaces: &[UsbInterfaceDescriptor]) -> Vec<(u
 ///
 /// It maintains DATA toggles, ACKs received IN packets, suppresses duplicates, supports bounded
 /// retries after no response, parses configuration interface and endpoint descriptors, selects the
-/// first configuration, and resets protocol state on bus reset. It does not model electrical reset
-/// timing, frame timing, polling schedules or class requests.
+/// first configuration, emits sequential SOF frame numbers, and resets protocol state on bus reset.
+/// It does not model electrical reset timing, SOF cadence, periodic transfer schedules or class
+/// requests.
 #[derive(Default)]
 pub struct FullSpeedHost {
     toggles: HashMap<(Address, Endpoint), HostEndpointToggles>,
     devices: HashMap<Address, HostDeviceState>,
+    next_frame: u16,
 }
 
 impl FullSpeedHost {
@@ -2475,6 +2489,34 @@ impl FullSpeedHost {
         }
     }
 
+    /// Sends the next SOF packet, advancing the eleven-bit frame number after a successful exchange.
+    ///
+    /// Frame numbers wrap from 2047 to 0. The caller controls when this method runs; it does not
+    /// enforce the one-millisecond USB frame interval.
+    ///
+    /// # Errors
+    /// Returns [`StartOfFrameError::UnexpectedResponse`] if a device responds to SOF, or
+    /// [`StartOfFrameError::Bus`] if the packet transport fails. The frame number is unchanged on
+    /// either error.
+    pub fn send_start_of_frame<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+    ) -> Result<FrameNumber, StartOfFrameError<B::Error>> {
+        let frame = FrameNumber(self.next_frame);
+        let packet = UsbPacket {
+            kind: PacketKind::Sof(frame),
+        };
+        if let Some(response) = bus.exchange(&packet)? {
+            return Err(StartOfFrameError::UnexpectedResponse(response));
+        }
+        self.next_frame = if self.next_frame == 2047 {
+            0
+        } else {
+            self.next_frame + 1
+        };
+        Ok(frame)
+    }
+
     /// Issues a packet-level bus reset and clears host-side endpoint DATA toggles.
     ///
     /// The bus implementation is responsible for applying the device-side reset. Signal duration
@@ -2486,6 +2528,7 @@ impl FullSpeedHost {
         bus.bus_reset()?;
         self.toggles.clear();
         self.devices.clear();
+        self.next_frame = 0;
         Ok(())
     }
 

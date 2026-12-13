@@ -9,7 +9,7 @@ use protocol_emulator::usb::{
     Address, DataPid, DeviceError, Endpoint, EndpointDirection, EndpointError,
     EndpointTransferType, EnumerationError, FrameNumber, FullSpeedDevice, FullSpeedEndpoint,
     FullSpeedHost, FullSpeedPacketBus, HandshakePid, HostTransactionResponse, LineState,
-    SetupPacket, SetupPacketError, StandardRequestError, TokenPid, UsbPacket,
+    SetupPacket, SetupPacketError, StandardRequestError, StartOfFrameError, TokenPid, UsbPacket,
 };
 use std::collections::VecDeque;
 use std::error::Error;
@@ -723,6 +723,59 @@ fn packet_level_host_acknowledges_and_suppresses_duplicate_in_data() {
     assert_eq!(
         host.receive_in(&mut device, address, endpoint),
         Ok(HostTransactionResponse::Nak)
+    );
+}
+
+#[test]
+fn host_emits_sequential_sof_frames_and_wraps_at_eleven_bits() {
+    let mut host = FullSpeedHost::new();
+    let mut bus = ScriptedBus::default();
+
+    for frame in 0..=2048_u16 {
+        let expected = frame % 2048;
+        bus.respond(None);
+        assert_eq!(
+            host.send_start_of_frame(&mut bus),
+            Ok(FrameNumber::new(expected).expect("frame number fits"))
+        );
+        assert_eq!(
+            bus.packets.last(),
+            Some(&UsbPacket::sof(expected).expect("frame number fits"))
+        );
+    }
+}
+
+#[test]
+fn host_keeps_sof_frame_when_exchange_fails_or_bus_resets() {
+    let mut host = FullSpeedHost::new();
+    let mut bus = ScriptedBus::default();
+    let response = UsbPacket::handshake(HandshakePid::Ack);
+
+    bus.respond(Some(response.clone()));
+    assert_eq!(
+        host.send_start_of_frame(&mut bus),
+        Err(StartOfFrameError::UnexpectedResponse(response))
+    );
+    bus.fail();
+    assert_eq!(
+        host.send_start_of_frame(&mut bus),
+        Err(StartOfFrameError::Bus(ScriptedBusError))
+    );
+    bus.respond(None);
+    assert_eq!(
+        host.send_start_of_frame(&mut bus),
+        Ok(FrameNumber::new(0).expect("frame number fits"))
+    );
+    bus.respond(None);
+    assert_eq!(
+        host.send_start_of_frame(&mut bus),
+        Ok(FrameNumber::new(1).expect("frame number fits"))
+    );
+    host.bus_reset(&mut bus).expect("bus reset succeeds");
+    bus.respond(None);
+    assert_eq!(
+        host.send_start_of_frame(&mut bus),
+        Ok(FrameNumber::new(0).expect("frame number fits"))
     );
 }
 
