@@ -29,6 +29,7 @@ const TRACE_CYCLES: usize = 400;
 // nibble and the complement in its high nibble, so ACK is 0xD2, as in usb_ls.asm.
 const PID_OUT: u8 = 0b0001;
 const PID_SETUP: u8 = 0b1101;
+const PID_IN: u8 = 0b1001;
 const PID_ACK: u8 = 0b0010;
 // The token that examples/usb_fs_token.asm sends.
 const TOKEN_ADDRESS: u8 = 7;
@@ -177,6 +178,12 @@ fn assert_waveform(trace: &[u8], expected: &[u8]) {
 fn token_waveform_matches_the_encoder() {
     let slots = packet_slots(&token_bits(PID_OUT, TOKEN_ADDRESS, TOKEN_ENDPOINT));
     assert_waveform(&pins_trace("usb_fs_token"), &expected_trace(&slots));
+}
+
+#[test]
+fn in_waveform_matches_the_encoder() {
+    let slots = packet_slots(&token_bits(PID_IN, TOKEN_ADDRESS, TOKEN_ENDPOINT));
+    assert_waveform(&pins_trace("usb_fs_in"), &expected_trace(&slots));
 }
 
 #[test]

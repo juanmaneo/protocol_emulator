@@ -105,7 +105,7 @@ fn compare(words: &[u16], cycles: usize, mut peer: impl FnMut(usize, u8) -> u8) 
 const CAMERA_LINK_CYCLES: usize = 5 + 6 * 42;
 /// Holds the cycles of the usb_ls trace, as in proto_usb_ls.rs.
 const USB_LS_CYCLES: usize = 1350;
-/// Holds the cycles of the usb_fs_token and usb_fs_ack traces, as in proto_usb_fs.rs.
+/// Holds the cycles of the usb_fs_token, usb_fs_in and usb_fs_ack traces, as in proto_usb_fs.rs.
 const USB_FS_CYCLES: usize = 400;
 /// Holds the cycles of the uart_tx trace: the first frame starts at cycle 22, then eleven frames.
 const UART_TX_CYCLES: usize = 22 + 11 * FRAME;
@@ -490,7 +490,7 @@ fn compare_example(name: &str) -> Comparison {
     match name {
         "camera_link" => compare(&words, CAMERA_LINK_CYCLES, |_, _| 0),
         "usb_ls" => compare(&words, USB_LS_CYCLES, |_, _| 0),
-        "usb_fs_token" | "usb_fs_ack" => compare(&words, USB_FS_CYCLES, |_, _| 0),
+        "usb_fs_token" | "usb_fs_in" | "usb_fs_ack" => compare(&words, USB_FS_CYCLES, |_, _| 0),
         "uart_tx" => compare(&words, UART_TX_CYCLES, |_, _| 0),
         "rs232_echo" => compare(&words, RS232_CYCLES, |n, _| rxd(n + 1)),
         "gpib_talker" => {
@@ -543,6 +543,11 @@ fn usb_ls_matches_the_8_bit_cpu_on_the_brick() {
 #[test]
 fn usb_fs_token_matches_the_8_bit_cpu_on_the_brick() {
     assert_matches("usb_fs_token");
+}
+
+#[test]
+fn usb_fs_in_matches_the_8_bit_cpu_on_the_brick() {
+    assert_matches("usb_fs_in");
 }
 
 #[test]

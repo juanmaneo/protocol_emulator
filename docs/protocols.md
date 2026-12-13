@@ -21,6 +21,7 @@ numbering. Bits that a program does not use stay 0 on the output.
 | Wait and echo (test pattern) | `wait_echo.asm` | copies `pins_in` | `pins_in` |
 | USB 1.1 low-speed ACK | `usb_ls.asm` | bit 0 D+, bit 1 D− | none |
 | USB 1.1 full-speed OUT token | `usb_fs_token.asm` | bit 0 D+, bit 1 D− | none |
+| USB 1.1 full-speed IN token | `usb_fs_in.asm` | bit 0 D+, bit 1 D− | none |
 | USB 1.1 full-speed ACK | `usb_fs_ack.asm` | bit 0 D+, bit 1 D− | none |
 
 Each protocol is checked cycle by cycle in `crates/protocol_emulator/tests/proto_*.rs` (see
@@ -130,7 +131,7 @@ jitter to ±2 ns between consecutive differential transitions and ±1 ns for pai
 
 ## USB 1.1 full-speed
 
-`usb_fs_token.asm` sends an OUT token to address 7, endpoint 0, and `usb_fs_ack.asm` sends an ACK handshake. Both drive D+ on `pins_out` bit 0 and D− on bit 1, with full-speed levels: J is `01` (D+ high), K is `10` and SE0 is `00`. A bit is 8 cycles: 83.3 ns at the nominal 96 MHz clock, exactly one 12 Mb/s bit time. The line is NRZI-encoded, and the token is bit-stuffed. The token program is 54 words and the ACK is 32 words, both within the 64-word memory.
+`usb_fs_token.asm` sends an OUT token to address 7, endpoint 0, `usb_fs_in.asm` sends an IN token to the same address and endpoint, and `usb_fs_ack.asm` sends an ACK handshake. Both drive D+ on `pins_out` bit 0 and D− on bit 1, with full-speed levels: J is `01` (D+ high), K is `10` and SE0 is `00`. A bit is 8 cycles: 83.3 ns at the nominal 96 MHz clock, exactly one 12 Mb/s bit time. The line is NRZI-encoded, and the token is bit-stuffed. The token program is 54 words and the ACK is 32 words, both within the 64-word memory.
 
 `proto_usb_fs.rs` checks the pin waveform of each example cycle by cycle against an encoder in the test. The encoder's PIDs, CRC5 and bit order are as recalled from USB 2.0 chapter 8 and have not been checked against the specification text.
 
