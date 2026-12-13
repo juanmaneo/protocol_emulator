@@ -173,7 +173,7 @@ def make_config(
     )
     regions = stage_regions(plan, stage)
     staged = root / "scripts/librelane/staged"
-    sources = [root / "rtl" / name for name in RTL]
+    sources = [root / "systemverilog/rtl" / name for name in RTL]
     sources += [staged / "br_stage_grid.sv", staged / "br_stage.sv"]
     pdk = pdk_root / plan["pdk"]
     sram = pdk / "libs.ref/sg13cmos5l_sram"
@@ -187,7 +187,7 @@ def make_config(
         "CLOCK_PERIOD": plan["clock_period_ns"],
         "VERILOG_FILES": [str(p.resolve()) for p in sources],
         "VERILOG_INCLUDE_DIRS": [
-            str((root / "rtl").resolve()),
+            str((root / "systemverilog/rtl").resolve()),
             str(staged.resolve()),
         ],
         # LibreLane 3.1.0.dev8 Optional[List[str]], NOT a JSON parameter mapping.
