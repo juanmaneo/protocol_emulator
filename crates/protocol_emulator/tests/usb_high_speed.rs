@@ -1509,6 +1509,52 @@ fn composite_device_configures_default_bulk_endpoints_from_high_speed_descriptor
 }
 
 #[test]
+fn composite_device_configures_the_selected_alternate_setting_atomically() {
+    let descriptor = high_speed_bulk_configuration();
+    let mut device = HighSpeedBulkDevice::new(7).expect("valid device address");
+    device
+        .configure_from_configuration_descriptor_with_alternates(&descriptor, 1, &[(0, 1)])
+        .expect("alternate setting one is declared");
+    assert_eq!(device.endpoint_count(), 1);
+    assert_eq!(
+        device.enqueue_in_payload(1, &[0xA1]),
+        Err(HighSpeedBulkDeviceError::EndpointNotConfigured {
+            endpoint: 1,
+            direction: EndpointDirection::In,
+        }),
+        "endpoints from alternate setting zero are inactive"
+    );
+    device
+        .enqueue_in_payload(2, &[0xB2])
+        .expect("the selected alternate setting declares IN endpoint 2");
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 2)),
+        Ok(Some(data(DataPid::Data0, vec![0xB2]))),
+        "the selected alternate setting's IN endpoint is active"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None)
+    );
+
+    assert_eq!(
+        device.configure_from_configuration_descriptor_with_alternates(&descriptor, 1, &[(0, 2)]),
+        Err(HighSpeedBulkDeviceError::InvalidConfigurationDescriptor),
+        "an undeclared alternate setting is rejected"
+    );
+    assert_eq!(
+        device.endpoint_count(),
+        1,
+        "rejection preserves active endpoints"
+    );
+    assert_eq!(
+        device.enqueue_in_payload(2, &[0xB3]),
+        Ok(()),
+        "the endpoint remains usable after rejection"
+    );
+}
+
+#[test]
 fn composite_device_rejects_invalid_high_speed_descriptor_configuration_atomically() {
     let mut device = HighSpeedBulkDevice::new(7).expect("valid device address");
     device

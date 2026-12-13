@@ -1269,17 +1269,57 @@ impl HighSpeedBulkDevice {
         descriptor: &[u8],
         buffer_capacity: usize,
     ) -> Result<(), HighSpeedBulkDeviceError> {
+        self.configure_from_configuration_descriptor_with_alternates(
+            descriptor,
+            buffer_capacity,
+            &[],
+        )
+    }
+
+    /// Configures bulk endpoints from a descriptor and the selected interface alternate settings.
+    ///
+    /// Each pair is `(interface_number, alternate_setting)`. Interfaces omitted from the slice use
+    /// alternate setting zero. This replaces all current endpoints and resets their queues, toggles
+    /// and halt states. Non-bulk endpoints are validated but not modeled.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkDeviceError::InvalidConfigurationDescriptor`] for malformed
+    /// descriptors, duplicate or undeclared interface settings, or a missing alternate setting;
+    /// [`HighSpeedBulkDeviceError::InvalidBufferCapacity`] when `buffer_capacity` is zero; or an
+    /// endpoint construction error if the endpoint setup cannot be represented.
+    pub fn configure_from_configuration_descriptor_with_alternates(
+        &mut self,
+        descriptor: &[u8],
+        buffer_capacity: usize,
+        alternate_settings: &[(u8, u8)],
+    ) -> Result<(), HighSpeedBulkDeviceError> {
         if buffer_capacity == 0 {
             return Err(HighSpeedBulkDeviceError::InvalidBufferCapacity);
         }
         let interfaces =
             super::parse_configuration_interfaces(descriptor, super::DescriptorSpeed::High)
                 .map_err(|_| HighSpeedBulkDeviceError::InvalidConfigurationDescriptor)?;
-        let mut endpoints = Vec::new();
-        for interface in interfaces
-            .iter()
-            .filter(|interface| interface.alternate_setting() == 0)
+        for (index, (interface_number, alternate_setting)) in alternate_settings.iter().enumerate()
         {
+            if alternate_settings[..index]
+                .iter()
+                .any(|(previous_interface, _)| previous_interface == interface_number)
+                || !interfaces.iter().any(|interface| {
+                    interface.number() == *interface_number
+                        && interface.alternate_setting() == *alternate_setting
+                })
+            {
+                return Err(HighSpeedBulkDeviceError::InvalidConfigurationDescriptor);
+            }
+        }
+        let mut endpoints = Vec::new();
+        for interface in interfaces.iter().filter(|interface| {
+            let selected_alternate = alternate_settings
+                .iter()
+                .find(|(number, _)| *number == interface.number())
+                .map_or(0, |(_, alternate)| *alternate);
+            interface.alternate_setting() == selected_alternate
+        }) {
             for endpoint in interface
                 .endpoints()
                 .iter()
