@@ -36,14 +36,20 @@ module tb_brick_equivalence;
   );
   always #5 clk = ~clk;
 
-  int cycle = 0, trace_fd, errors = 0, output_count = 0, done_count = 0, busy_cycles = 0;
+  int cycle = 0, trace_fd = 0, output_count = 0, done_count = 0, busy_cycles = 0;
 
   string trace_path;
   logic [7:0] output_values [4];
   logic [7:0] last_output = 0;
 
+  task automatic finish_trace;
+    $fdisplay(trace_fd, "END");
+    $fclose(trace_fd);
+  endtask
+
   task automatic check(input bit ok, input string message);
     if (!ok) begin
+      if (trace_fd != 0) finish_trace();
       $fatal(1, "FAIL: cycle %0d: %s", cycle, message);
     end
   endtask
@@ -142,9 +148,9 @@ module tb_brick_equivalence;
     check(etpu_busy === 4'd0 && etpu_done === 4'd0, "eTPU started before eFPGA stimulus");
 
     ext_in[0] = 1;
-    #1;
+    tick();
     check(ext_out[0][0] === 1'b1, "eFPGA did not route start input");
-    repeat (100) tick();
+    repeat (99) tick();
     check(done_count == 1 && busy_cycles > 0, "eTPU did not complete one job");
     pins_in[0] = 1;
     repeat (70) tick();
@@ -155,11 +161,10 @@ module tb_brick_equivalence;
           "CPU output sequence must be 5A C3 77 06");
     check(!trap, "CPU trapped");
 
-    $fdisplay(trace_fd, "END");
-    $fclose(trace_fd);
+    finish_trace();
     $display("COVER cycles=%0d outputs=%0d busy=%0d done=%0d result=%02h",
       cycle, output_count, busy_cycles, done_count, pins_out);
-    if (errors != 0) $fatal(1, "%0d checks failed", errors);
+
     $display("PASS");
     $finish;
   end

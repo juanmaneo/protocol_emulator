@@ -39,6 +39,7 @@ FIELDS = [
     ("etpu_busy", 4),
     ("etpu_done", 4),
 ]
+TRACE_FIELDS = range(len(FIELDS))
 INPUT_FIELDS = range(1, 10)
 PUBLIC_FIELDS = range(10, len(FIELDS))
 ICARUS_NOTICES = (
@@ -104,7 +105,10 @@ def compile_design(design: Path, work: Path, label: str) -> Path:
     return binary
 
 
-def simulate(binary: Path, work: Path, label: str, *, mutant: bool = False):
+def simulate(
+    binary: Path, work: Path, label: str, *, mutant: bool = False
+) -> tuple[Path, subprocess.CompletedProcess[str]]:
+    """Run the testbench and return the trace path and tool result."""
     trace = work / f"{label}.trace"
     result = run(
         ["vvp", "-n", binary, f"+TRACE={trace}"],
@@ -144,7 +148,11 @@ def read_trace(path: Path) -> list[list[str]]:
     return records
 
 
-def difference(left, right, indices=range(len(FIELDS))):
+def difference(
+    left: Sequence[Sequence[str]],
+    right: Sequence[Sequence[str]],
+    indices: Sequence[int] = TRACE_FIELDS,
+) -> str | None:
     """Return the first exact four-state mismatch, including trace length."""
     for cycle, (a, b) in enumerate(zip_longest(left, right), 1):
         if a is None or b is None:
@@ -197,9 +205,12 @@ def check_mutations(design: Path, work: Path, reference: list[list[str]]) -> Non
         rows = read_trace(path)
         if result.returncode != 1 or "FAIL:" not in result.stdout:
             raise RuntimeError(f"{name}: the testbench did not reject the mutant")
-        if mismatch := difference(reference, rows, INPUT_FIELDS):
+        if len(rows) > len(reference):
+            raise RuntimeError(f"{name}: mutant trace exceeds the reference")
+        prefix = reference[:len(rows)]
+        if mismatch := difference(prefix, rows, INPUT_FIELDS):
             raise RuntimeError(f"{name}: mutant received different stimuli: {mismatch}")
-        mismatch = difference(reference, rows, PUBLIC_FIELDS)
+        mismatch = difference(prefix, rows, PUBLIC_FIELDS)
         if not mismatch:
             raise RuntimeError(f"{name}: no public-output divergence")
         print(f"PASS: mutation {name} detected: {mismatch}", flush=True)
@@ -229,14 +240,16 @@ def regression(work: Path, veryl: str) -> None:
 
 
 def main() -> int:
+    """Run the comparison and retain diagnostics on failure."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--keep", action="store_true", help="retain scratch files on success")
     args = parser.parse_args()
     for tool in ("iverilog", "vvp"):
         if shutil.which(tool) is None:
             parser.error("required tool not found: " + tool)
-    veryl = os.environ.get("VERYL") or shutil.which("veryl") or str(ROOT / "target/tools/bin/veryl")
-    veryl = shutil.which(veryl)
+    override = os.environ.get("VERYL")
+    candidate = override or shutil.which("veryl") or ROOT / "target/tools/bin/veryl"
+    veryl = shutil.which(candidate)
     if veryl is None:
         parser.error("Veryl not found; install it or set VERYL")
     tmp = ROOT / "target/tmp"
