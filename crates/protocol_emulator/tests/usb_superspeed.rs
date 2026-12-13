@@ -3,10 +3,91 @@
 //! Checks the public USB 3.2 Gen 1 8b/10b symbol codec.
 
 use protocol_emulator::usb::superspeed::{
-    CodeWord10, CodecError, ControlSymbol, Decoder, Encoder, RunningDisparity, Symbol,
+    CodeWord10, CodecError, ControlSymbol, Decoder, Encoder, Gen1Context, Gen1Scrambler,
+    RunningDisparity, Symbol,
 };
 
 const DISPARITIES: [RunningDisparity; 2] = [RunningDisparity::Negative, RunningDisparity::Positive];
+
+#[test]
+fn gen1_scrambler_matches_the_spec_seed_sequence() {
+    let mut scrambler = Gen1Scrambler::default();
+    assert_eq!(
+        scrambler.process(Symbol::Data(0x00), Gen1Context::Normal),
+        Symbol::Data(0xFF)
+    );
+    assert_eq!(
+        scrambler.process(Symbol::Data(0x00), Gen1Context::Normal),
+        Symbol::Data(0x17)
+    );
+}
+
+#[test]
+fn gen1_scrambler_is_symmetric_for_scrambling_and_descrambling() {
+    let source = [0x00, 0x53, 0xFF, 0x81];
+    let mut transmitter = Gen1Scrambler::new();
+    let scrambled: Vec<Symbol> = source
+        .into_iter()
+        .map(|byte| transmitter.process(Symbol::Data(byte), Gen1Context::Normal))
+        .collect();
+    let mut receiver = Gen1Scrambler::new();
+    let descrambled: Vec<Symbol> = scrambled
+        .into_iter()
+        .map(|symbol| receiver.process(symbol, Gen1Context::Normal))
+        .collect();
+    assert_eq!(
+        descrambled,
+        source.map(Symbol::Data),
+        "the receiver must recover each transmitted data byte"
+    );
+}
+
+#[test]
+fn gen1_com_resets_and_skp_does_not_advance_the_scrambler() {
+    let mut scrambler = Gen1Scrambler::new();
+    scrambler.process(Symbol::Data(0x00), Gen1Context::Normal);
+    assert_eq!(
+        scrambler.process(Symbol::Control(ControlSymbol::K28_5), Gen1Context::Normal),
+        Symbol::Control(ControlSymbol::K28_5)
+    );
+    assert_eq!(
+        scrambler.process(Symbol::Data(0x00), Gen1Context::Normal),
+        Symbol::Data(0xFF),
+        "COM resets the Gen 1 scrambler seed"
+    );
+    let mut skipped = Gen1Scrambler::new();
+    assert_eq!(
+        skipped.process(Symbol::Control(ControlSymbol::K28_0), Gen1Context::Normal),
+        Symbol::Control(ControlSymbol::K28_0)
+    );
+    assert_eq!(
+        skipped.process(Symbol::Data(0x00), Gen1Context::Normal),
+        Symbol::Data(0xFF),
+        "SKP leaves the Gen 1 scrambler state unchanged"
+    );
+}
+
+#[test]
+fn gen1_training_bypasses_data_but_advances_and_control_advances() {
+    let mut training = Gen1Scrambler::new();
+    assert_eq!(
+        training.process(Symbol::Data(0x12), Gen1Context::Training),
+        Symbol::Data(0x12)
+    );
+    assert_eq!(
+        training.process(Symbol::Data(0x00), Gen1Context::Normal),
+        Symbol::Data(0x17)
+    );
+    let mut control = Gen1Scrambler::new();
+    assert_eq!(
+        control.process(Symbol::Control(ControlSymbol::K28_1), Gen1Context::Normal),
+        Symbol::Control(ControlSymbol::K28_1)
+    );
+    assert_eq!(
+        control.process(Symbol::Data(0x00), Gen1Context::Normal),
+        Symbol::Data(0x17)
+    );
+}
 
 #[test]
 fn every_data_byte_round_trips_from_both_running_disparities() {

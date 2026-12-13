@@ -144,7 +144,7 @@ The tests do not check USB timing compliance; the cycle-level model shows the bi
 
 ## Higher USB speeds
 
-The Rust model recognizes USB 2.0 High-Speed PING, DATA2, MDATA and NYET packet formats, but does not model High-Speed bus timing, chirp negotiation or a High-Speed PHY. `usb::superspeed` implements the USB 3.2 Gen 1 8b/10b symbol tables, running disparity, and symbol encode/decode. It does not yet implement Gen 1 scrambling, ordered sets or link training, Gen 2 128b/132b, or the USB 3.x link state machine. USB4 routing, tunneling and Gen 4 ternary/RS-FEC are not implemented. None of these high-speed models can run at line rate on the 96 MHz bit-banging CPU; the codec is software-only.
+The Rust model recognizes USB 2.0 High-Speed PING, DATA2, MDATA and NYET packet formats, but does not model High-Speed bus timing, chirp negotiation or a High-Speed PHY. `usb::superspeed` implements the USB 3.2 Gen 1 8b/10b symbol tables, running disparity, symbol encode/decode, and Gen 1 data-scrambler behavior for data, training, COM and SKP symbols. It does not sequence ordered sets or link training, implement Gen 2 128b/132b, or model the USB 3.x link state machine. USB4 routing, tunneling and Gen 4 ternary/RS-FEC are not implemented. None of these high-speed models can run at line rate on the 96 MHz bit-banging CPU; the codec is software-only.
 
 ## Full brick
 

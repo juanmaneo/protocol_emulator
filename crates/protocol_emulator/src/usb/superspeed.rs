@@ -166,6 +166,59 @@ pub struct Decoder {
     disparity: RunningDisparity,
 }
 
+/// Selects whether Gen 1 data bytes are in ordinary traffic or a training sequence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gen1Context {
+    /// Scramble data bytes.
+    Normal,
+    /// Leave data bytes unchanged while advancing the LFSR.
+    Training,
+}
+
+/// Maintains the USB 3.2 Gen 1 16-bit data scrambler.
+pub struct Gen1Scrambler {
+    lfsr: u16,
+}
+
+impl Gen1Scrambler {
+    /// Creates a scrambler with the specified Gen 1 seed `0xFFFF`.
+    pub const fn new() -> Self {
+        Self { lfsr: 0xffff }
+    }
+
+    /// Scrambles or descrambles one data/control symbol and advances or resets the LFSR per Gen 1 rules.
+    ///
+    /// COM (`K28.5`) resets the LFSR and passes unchanged. SKP (`K28.0`) passes unchanged without
+    /// advancing. Other control symbols and training data pass unchanged while advancing.
+    pub fn process(&mut self, symbol: Symbol, context: Gen1Context) -> Symbol {
+        match symbol {
+            Symbol::Control(ControlSymbol::K28_5) => {
+                self.lfsr = 0xffff;
+                symbol
+            }
+            Symbol::Control(ControlSymbol::K28_0) => symbol,
+            Symbol::Control(_) => {
+                self.lfsr = advance_gen1_lfsr(self.lfsr);
+                symbol
+            }
+            Symbol::Data(byte) => {
+                let output = match context {
+                    Gen1Context::Normal => scramble_gen1_byte(byte, self.lfsr),
+                    Gen1Context::Training => byte,
+                };
+                self.lfsr = advance_gen1_lfsr(self.lfsr);
+                Symbol::Data(output)
+            }
+        }
+    }
+}
+
+impl Default for Gen1Scrambler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Decoder {
     /// Creates a decoder with the disparity established during symbol lock.
     pub const fn new(disparity: RunningDisparity) -> Self {
@@ -203,6 +256,42 @@ impl Decoder {
     pub const fn running_disparity(&self) -> RunningDisparity {
         self.disparity
     }
+}
+
+fn scramble_gen1_byte(byte: u8, lfsr: u16) -> u8 {
+    (0..8).fold(0, |output, index| {
+        let data_bit = byte & (1 << index) != 0;
+        let lfsr_bit = lfsr & (1 << (15 - index)) != 0;
+        output | (u8::from(data_bit ^ lfsr_bit) << index)
+    })
+}
+
+fn advance_gen1_lfsr(lfsr: u16) -> u16 {
+    let bit = |index: u32| lfsr & (1_u16 << index) != 0;
+    let output_bits = [
+        bit(8),
+        bit(9),
+        bit(10),
+        bit(11) ^ bit(8),
+        bit(12) ^ bit(9) ^ bit(8),
+        bit(13) ^ bit(10) ^ bit(9) ^ bit(8),
+        bit(14) ^ bit(11) ^ bit(10) ^ bit(9),
+        bit(15) ^ bit(12) ^ bit(11) ^ bit(10),
+        bit(0) ^ bit(13) ^ bit(12) ^ bit(11),
+        bit(1) ^ bit(14) ^ bit(13) ^ bit(12),
+        bit(2) ^ bit(15) ^ bit(14) ^ bit(13),
+        bit(3) ^ bit(15) ^ bit(14),
+        bit(4) ^ bit(15),
+        bit(5),
+        bit(6),
+        bit(7),
+    ];
+    output_bits
+        .into_iter()
+        .enumerate()
+        .fold(0_u16, |value, (index, set)| {
+            value | (u16::from(set) << index)
+        })
 }
 
 fn find_data_byte(codeword: u16, column: usize) -> Option<u8> {
