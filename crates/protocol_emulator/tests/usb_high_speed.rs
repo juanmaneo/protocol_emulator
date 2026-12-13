@@ -14,7 +14,7 @@ use protocol_emulator::usb::high_speed::{
     HighSpeedBulkInHostProgress, HighSpeedBulkOutDevice, HighSpeedBulkOutDeviceError,
     HighSpeedBulkOutEndpoint, HighSpeedBulkOutError, HighSpeedBulkOutHost,
     HighSpeedBulkOutHostError, HighSpeedBulkOutHostProgress, HighSpeedControlDevice,
-    HighSpeedControlDeviceError, HighSpeedHost,
+    HighSpeedControlDeviceError, HighSpeedDevice, HighSpeedDeviceError, HighSpeedHost,
 };
 use protocol_emulator::usb::{
     Address, DataPid, EndpointDirection, EndpointTransferType, EnumerationError, HandshakePid,
@@ -1661,6 +1661,79 @@ fn high_speed_host_runs_standard_configuration_and_interface_requests() {
     host.set_configuration(&mut device, address, 1)
         .expect("the first configuration can be selected again");
     assert_eq!(host.get_configuration(&mut device, address), Ok(1));
+}
+
+#[test]
+fn high_speed_control_state_activates_and_deactivates_bulk_endpoints() {
+    let mut device = HighSpeedDevice::new(0, 2).expect("valid address and queue capacity");
+    device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_bulk_configuration(),
+        )
+        .expect("valid High-Speed descriptors");
+    let mut host = HighSpeedHost::new();
+    let address = Address::new(7).expect("assigned address fits");
+    host.enumerate(&mut device, address)
+        .expect("High-Speed device enumerates");
+    assert_eq!(
+        device.endpoint_count(),
+        2,
+        "configuration activates alternate zero"
+    );
+
+    device
+        .enqueue_in_payload(1, &[0xA1])
+        .expect("alternate zero declares IN endpoint 1");
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(data(DataPid::Data0, vec![0xA1]))),
+        "active descriptor endpoints route bulk packets"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None)
+    );
+
+    host.set_interface(&mut device, address, 0, 1)
+        .expect("alternate setting one is declared");
+    assert_eq!(
+        device.endpoint_count(),
+        1,
+        "the selected alternate is activated"
+    );
+    assert_eq!(
+        device.enqueue_in_payload(1, &[0xA2]),
+        Err(HighSpeedDeviceError::Bulk(
+            HighSpeedBulkDeviceError::EndpointNotConfigured {
+                endpoint: 1,
+                direction: EndpointDirection::In,
+            }
+        )),
+        "the previous alternate's endpoints are inactive"
+    );
+    device
+        .enqueue_in_payload(2, &[0xB2])
+        .expect("alternate one declares IN endpoint 2");
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 2)),
+        Ok(Some(data(DataPid::Data0, vec![0xB2])))
+    );
+
+    host.set_configuration(&mut device, address, 0)
+        .expect("configuration zero unconfigures the device");
+    assert_eq!(
+        device.endpoint_count(),
+        0,
+        "unconfiguration disables bulk endpoints"
+    );
+    host.set_configuration(&mut device, address, 1)
+        .expect("the first configuration can be selected again");
+    assert_eq!(
+        device.endpoint_count(),
+        2,
+        "reconfiguration activates alternate zero"
+    );
 }
 
 #[test]

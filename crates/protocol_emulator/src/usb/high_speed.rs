@@ -1638,6 +1638,21 @@ pub enum HighSpeedControlDeviceError {
     Device(#[from] super::DeviceError),
 }
 
+/// Reports invalid configuration or packet processing in a complete High-Speed device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum HighSpeedDeviceError {
+    /// The endpoint-zero control model rejected a descriptor or request.
+    #[error(transparent)]
+    Control(#[from] HighSpeedControlDeviceError),
+    /// The bulk endpoint runtime rejected a descriptor or packet.
+    #[error(transparent)]
+    Bulk(#[from] HighSpeedBulkDeviceError),
+    /// The shared USB device model rejected a control packet.
+    #[error(transparent)]
+    Device(#[from] super::DeviceError),
+}
+
 /// Models USB 2.0 High-Speed endpoint zero and standard control requests.
 ///
 /// Control packets use the same packet-level request engine as the full-speed model. This type
@@ -1726,6 +1741,16 @@ impl HighSpeedControlDevice {
         self.device.address()
     }
 
+    /// Returns the currently selected configuration value, or zero when unconfigured.
+    pub const fn selected_configuration(&self) -> u8 {
+        self.device.configuration
+    }
+
+    /// Returns the current alternate setting for each configured interface.
+    pub fn interface_alternate_settings(&self) -> &[(u8, u8)] {
+        &self.device.interface_alternates
+    }
+
     /// Resets endpoint-zero protocol state and returns the device to address zero.
     pub fn bus_reset(&mut self) {
         self.device.bus_reset();
@@ -1753,6 +1778,259 @@ impl super::UsbPacketBus for HighSpeedControlDevice {
     fn bus_reset(&mut self) -> Result<(), Self::Error> {
         HighSpeedControlDevice::bus_reset(self);
         Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PendingHighSpeedDeviceTransaction {
+    Control,
+    Bulk,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ActiveHighSpeedConfiguration {
+    address: Address,
+    configuration: u8,
+    interface_alternates: Vec<(u8, u8)>,
+}
+
+/// Models a High-Speed control endpoint and descriptor-selected bulk endpoints as one USB device.
+///
+/// Standard configuration and interface requests automatically activate the matching bulk endpoints.
+/// A configuration or alternate-setting change recreates the active bulk runtime, clearing its queues
+/// and DATA toggles. Other transfer types, reset/chirp signaling and the physical High-Speed link are
+/// outside this packet-level model.
+#[derive(Debug)]
+pub struct HighSpeedDevice {
+    control: HighSpeedControlDevice,
+    bulk: HighSpeedBulkDevice,
+    configuration_descriptors: Vec<Vec<u8>>,
+    bulk_buffer_capacity: usize,
+    active_configuration: Option<ActiveHighSpeedConfiguration>,
+    pending_transaction: Option<PendingHighSpeedDeviceTransaction>,
+}
+
+impl HighSpeedDevice {
+    /// Creates an unconfigured High-Speed device with bounded bulk endpoint queues.
+    ///
+    /// # Errors
+    /// Returns the address validation error or [`HighSpeedDeviceError::Bulk`] when the queue capacity
+    /// is zero.
+    pub fn new(address: u8, bulk_buffer_capacity: usize) -> Result<Self, HighSpeedDeviceError> {
+        let control = HighSpeedControlDevice::new(address)?;
+        if bulk_buffer_capacity == 0 {
+            return Err(HighSpeedBulkDeviceError::InvalidBufferCapacity.into());
+        }
+        let bulk = HighSpeedBulkDevice::new(address)?;
+        Ok(Self {
+            control,
+            bulk,
+            configuration_descriptors: Vec::new(),
+            bulk_buffer_capacity,
+            active_configuration: None,
+            pending_transaction: None,
+        })
+    }
+
+    /// Configures the device descriptor and indexed High-Speed configuration descriptors.
+    ///
+    /// # Errors
+    /// Returns descriptor validation errors from [`HighSpeedDeviceError`].
+    pub fn configure_configuration_descriptors(
+        &mut self,
+        device_descriptor: [u8; 18],
+        configuration_descriptors: Vec<Vec<u8>>,
+    ) -> Result<(), HighSpeedDeviceError> {
+        let mut probe = HighSpeedBulkDevice::new(self.address().get())?;
+        for descriptor in &configuration_descriptors {
+            probe.configure_from_configuration_descriptor_with_alternates(
+                descriptor,
+                self.bulk_buffer_capacity,
+                &[],
+            )?;
+        }
+        self.control.configure_configuration_descriptors(
+            device_descriptor,
+            configuration_descriptors.clone(),
+        )?;
+        self.configuration_descriptors = configuration_descriptors;
+        self.active_configuration = None;
+        self.refresh_active_bulk_endpoints()
+    }
+
+    /// Configures one High-Speed configuration descriptor.
+    ///
+    /// # Errors
+    /// Returns the same descriptor errors as [`Self::configure_configuration_descriptors`].
+    pub fn configure_descriptors(
+        &mut self,
+        device_descriptor: [u8; 18],
+        configuration_descriptor: Vec<u8>,
+    ) -> Result<(), HighSpeedDeviceError> {
+        self.configure_configuration_descriptors(device_descriptor, vec![configuration_descriptor])
+    }
+
+    /// Configures language IDs and indexed string descriptors served by endpoint zero.
+    ///
+    /// # Errors
+    /// Returns string-descriptor validation errors from [`super::DeviceError`].
+    pub fn configure_string_descriptor_languages(
+        &mut self,
+        language_sets: Vec<(u16, Vec<String>)>,
+    ) -> Result<(), HighSpeedDeviceError> {
+        self.control
+            .configure_string_descriptor_languages(language_sets)
+            .map_err(Into::into)
+    }
+
+    /// Returns the address currently used to match token packets.
+    pub const fn address(&self) -> Address {
+        self.control.address()
+    }
+
+    /// Returns the number of currently active bulk endpoint directions.
+    pub fn endpoint_count(&self) -> usize {
+        self.bulk.endpoint_count()
+    }
+
+    /// Queues a payload for an active bulk IN endpoint.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedDeviceError::Bulk`] when the endpoint is inactive or the queue rejects the
+    /// payload.
+    pub fn enqueue_in_payload(
+        &mut self,
+        endpoint_number: u8,
+        payload: &[u8],
+    ) -> Result<(), HighSpeedDeviceError> {
+        self.bulk
+            .enqueue_in_payload(endpoint_number, payload)
+            .map_err(Into::into)
+    }
+
+    /// Removes the oldest payload received by an active bulk OUT endpoint.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedDeviceError::Bulk`] when the endpoint is inactive.
+    pub fn pop_received_payload(
+        &mut self,
+        endpoint_number: u8,
+    ) -> Result<Option<Vec<u8>>, HighSpeedDeviceError> {
+        self.bulk
+            .pop_received_payload(endpoint_number)
+            .map_err(Into::into)
+    }
+
+    /// Sets the halt state of an active bulk endpoint.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedDeviceError::Bulk`] when the endpoint is inactive.
+    pub fn set_halted(
+        &mut self,
+        endpoint_number: u8,
+        direction: EndpointDirection,
+        halted: bool,
+    ) -> Result<(), HighSpeedDeviceError> {
+        self.bulk
+            .set_halted(endpoint_number, direction, halted)
+            .map_err(Into::into)
+    }
+
+    /// Asserts a packet-level bus reset and clears the active configuration.
+    ///
+    /// # Errors
+    /// Returns an error if the reset bulk runtime cannot be constructed.
+    pub fn bus_reset(&mut self) -> Result<(), HighSpeedDeviceError> {
+        self.control.bus_reset();
+        self.pending_transaction = None;
+        self.refresh_active_bulk_endpoints()
+    }
+
+    /// Processes one decoded host packet on endpoint zero or an active bulk endpoint.
+    ///
+    /// # Errors
+    /// Returns a control-device or bulk-endpoint processing error.
+    pub fn handle_packet(
+        &mut self,
+        packet: &UsbPacket,
+    ) -> Result<Option<UsbPacket>, HighSpeedDeviceError> {
+        match &packet.kind {
+            PacketKind::Token {
+                address, endpoint, ..
+            } => {
+                self.pending_transaction = None;
+                if *address != self.address() {
+                    return Ok(None);
+                }
+                if endpoint.get() == 0 {
+                    self.pending_transaction = Some(PendingHighSpeedDeviceTransaction::Control);
+                    let response = self.control.handle_packet(packet)?;
+                    self.refresh_active_bulk_endpoints()?;
+                    Ok(response)
+                } else {
+                    self.pending_transaction = Some(PendingHighSpeedDeviceTransaction::Bulk);
+                    self.bulk.handle_packet(packet).map_err(Into::into)
+                }
+            }
+            PacketKind::Data { .. } | PacketKind::Handshake(HandshakePid::Ack) => {
+                let Some(transaction) = self.pending_transaction.take() else {
+                    return Ok(None);
+                };
+                match transaction {
+                    PendingHighSpeedDeviceTransaction::Control => {
+                        let response = self.control.handle_packet(packet)?;
+                        self.refresh_active_bulk_endpoints()?;
+                        Ok(response)
+                    }
+                    PendingHighSpeedDeviceTransaction::Bulk => {
+                        self.bulk.handle_packet(packet).map_err(Into::into)
+                    }
+                }
+            }
+            PacketKind::Sof(_) | PacketKind::Handshake(_) => {
+                self.pending_transaction = None;
+                Ok(None)
+            }
+        }
+    }
+
+    fn refresh_active_bulk_endpoints(&mut self) -> Result<(), HighSpeedDeviceError> {
+        let state = ActiveHighSpeedConfiguration {
+            address: self.control.address(),
+            configuration: self.control.selected_configuration(),
+            interface_alternates: self.control.interface_alternate_settings().to_vec(),
+        };
+        if self.active_configuration.as_ref() == Some(&state) {
+            return Ok(());
+        }
+        let mut bulk = HighSpeedBulkDevice::new(state.address.get())?;
+        if state.configuration != 0 {
+            let descriptor = self
+                .configuration_descriptors
+                .iter()
+                .find(|descriptor| descriptor.get(5) == Some(&state.configuration))
+                .ok_or(HighSpeedBulkDeviceError::InvalidConfigurationDescriptor)?;
+            bulk.configure_from_configuration_descriptor_with_alternates(
+                descriptor,
+                self.bulk_buffer_capacity,
+                &state.interface_alternates,
+            )?;
+        }
+        self.bulk = bulk;
+        self.active_configuration = Some(state);
+        Ok(())
+    }
+}
+
+impl super::UsbPacketBus for HighSpeedDevice {
+    type Error = HighSpeedDeviceError;
+
+    fn exchange(&mut self, packet: &UsbPacket) -> Result<Option<UsbPacket>, Self::Error> {
+        self.handle_packet(packet)
+    }
+
+    fn bus_reset(&mut self) -> Result<(), Self::Error> {
+        HighSpeedDevice::bus_reset(self)
     }
 }
 
