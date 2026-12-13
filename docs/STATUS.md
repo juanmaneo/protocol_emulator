@@ -34,6 +34,9 @@ Rules are in [coding_rules](../coding_rules/). These do not follow them yet:
 
 - Rust: 38 unit tests in `crates/protocol_emulator/tests/unit/` use `use super::*` and test private items,
   which the rules forbid. They are attached to 19 `src` files with `#[path]`.
-- C++: `systemc/include/pe/efpga.h` uses `.at()`, which can throw `std::out_of_range`.
+- C++: the committed `systemc/include/pe/efpga.h` uses `.at()`, which throws `std::out_of_range`. The
+  uncommitted working copy has none. Other headers use `.at()` with indices from constant bounds
+  (`brick.h`, `bridge.h`, `datapath.h`, `etpu.h`, `machine.h`); whether any can be out of range is not
+  proven.
 - SystemVerilog: `systemverilog/testbench/rtl/tb_protocol_emulator.sv` has no `PASS` line and uses `$finish(0)` on error.
 - Python: `ruff check` reports findings; `mypy` runs only in the dev image.
