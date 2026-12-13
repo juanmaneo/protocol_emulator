@@ -12,6 +12,9 @@ pub mod firmware;
 /// USB 3.2 SuperSpeed symbol coding and link primitives.
 pub mod superspeed;
 
+/// CPU clocks per USB Full-Speed bit slot in the 96 MHz emulator model.
+pub const FULL_SPEED_CLOCKS_PER_BIT: usize = 8;
+
 /// Names the PID for a USB token packet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenPid {
@@ -498,6 +501,42 @@ impl UsbPacket {
     /// Returns a typed error for invalid framing, SYNC, stuffing, PID, packet length or CRC.
     pub fn decode_full_speed_line_states(states: &[LineState]) -> Result<Self, PacketError> {
         Self::decode_packet_line_states(states, false)
+    }
+
+    /// Decodes one full-speed packet from samples taken once per emulator clock.
+    ///
+    /// Samples use normalized J, K and SE0 states, include idle J before the packet, and use exactly
+    /// [`FULL_SPEED_CLOCKS_PER_BIT`] samples per bit slot. The center sample of each slot is used.
+    /// This expects the emulator's aligned clock grid; it does not recover clock phase or model
+    /// receiver tolerance.
+    ///
+    /// # Errors
+    /// Returns [`PacketError::InvalidFraming`] when no packet start or complete EOP is captured, or
+    /// the same packet validation errors as [`Self::decode_full_speed_line_states`].
+    pub fn decode_full_speed_clock_samples(samples: &[LineState]) -> Result<Self, PacketError> {
+        let Some(first_packet_sample) = samples
+            .windows(2)
+            .position(|window| window[0] == LineState::J && window[1] == LineState::K)
+            .map(|index| index + 1)
+        else {
+            return Err(PacketError::InvalidFraming);
+        };
+
+        let mut states = vec![LineState::J];
+        let mut eop_se0_slots = 0_usize;
+        for samples in samples[first_packet_sample..].chunks_exact(FULL_SPEED_CLOCKS_PER_BIT) {
+            let sample = samples[FULL_SPEED_CLOCKS_PER_BIT / 2];
+            states.push(sample);
+            match sample {
+                LineState::Se0 => eop_se0_slots = eop_se0_slots.saturating_add(1),
+                LineState::J if eop_se0_slots >= 2 => {
+                    return Self::decode_full_speed_line_states(&states);
+                }
+                LineState::J | LineState::K => eop_se0_slots = 0,
+            }
+        }
+
+        Err(PacketError::InvalidFraming)
     }
 
     fn decode_packet_line_states(

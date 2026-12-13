@@ -6,7 +6,9 @@ use thiserror::Error;
 
 use crate::isa::{Cond, EncodeError, IMEM_WORDS, Instr};
 
-use super::{DataPid, HandshakePid, LineState, PacketKind, TokenPid, UsbPacket};
+use super::{
+    DataPid, FULL_SPEED_CLOCKS_PER_BIT, HandshakePid, LineState, PacketKind, TokenPid, UsbPacket,
+};
 
 /// Reports why a USB packet cannot be compiled into a CPU program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -51,7 +53,7 @@ pub fn compile_full_speed_packet(packet: &UsbPacket) -> Result<Vec<u16>, Firmwar
     ];
     for (state, slots) in line_runs(&packet.full_speed_line_states()) {
         let cycles = slots
-            .checked_mul(8)
+            .checked_mul(FULL_SPEED_CLOCKS_PER_BIT)
             .and_then(|cycles| cycles.checked_sub(2))
             .filter(|cycles| *cycles <= 0x0fff)
             .ok_or(FirmwareError::DelayOutOfRange { slots })?;

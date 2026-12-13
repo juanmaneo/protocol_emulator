@@ -35,6 +35,20 @@ fn assert_packet_program(packet: UsbPacket) {
     let expected = expected_trace(&packet);
     let actual = run_closed_loop(&words, expected.len(), |_, _| 0);
     assert_eq!(actual, expected, "generated packet waveform differs");
+    let pin_samples = actual
+        .iter()
+        .map(|pins| match pins & 0b11 {
+            0b00 => LineState::Se0,
+            0b01 => LineState::J,
+            0b10 => LineState::K,
+            _ => panic!("USB differential output cannot drive both lines high"),
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        UsbPacket::decode_full_speed_clock_samples(&pin_samples),
+        Ok(packet),
+        "CPU output samples must decode to the source packet"
+    );
 }
 
 #[test]

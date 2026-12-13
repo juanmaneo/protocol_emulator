@@ -7,10 +7,11 @@
 
 use protocol_emulator::usb::{
     Address, BulkTransferError, ControlRequestError, DataPid, DeviceError, Endpoint,
-    EndpointDirection, EndpointError, EndpointTransferType, EnumerationError, FrameNumber,
-    FullSpeedDevice, FullSpeedEndpoint, FullSpeedHost, FullSpeedPacketBus, HandshakePid,
-    HostTransactionResponse, InterruptTransferError, IsochronousTransferError, LineState,
-    SetupPacket, SetupPacketError, StandardRequestError, StartOfFrameError, TokenPid, UsbPacket,
+    EndpointDirection, EndpointError, EndpointTransferType, EnumerationError,
+    FULL_SPEED_CLOCKS_PER_BIT, FrameNumber, FullSpeedDevice, FullSpeedEndpoint, FullSpeedHost,
+    FullSpeedPacketBus, HandshakePid, HostTransactionResponse, InterruptTransferError,
+    IsochronousTransferError, LineState, SetupPacket, SetupPacketError, StandardRequestError,
+    StartOfFrameError, TokenPid, UsbPacket,
 };
 use std::collections::VecDeque;
 use std::error::Error;
@@ -4903,6 +4904,51 @@ fn full_speed_packet_types_round_trip_through_the_public_decoder() {
             "packet must decode to its original fields"
         );
     }
+}
+
+#[test]
+fn full_speed_clock_samples_decode_cycle_expanded_packets() {
+    let packets = [
+        UsbPacket::token(TokenPid::Out, 7, 0).expect("OUT token fields fit"),
+        UsbPacket::sof(0x123).expect("frame number fits"),
+        UsbPacket::data(DataPid::Data1, vec![0xFF; 4]),
+        UsbPacket::handshake(HandshakePid::Ack),
+    ];
+    for packet in packets {
+        let mut samples = vec![LineState::J; FULL_SPEED_CLOCKS_PER_BIT];
+        for state in packet.full_speed_line_states() {
+            samples.extend([state; FULL_SPEED_CLOCKS_PER_BIT]);
+        }
+        samples.extend([LineState::J; FULL_SPEED_CLOCKS_PER_BIT * 2]);
+        assert_eq!(
+            UsbPacket::decode_full_speed_clock_samples(&samples),
+            Ok(packet),
+            "clock samples must decode the packet at the bit-cell centers"
+        );
+    }
+}
+
+#[test]
+fn full_speed_clock_sample_decoder_rejects_missing_start_or_eop() {
+    use protocol_emulator::usb::PacketError;
+
+    assert_eq!(
+        UsbPacket::decode_full_speed_clock_samples(&[LineState::J; 16]),
+        Err(PacketError::InvalidFraming),
+        "idle samples without a sync transition must be rejected"
+    );
+
+    let packet = UsbPacket::handshake(HandshakePid::Ack);
+    let mut samples = Vec::new();
+    for state in packet.full_speed_line_states() {
+        samples.extend([state; FULL_SPEED_CLOCKS_PER_BIT]);
+    }
+    samples.truncate(samples.len() - FULL_SPEED_CLOCKS_PER_BIT);
+    assert_eq!(
+        UsbPacket::decode_full_speed_clock_samples(&samples),
+        Err(PacketError::InvalidFraming),
+        "a packet without its final EOP J slot must be rejected"
+    );
 }
 
 #[test]
