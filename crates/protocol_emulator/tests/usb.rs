@@ -6,10 +6,14 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use protocol_emulator::usb::{
-    Address, DataPid, DeviceError, Endpoint, EndpointDirection, EndpointError, FrameNumber,
-    FullSpeedDevice, FullSpeedEndpoint, FullSpeedHost, HandshakePid, HostTransactionResponse,
-    LineState, SetupPacket, SetupPacketError, TokenPid, UsbPacket,
+    Address, DataPid, DeviceError, Endpoint, EndpointDirection, EndpointError, EnumerationError,
+    FrameNumber, FullSpeedDevice, FullSpeedEndpoint, FullSpeedHost, FullSpeedPacketBus,
+    HandshakePid, HostTransactionResponse, LineState, SetupPacket, SetupPacketError, TokenPid,
+    UsbPacket,
 };
+use std::collections::VecDeque;
+use std::error::Error;
+use std::fmt::{Display, Formatter};
 
 /// Decodes a generated line-state trace to the bytes sent after SYNC, while independently checking
 /// NRZI transitions and removal of stuffed bits.
@@ -107,6 +111,97 @@ fn enumerable_device() -> FullSpeedDevice {
         .configure_descriptors(device_descriptor(), configuration_descriptor())
         .expect("descriptors match the control endpoint");
     device
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ScriptedBusError;
+
+impl Display for ScriptedBusError {
+    fn fmt(&self, formatter: &mut Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("scripted packet bus failure")
+    }
+}
+
+impl Error for ScriptedBusError {}
+
+#[derive(Default)]
+struct ScriptedBus {
+    responses: VecDeque<Result<Option<UsbPacket>, ScriptedBusError>>,
+}
+
+impl ScriptedBus {
+    fn respond(&mut self, response: Option<UsbPacket>) {
+        self.responses.push_back(Ok(response));
+    }
+
+    fn fail(&mut self) {
+        self.responses.push_back(Err(ScriptedBusError));
+    }
+
+    fn setup_acknowledged(&mut self) {
+        self.respond(None);
+        self.respond(Some(UsbPacket::handshake(HandshakePid::Ack)));
+    }
+
+    fn in_data_acknowledged(&mut self, pid: DataPid, payload: Vec<u8>) {
+        self.respond(Some(UsbPacket::data(pid, payload)));
+        self.respond(None);
+    }
+
+    fn status_out_acknowledged(&mut self) {
+        self.respond(None);
+        self.respond(Some(UsbPacket::handshake(HandshakePid::Ack)));
+    }
+
+    fn complete_enumeration(&mut self) {
+        self.complete_enumeration_for(configuration_descriptor());
+    }
+
+    fn complete_enumeration_for(&mut self, configuration: Vec<u8>) {
+        let descriptor = device_descriptor();
+        self.setup_acknowledged();
+        self.in_data_acknowledged(DataPid::Data1, descriptor[..8].to_vec());
+        self.in_data_acknowledged(DataPid::Data1, descriptor[..8].to_vec());
+        self.in_data_acknowledged(DataPid::Data0, descriptor[8..].to_vec());
+        self.status_out_acknowledged();
+
+        self.setup_acknowledged();
+        self.respond(Some(UsbPacket::data(DataPid::Data1, Vec::new())));
+        self.respond(None);
+
+        self.setup_acknowledged();
+        self.in_data_acknowledged(DataPid::Data1, configuration[..8].to_vec());
+        self.in_data_acknowledged(DataPid::Data0, configuration[8..9].to_vec());
+        self.status_out_acknowledged();
+
+        if configuration.len() > 9 {
+            self.setup_acknowledged();
+            for (index, packet) in configuration.chunks(8).enumerate() {
+                let pid = if index % 2 == 0 {
+                    DataPid::Data1
+                } else {
+                    DataPid::Data0
+                };
+                self.in_data_acknowledged(pid, packet.to_vec());
+            }
+            self.status_out_acknowledged();
+        }
+
+        self.setup_acknowledged();
+        self.respond(Some(UsbPacket::data(DataPid::Data1, Vec::new())));
+        self.respond(None);
+    }
+}
+
+impl FullSpeedPacketBus for ScriptedBus {
+    type Error = ScriptedBusError;
+
+    fn exchange(&mut self, _packet: &UsbPacket) -> Result<Option<UsbPacket>, Self::Error> {
+        match self.responses.pop_front() {
+            Some(response) => response,
+            None => Err(ScriptedBusError),
+        }
+    }
 }
 
 fn send_setup(
@@ -341,6 +436,233 @@ fn packet_level_host_classifies_out_of_speed_responses() {
     assert_eq!(
         host.accept_in_response(address, endpoint, UsbPacket::sof(0).expect("frame fits")),
         HostTransactionResponse::Unexpected(UsbPacket::sof(0).expect("frame fits"))
+    );
+}
+
+#[test]
+fn packet_level_host_enumerates_single_configuration_device() {
+    let mut device = enumerable_device();
+    let mut host = FullSpeedHost::new();
+    let address = Address::new(5).expect("assigned address fits");
+    let enumerated = host
+        .enumerate(&mut device, address)
+        .expect("standard enumeration completes");
+    assert_eq!(enumerated.address(), address);
+    assert_eq!(enumerated.device_descriptor(), device_descriptor());
+    assert_eq!(
+        enumerated.configuration_descriptor(),
+        configuration_descriptor()
+    );
+    assert_eq!(device.address(), address);
+}
+
+#[test]
+fn packet_bus_host_enumerates_descriptors_and_suppresses_duplicate_in_data() {
+    let mut bus = ScriptedBus::default();
+    bus.complete_enumeration();
+    let mut host = FullSpeedHost::new();
+    let address = Address::new(5).expect("assigned address fits");
+
+    let enumerated = host
+        .enumerate(&mut bus, address)
+        .expect("scripted standard enumeration completes");
+
+    assert_eq!(enumerated.address(), address);
+    assert_eq!(enumerated.device_descriptor(), device_descriptor());
+    assert_eq!(
+        enumerated.configuration_descriptor(),
+        configuration_descriptor()
+    );
+    assert!(bus.responses.is_empty());
+}
+
+#[test]
+fn packet_bus_host_accepts_a_configuration_descriptor_without_interfaces() {
+    let configuration = vec![9, 2, 9, 0, 0, 1, 0, 0x80, 50];
+    let mut bus = ScriptedBus::default();
+    bus.complete_enumeration_for(configuration.clone());
+    let mut host = FullSpeedHost::new();
+    let address = Address::new(5).expect("assigned address fits");
+
+    let enumerated = host
+        .enumerate(&mut bus, address)
+        .expect("nine-byte configuration completes enumeration");
+
+    assert_eq!(enumerated.configuration_descriptor(), configuration);
+    assert!(bus.responses.is_empty());
+}
+
+#[test]
+fn packet_bus_enumeration_rejects_invalid_packets_at_each_control_stage() {
+    let address = Address::new(5).expect("assigned address fits");
+    let mut host = FullSpeedHost::new();
+
+    let mut setup_data = ScriptedBus::default();
+    setup_data.respond(None);
+    setup_data.respond(Some(UsbPacket::data(DataPid::Data0, vec![0])));
+    assert_eq!(
+        host.enumerate(&mut setup_data, address),
+        Err(EnumerationError::UnexpectedResponse(
+            HostTransactionResponse::Unexpected(UsbPacket::data(DataPid::Data0, vec![0]))
+        ))
+    );
+
+    let mut descriptor_in = ScriptedBus::default();
+    descriptor_in.setup_acknowledged();
+    descriptor_in.respond(Some(UsbPacket::handshake(HandshakePid::Ack)));
+    assert_eq!(
+        host.enumerate(&mut descriptor_in, address),
+        Err(EnumerationError::UnexpectedResponse(
+            HostTransactionResponse::Unexpected(UsbPacket::handshake(HandshakePid::Ack))
+        ))
+    );
+
+    let mut in_ack = ScriptedBus::default();
+    in_ack.setup_acknowledged();
+    in_ack.respond(Some(UsbPacket::data(
+        DataPid::Data1,
+        device_descriptor().to_vec(),
+    )));
+    in_ack.respond(Some(UsbPacket::handshake(HandshakePid::Ack)));
+    assert_eq!(
+        host.enumerate(&mut in_ack, address),
+        Err(EnumerationError::UnexpectedResponse(
+            HostTransactionResponse::Unexpected(UsbPacket::handshake(HandshakePid::Ack))
+        ))
+    );
+
+    let mut out_token = ScriptedBus::default();
+    out_token.setup_acknowledged();
+    out_token.in_data_acknowledged(DataPid::Data1, device_descriptor().to_vec());
+    out_token.respond(Some(UsbPacket::handshake(HandshakePid::Nak)));
+    assert_eq!(
+        host.enumerate(&mut out_token, address),
+        Err(EnumerationError::UnexpectedResponse(
+            HostTransactionResponse::Unexpected(UsbPacket::handshake(HandshakePid::Nak))
+        ))
+    );
+
+    let mut nonempty_status = ScriptedBus::default();
+    nonempty_status.setup_acknowledged();
+    nonempty_status.in_data_acknowledged(DataPid::Data1, device_descriptor().to_vec());
+    nonempty_status.status_out_acknowledged();
+    nonempty_status.setup_acknowledged();
+    nonempty_status.in_data_acknowledged(DataPid::Data1, vec![1]);
+    assert_eq!(
+        host.enumerate(&mut nonempty_status, address),
+        Err(EnumerationError::UnexpectedResponse(
+            HostTransactionResponse::Data(vec![1])
+        ))
+    );
+}
+
+#[test]
+fn packet_bus_enumeration_rejects_malformed_descriptor_lengths() {
+    let address = Address::new(5).expect("assigned address fits");
+    for (payload, actual) in [(Vec::new(), 0), (vec![0; 19], 19)] {
+        let mut bus = ScriptedBus::default();
+        bus.setup_acknowledged();
+        bus.in_data_acknowledged(DataPid::Data1, payload);
+        let mut host = FullSpeedHost::new();
+        assert_eq!(
+            host.enumerate(&mut bus, address),
+            Err(EnumerationError::DescriptorLengthMismatch {
+                expected: 18,
+                actual,
+            })
+        );
+    }
+
+    let mut short_configuration = ScriptedBus::default();
+    short_configuration.setup_acknowledged();
+    short_configuration.in_data_acknowledged(DataPid::Data1, device_descriptor().to_vec());
+    short_configuration.status_out_acknowledged();
+    short_configuration.setup_acknowledged();
+    short_configuration.in_data_acknowledged(DataPid::Data1, Vec::new());
+    short_configuration.setup_acknowledged();
+    let invalid_configuration = vec![9, 2, 8, 0, 1, 1, 0, 0x80, 50];
+    short_configuration.in_data_acknowledged(DataPid::Data1, invalid_configuration);
+    short_configuration.status_out_acknowledged();
+    let mut host = FullSpeedHost::new();
+    assert_eq!(
+        host.enumerate(&mut short_configuration, address),
+        Err(EnumerationError::DescriptorLengthMismatch {
+            expected: 9,
+            actual: 8,
+        })
+    );
+}
+
+#[test]
+fn packet_bus_enumeration_reports_unexpected_responses_and_transport_errors() {
+    let address = Address::new(5).expect("assigned address fits");
+    let mut host = FullSpeedHost::new();
+    let mut no_response = ScriptedBus::default();
+    no_response.respond(None);
+    no_response.respond(None);
+    assert_eq!(
+        host.enumerate(&mut no_response, address),
+        Err(EnumerationError::UnexpectedResponse(
+            HostTransactionResponse::NoResponse
+        ))
+    );
+
+    let mut nak = ScriptedBus::default();
+    nak.respond(None);
+    nak.respond(Some(UsbPacket::handshake(HandshakePid::Nak)));
+    assert_eq!(
+        host.enumerate(&mut nak, address),
+        Err(EnumerationError::UnexpectedResponse(
+            HostTransactionResponse::Nak
+        ))
+    );
+
+    let mut stall = ScriptedBus::default();
+    stall.respond(None);
+    stall.respond(Some(UsbPacket::handshake(HandshakePid::Stall)));
+    assert_eq!(
+        host.enumerate(&mut stall, address),
+        Err(EnumerationError::UnexpectedResponse(
+            HostTransactionResponse::Stall
+        ))
+    );
+
+    let mut unexpected = ScriptedBus::default();
+    unexpected.respond(Some(UsbPacket::handshake(HandshakePid::Ack)));
+    assert_eq!(
+        host.enumerate(&mut unexpected, address),
+        Err(EnumerationError::UnexpectedResponse(
+            HostTransactionResponse::Unexpected(UsbPacket::handshake(HandshakePid::Ack))
+        ))
+    );
+
+    let mut transport_error = ScriptedBus::default();
+    transport_error.fail();
+    assert_eq!(
+        host.enumerate(&mut transport_error, address),
+        Err(EnumerationError::Bus(ScriptedBusError))
+    );
+}
+
+#[test]
+fn packet_level_host_rejects_zero_address_and_stalled_enumeration() {
+    let mut device = enumerable_device();
+    let mut host = FullSpeedHost::new();
+    assert_eq!(
+        host.enumerate(&mut device, Address::new(0).expect("address fits")),
+        Err(EnumerationError::AssignedAddressIsZero)
+    );
+
+    let mut unconfigured_device =
+        FullSpeedDevice::new(Address::new(0).expect("default address fits"));
+    assert_eq!(
+        host.enumerate(
+            &mut unconfigured_device,
+            Address::new(5).expect("address fits")
+        ),
+        Err(EnumerationError::UnexpectedResponse(
+            HostTransactionResponse::Stall
+        ))
     );
 }
 

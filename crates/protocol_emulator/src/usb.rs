@@ -917,6 +917,7 @@ struct ConfiguredEndpoint {
 enum PendingOut {
     Data(Endpoint),
     Setup(Endpoint),
+    Ignore,
 }
 
 #[derive(Clone, Copy)]
@@ -942,6 +943,8 @@ const DESCRIPTOR_DEVICE: u8 = 1;
 const DESCRIPTOR_CONFIGURATION: u8 = 2;
 const DEVICE_DESCRIPTOR_LENGTH: usize = 18;
 const CONFIGURATION_DESCRIPTOR_LENGTH: usize = 9;
+const DEVICE_DESCRIPTOR_LENGTH_U16: u16 = DEVICE_DESCRIPTOR_LENGTH as u16;
+const CONFIGURATION_DESCRIPTOR_LENGTH_U16: u16 = CONFIGURATION_DESCRIPTOR_LENGTH as u16;
 const REQUEST_TYPE_STANDARD_DEVICE_IN: u8 = 0x80;
 const REQUEST_TYPE_STANDARD_DEVICE_OUT: u8 = 0x00;
 
@@ -1134,7 +1137,7 @@ impl FullSpeedDevice {
             } => self.handle_token(*pid, *address, *endpoint),
             PacketKind::Data { pid, payload } => self
                 .handle_out_data(*pid, payload)
-                .map(|handshake| Some(UsbPacket::handshake(handshake))),
+                .map(|handshake| handshake.map(UsbPacket::handshake)),
             PacketKind::Handshake(pid) => self.handle_host_handshake(*pid).map(|()| None),
             PacketKind::Sof(_) => {
                 self.pending_out = None;
@@ -1152,12 +1155,14 @@ impl FullSpeedDevice {
     ) -> Result<Option<UsbPacket>, DeviceError> {
         match pid {
             TokenPid::Out => {
-                self.begin_out_transaction(address, number, false);
+                if !self.begin_out_transaction(address, number, false) {
+                    self.pending_out = Some(PendingOut::Ignore);
+                }
                 Ok(None)
             }
             TokenPid::Setup => {
                 if address != self.address {
-                    self.pending_out = None;
+                    self.pending_out = Some(PendingOut::Ignore);
                     self.pending_in = None;
                     return Ok(None);
                 }
@@ -1216,14 +1221,17 @@ impl FullSpeedDevice {
         &mut self,
         pid: DataPid,
         payload: &[u8],
-    ) -> Result<HandshakePid, DeviceError> {
+    ) -> Result<Option<HandshakePid>, DeviceError> {
         let pending = self
             .pending_out
             .take()
             .ok_or(DeviceError::UnexpectedPacketSequence)?;
         match pending {
-            PendingOut::Setup(number) => self.handle_setup_data(number, pid, payload),
-            PendingOut::Data(number) => self.handle_regular_out_data(number, pid, payload),
+            PendingOut::Data(number) => {
+                self.handle_regular_out_data(number, pid, payload).map(Some)
+            }
+            PendingOut::Setup(number) => self.handle_setup_data(number, pid, payload).map(Some),
+            PendingOut::Ignore => Ok(None),
         }
     }
 
@@ -1467,6 +1475,36 @@ impl FullSpeedDevice {
     }
 }
 
+/// Exchanges one decoded host packet with a full-speed device and returns its response packet.
+pub trait FullSpeedPacketBus {
+    /// Reports failures from the packet transport or device model.
+    type Error: std::error::Error + 'static;
+
+    /// Sends one host packet; `None` means the device did not respond.
+    ///
+    /// # Errors
+    /// Returns a transport or device-model error if the exchange fails.
+    fn exchange(&mut self, packet: &UsbPacket) -> Result<Option<UsbPacket>, Self::Error>;
+}
+
+impl FullSpeedPacketBus for FullSpeedDevice {
+    type Error = DeviceError;
+
+    fn exchange(&mut self, packet: &UsbPacket) -> Result<Option<UsbPacket>, Self::Error> {
+        self.handle_packet(packet)
+    }
+}
+
+const fn token_packet(pid: TokenPid, address: Address, endpoint: Endpoint) -> UsbPacket {
+    UsbPacket {
+        kind: PacketKind::Token {
+            pid,
+            address,
+            endpoint,
+        },
+    }
+}
+
 /// Reports the outcome of one packet-level full-speed host transaction.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -1487,6 +1525,49 @@ pub enum HostTransactionResponse {
     Unexpected(UsbPacket),
 }
 
+/// Reports a failed standard enumeration exchange.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum EnumerationError<E: std::error::Error + 'static> {
+    /// The requested address must be nonzero.
+    #[error("USB enumeration requires a nonzero assigned address")]
+    AssignedAddressIsZero,
+    /// The host received no response, NAK, STALL or an unexpected packet during enumeration.
+    #[error("USB enumeration received an unexpected response: {0:?}")]
+    UnexpectedResponse(HostTransactionResponse),
+    /// A descriptor transfer ended early or returned more bytes than requested.
+    #[error("USB descriptor length mismatch: expected {expected} bytes, received {actual}")]
+    DescriptorLengthMismatch { expected: usize, actual: usize },
+    /// A packet transport exchange failed.
+    #[error(transparent)]
+    Bus(#[from] E),
+}
+
+/// Holds the descriptors and assigned address discovered during single-configuration enumeration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnumeratedDevice {
+    address: Address,
+    device_descriptor: Vec<u8>,
+    configuration_descriptor: Vec<u8>,
+}
+
+impl EnumeratedDevice {
+    /// Returns the address assigned by the host.
+    pub const fn address(&self) -> Address {
+        self.address
+    }
+
+    /// Returns the device descriptor read during enumeration.
+    pub fn device_descriptor(&self) -> &[u8] {
+        &self.device_descriptor
+    }
+
+    /// Returns the single configuration descriptor read during enumeration.
+    pub fn configuration_descriptor(&self) -> &[u8] {
+        &self.configuration_descriptor
+    }
+}
+
 #[derive(Clone, Copy)]
 struct HostEndpointToggles {
     next_out: DataToggle,
@@ -1502,10 +1583,10 @@ impl Default for HostEndpointToggles {
     }
 }
 
-/// Runs packet-level full-speed host transactions against one [`FullSpeedDevice`].
+/// Runs packet-level full-speed host transactions over a [`FullSpeedPacketBus`].
 ///
-/// It maintains DATA toggles, ACKs received IN packets and pairs OUT/SETUP tokens with data. It does
-/// not model bus timing, retries, polling schedules or transfer-level error recovery.
+/// It maintains DATA toggles, ACKs received IN packets, suppresses duplicates, and can enumerate a
+/// single-configuration device. It does not model bus timing, retries, polling schedules or class requests.
 #[derive(Default)]
 pub struct FullSpeedHost {
     toggles: HashMap<(Address, Endpoint), HostEndpointToggles>,
@@ -1517,24 +1598,168 @@ impl FullSpeedHost {
         Self::default()
     }
 
+    /// Enumerates one device with a single configuration at the supplied nonzero address.
+    ///
+    /// The host reads the device and configuration descriptors, assigns the address, and selects
+    /// the configuration. String descriptors, multiple configurations and class requests are not
+    /// performed.
+    ///
+    /// # Errors
+    /// Returns [`EnumerationError::AssignedAddressIsZero`] for address zero,
+    /// [`EnumerationError::UnexpectedResponse`] if a control stage does not complete,
+    /// [`EnumerationError::DescriptorLengthMismatch`] for malformed transfer lengths, or
+    /// [`EnumerationError::Bus`] if the packet transport fails.
+    pub fn enumerate<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        assigned_address: Address,
+    ) -> Result<EnumeratedDevice, EnumerationError<B::Error>> {
+        if assigned_address.get() == 0 {
+            return Err(EnumerationError::AssignedAddressIsZero);
+        }
+        let default_address = Address(0);
+        let endpoint_zero = CONTROL_ENDPOINT;
+        let device_descriptor = self.read_control_descriptor(
+            bus,
+            default_address,
+            u16::from_le_bytes([0, DESCRIPTOR_DEVICE]),
+            DEVICE_DESCRIPTOR_LENGTH_U16,
+        )?;
+
+        Self::expect_acknowledgement(self.send_setup(
+            bus,
+            default_address,
+            SetupPacket::new(
+                REQUEST_TYPE_STANDARD_DEVICE_OUT,
+                REQUEST_SET_ADDRESS,
+                u16::from(assigned_address.get()),
+                0,
+                0,
+            ),
+        )?)?;
+        Self::expect_zero_length_status(self.receive_in(bus, default_address, endpoint_zero)?)?;
+
+        let configuration_header = self.read_control_descriptor(
+            bus,
+            assigned_address,
+            u16::from_le_bytes([0, DESCRIPTOR_CONFIGURATION]),
+            CONFIGURATION_DESCRIPTOR_LENGTH_U16,
+        )?;
+        let total_length = u16::from_le_bytes([configuration_header[2], configuration_header[3]]);
+        if usize::from(total_length) < CONFIGURATION_DESCRIPTOR_LENGTH {
+            return Err(EnumerationError::DescriptorLengthMismatch {
+                expected: CONFIGURATION_DESCRIPTOR_LENGTH,
+                actual: usize::from(total_length),
+            });
+        }
+        let configuration_descriptor =
+            if usize::from(total_length) == CONFIGURATION_DESCRIPTOR_LENGTH {
+                configuration_header
+            } else {
+                self.read_control_descriptor(
+                    bus,
+                    assigned_address,
+                    u16::from_le_bytes([0, DESCRIPTOR_CONFIGURATION]),
+                    total_length,
+                )?
+            };
+        let configuration_value = u16::from(configuration_descriptor[5]);
+        Self::expect_acknowledgement(self.send_setup(
+            bus,
+            assigned_address,
+            SetupPacket::new(
+                REQUEST_TYPE_STANDARD_DEVICE_OUT,
+                REQUEST_SET_CONFIGURATION,
+                configuration_value,
+                0,
+                0,
+            ),
+        )?)?;
+        Self::expect_zero_length_status(self.receive_in(bus, assigned_address, endpoint_zero)?)?;
+
+        Ok(EnumeratedDevice {
+            address: assigned_address,
+            device_descriptor,
+            configuration_descriptor,
+        })
+    }
+
+    fn read_control_descriptor<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        value: u16,
+        length: u16,
+    ) -> Result<Vec<u8>, EnumerationError<B::Error>> {
+        let request = SetupPacket::new(
+            REQUEST_TYPE_STANDARD_DEVICE_IN,
+            REQUEST_GET_DESCRIPTOR,
+            value,
+            0,
+            length,
+        );
+        let response = self.send_setup(bus, address, request)?;
+        Self::expect_acknowledgement(response)?;
+        let expected_length = usize::from(length);
+        let mut descriptor = Vec::new();
+        while descriptor.len() < expected_length {
+            match self.receive_in(bus, address, CONTROL_ENDPOINT)? {
+                HostTransactionResponse::Data(payload) => {
+                    let actual_length = descriptor.len() + payload.len();
+                    if payload.is_empty() || actual_length > expected_length {
+                        return Err(EnumerationError::DescriptorLengthMismatch {
+                            expected: expected_length,
+                            actual: actual_length,
+                        });
+                    }
+                    descriptor.extend(payload);
+                }
+                HostTransactionResponse::DuplicateData => {}
+                response => return Err(EnumerationError::UnexpectedResponse(response)),
+            }
+        }
+        Self::expect_acknowledgement(self.send_out(bus, address, CONTROL_ENDPOINT, Vec::new())?)?;
+        Ok(descriptor)
+    }
+
+    fn expect_acknowledgement<E: std::error::Error + 'static>(
+        response: HostTransactionResponse,
+    ) -> Result<(), EnumerationError<E>> {
+        if response == HostTransactionResponse::Acknowledged {
+            Ok(())
+        } else {
+            Err(EnumerationError::UnexpectedResponse(response))
+        }
+    }
+
+    fn expect_zero_length_status<E: std::error::Error + 'static>(
+        response: HostTransactionResponse,
+    ) -> Result<(), EnumerationError<E>> {
+        match response {
+            HostTransactionResponse::Data(payload) if payload.is_empty() => Ok(()),
+            response => Err(EnumerationError::UnexpectedResponse(response)),
+        }
+    }
+
     /// Sends a SETUP token and its eight-byte DATA0 request to endpoint zero.
     ///
     /// An ACK resets the host's endpoint-zero DATA toggles to DATA1 for the control transfer.
     ///
     /// # Errors
-    /// Returns [`DeviceError`] if the device model rejects the packet sequence.
-    pub fn send_setup(
+    /// Returns the packet-bus error if an exchange fails.
+    pub fn send_setup<B: FullSpeedPacketBus>(
         &mut self,
-        device: &mut FullSpeedDevice,
+        bus: &mut B,
         address: Address,
         request: SetupPacket,
-    ) -> Result<HostTransactionResponse, DeviceError> {
-        if !device.begin_out_transaction(address, CONTROL_ENDPOINT, true) {
-            return Ok(HostTransactionResponse::NoResponse);
+    ) -> Result<HostTransactionResponse, B::Error> {
+        let setup_token = token_packet(TokenPid::Setup, address, CONTROL_ENDPOINT);
+        if let Some(response) = bus.exchange(&setup_token)? {
+            return Ok(HostTransactionResponse::Unexpected(response));
         }
-        let setup_bytes = request.to_bytes();
-        let response = device.handle_out_data(DataPid::Data0, &setup_bytes)?;
-        let result = self.accept_out_response(address, CONTROL_ENDPOINT, response);
+        let setup_data = UsbPacket::data(DataPid::Data0, request.to_bytes().to_vec());
+        let result =
+            self.accept_out_packet_response(address, CONTROL_ENDPOINT, bus.exchange(&setup_data)?);
         if result == HostTransactionResponse::Acknowledged {
             let toggles = self.toggles.entry((address, CONTROL_ENDPOINT)).or_default();
             toggles.next_out = DataToggle::One;
@@ -1548,21 +1773,22 @@ impl FullSpeedHost {
     /// The host advances its DATA toggle only after ACK; NAK, STALL and no response retain it.
     ///
     /// # Errors
-    /// Returns [`DeviceError`] if the device model rejects the packet sequence or payload.
-    pub fn send_out(
+    /// Returns the packet-bus error if an exchange fails.
+    pub fn send_out<B: FullSpeedPacketBus>(
         &mut self,
-        device: &mut FullSpeedDevice,
+        bus: &mut B,
         address: Address,
         endpoint: Endpoint,
         payload: Vec<u8>,
-    ) -> Result<HostTransactionResponse, DeviceError> {
-        if !device.begin_out_transaction(address, endpoint, false) {
-            return Ok(HostTransactionResponse::NoResponse);
+    ) -> Result<HostTransactionResponse, B::Error> {
+        let out_token = token_packet(TokenPid::Out, address, endpoint);
+        if let Some(response) = bus.exchange(&out_token)? {
+            return Ok(HostTransactionResponse::Unexpected(response));
         }
         let key = (address, endpoint);
         let pid = self.toggles.entry(key).or_default().next_out.pid();
-        let handshake = device.handle_out_data(pid, &payload)?;
-        Ok(self.accept_out_response(address, endpoint, handshake))
+        let data = UsbPacket::data(pid, payload);
+        Ok(self.accept_out_packet_response(address, endpoint, bus.exchange(&data)?))
     }
 
     /// Sends an IN token, accepts a new data packet, and returns NAK/STALL/no-response outcomes.
@@ -1571,14 +1797,15 @@ impl FullSpeedHost {
     /// and not delivered to the caller.
     ///
     /// # Errors
-    /// Returns [`DeviceError`] if the device model rejects the packet sequence.
-    pub fn receive_in(
+    /// Returns the packet-bus error if an exchange fails.
+    pub fn receive_in<B: FullSpeedPacketBus>(
         &mut self,
-        device: &mut FullSpeedDevice,
+        bus: &mut B,
         address: Address,
         endpoint: Endpoint,
-    ) -> Result<HostTransactionResponse, DeviceError> {
-        let Some(response) = device.begin_in_transaction(address, endpoint)? else {
+    ) -> Result<HostTransactionResponse, B::Error> {
+        let in_token = token_packet(TokenPid::In, address, endpoint);
+        let Some(response) = bus.exchange(&in_token)? else {
             return Ok(HostTransactionResponse::NoResponse);
         };
         let outcome = self.accept_in_response(address, endpoint, response);
@@ -1586,9 +1813,27 @@ impl FullSpeedHost {
             &outcome,
             HostTransactionResponse::Data(_) | HostTransactionResponse::DuplicateData
         ) {
-            device.handle_host_handshake(HandshakePid::Ack)?;
+            let acknowledgement = UsbPacket::handshake(HandshakePid::Ack);
+            if let Some(response) = bus.exchange(&acknowledgement)? {
+                return Ok(HostTransactionResponse::Unexpected(response));
+            }
         }
         Ok(outcome)
+    }
+
+    fn accept_out_packet_response(
+        &mut self,
+        address: Address,
+        endpoint: Endpoint,
+        response: Option<UsbPacket>,
+    ) -> HostTransactionResponse {
+        match response.map(|packet| packet.kind) {
+            None => HostTransactionResponse::NoResponse,
+            Some(PacketKind::Handshake(handshake)) => {
+                self.accept_out_response(address, endpoint, handshake)
+            }
+            Some(kind) => HostTransactionResponse::Unexpected(UsbPacket { kind }),
+        }
     }
 
     /// Processes an OUT-stage handshake received from the bus.
@@ -1616,8 +1861,8 @@ impl FullSpeedHost {
 
     /// Processes a decoded IN response from the bus and updates the expected DATA toggle.
     ///
-    /// The caller must send an ACK after `Data` or `DuplicateData`; [`Self::receive_in`] does that
-    /// automatically when used with the in-process device model.
+    /// The caller must send an ACK after `Data` or `DuplicateData`; [`Self::receive_in`] sends it
+    /// automatically through the packet bus.
     pub fn accept_in_response(
         &mut self,
         address: Address,
