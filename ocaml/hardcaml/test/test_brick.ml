@@ -143,13 +143,14 @@ let start_config () =
   config
 
 (* Returns the configuration that wires one eFPGA as a serial link: bit_in, shift and go come from
-   ext_in bits 0 to 2, and busy and rsp_bit go to ext_out bits 0 and 1. *)
+   ext_in bits 0 to 2, and busy and rsp_bit go to ext_out bits 2 and 1. Bit 0 stays low so the
+   serial client's busy signal does not start the eTPU. *)
 let serial_config () =
   let config = Efpga.empty_config () in
   Efpga.route_int config ~output:0 ~line:1;
   Efpga.route_int config ~output:1 ~line:2;
   Efpga.route_int config ~output:2 ~line:3;
-  Efpga.route_ext config ~output:0 ~line:13;
+  Efpga.route_ext config ~output:2 ~line:13;
   Efpga.route_ext config ~output:1 ~line:14;
   config
 
@@ -168,7 +169,7 @@ let send_command brick cmd =
 
 let wait_idle brick =
   let rec go busy =
-    if Machine.ext_out brick land 1 = 0 then busy
+    if Machine.ext_out brick land 4 = 0 then busy
     else if busy = 100 then begin
       fail "serial client stays busy" "100 clocks";
       busy
@@ -724,7 +725,7 @@ let serial_go_held_high_starts_one_command () =
   Machine.set_ext_in brick go_in;
   let busy = ref 0 in
   for _i = 1 to 15 do
-    if Machine.ext_out brick land 1 = 1 then incr busy;
+    if Machine.ext_out brick land 4 <> 0 then incr busy;
     Machine.step brick
   done;
   check_int "go held high starts one command" ~expected:3 !busy;
@@ -737,7 +738,7 @@ let serial_client_waits_for_the_grant_when_the_cpu_wins () =
      clock, and the load is then stored, so the value it read is checked as well. *)
   let contended = ref false in
   for delay = 190 to 209 do
-    let brick = brick_with [| dly delay; ld 1 32; st 1 40; jmp 3 |] in
+    let brick = brick_with [| dly delay; ld 1 0; st 1 8; jmp 3 |] in
     Machine.set_sram brick ~word:0 0x5678;
     Machine.set_sram brick ~word:1 0x1234;
     Machine.load_config brick (serial_config ());
