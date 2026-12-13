@@ -1305,6 +1305,111 @@ fn device_retries_in_data_until_host_ack_then_toggles() {
 }
 
 #[test]
+fn string_descriptors_encode_utf16_language_ids_and_requested_prefixes() {
+    let mut device = enumerable_device();
+    device
+        .configure_string_descriptors(0x0409, vec!["é🦀".to_owned()])
+        .expect("UTF-16 string descriptors fit");
+    let default_address = Address::new(0).expect("default address fits");
+    let control_endpoint = Endpoint::new(0).expect("control endpoint fits");
+    let mut host = FullSpeedHost::new();
+
+    assert_eq!(
+        host.send_setup(
+            &mut device,
+            default_address,
+            SetupPacket::new(0x80, 6, 0x0300, 0, 4),
+        ),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        host.receive_in(&mut device, default_address, control_endpoint),
+        Ok(HostTransactionResponse::Data(vec![4, 3, 0x09, 0x04]))
+    );
+    assert_eq!(
+        host.send_out(&mut device, default_address, control_endpoint, Vec::new()),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+
+    assert_eq!(
+        host.send_setup(
+            &mut device,
+            default_address,
+            SetupPacket::new(0x80, 6, 0x0301, 0x0409, 8),
+        ),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        host.receive_in(&mut device, default_address, control_endpoint),
+        Ok(HostTransactionResponse::Data(vec![
+            8, 3, 0xe9, 0, 0x3e, 0xd8, 0x80, 0xdd,
+        ]))
+    );
+    assert_eq!(
+        host.send_out(&mut device, default_address, control_endpoint, Vec::new()),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+
+    assert_eq!(
+        host.send_setup(
+            &mut device,
+            default_address,
+            SetupPacket::new(0x80, 6, 0x0301, 0x0409, 4),
+        ),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        host.receive_in(&mut device, default_address, control_endpoint),
+        Ok(HostTransactionResponse::Data(vec![8, 3, 0xe9, 0]))
+    );
+    assert_eq!(
+        host.send_out(&mut device, default_address, control_endpoint, Vec::new()),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+}
+
+#[test]
+fn string_descriptors_stall_for_unknown_indices_and_language_ids() {
+    let mut device = enumerable_device();
+    device
+        .configure_string_descriptors(0x0409, vec!["Matriochki".to_owned()])
+        .expect("string descriptor fits");
+    let default_address = Address::new(0).expect("default address fits");
+    let control_endpoint = Endpoint::new(0).expect("control endpoint fits");
+    let mut host = FullSpeedHost::new();
+
+    for (descriptor_index, language_id) in [(1, 0x0411), (2, 0x0409)] {
+        assert_eq!(
+            host.send_setup(
+                &mut device,
+                default_address,
+                SetupPacket::new(0x80, 6, 0x0300 | descriptor_index, language_id, 16,),
+            ),
+            Ok(HostTransactionResponse::Acknowledged)
+        );
+        assert_eq!(
+            host.receive_in(&mut device, default_address, control_endpoint),
+            Ok(HostTransactionResponse::Stall),
+            "unsupported string index or language should stall"
+        );
+    }
+}
+
+#[test]
+fn string_descriptor_configuration_rejects_unrepresentable_counts_and_lengths() {
+    let mut device = enumerable_device();
+    assert_eq!(
+        device.configure_string_descriptors(0x0409, vec!["a".repeat(127)]),
+        Err(DeviceError::StringDescriptorTooLong { utf16_units: 127 })
+    );
+    let too_many_strings = (0..=u8::MAX).map(|_| String::new()).collect();
+    assert_eq!(
+        device.configure_string_descriptors(0x0409, too_many_strings),
+        Err(DeviceError::TooManyStringDescriptors { count: 256 })
+    );
+}
+
+#[test]
 fn get_configuration_descriptor_sends_data1_then_toggles_and_terminates_with_zlp() {
     let mut device = enumerable_device();
     let endpoint = Endpoint::new(0).expect("control endpoint fits");

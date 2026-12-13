@@ -914,6 +914,12 @@ pub enum DeviceError {
     /// The supplied configuration descriptor has an invalid header or total length.
     #[error("USB configuration descriptor is invalid")]
     InvalidConfigurationDescriptor,
+    /// A configured string descriptor exceeds the one-byte USB descriptor length field.
+    #[error("USB string descriptor has {utf16_units} UTF-16 code units; maximum is 126")]
+    StringDescriptorTooLong { utf16_units: usize },
+    /// More string descriptors were supplied than can be addressed by an 8-bit descriptor index.
+    #[error("{count} USB string descriptors supplied; maximum is 255")]
+    TooManyStringDescriptors { count: usize },
     /// A setup-request payload could not be decoded.
     #[error(transparent)]
     SetupPacket(#[from] SetupPacketError),
@@ -925,6 +931,11 @@ pub enum DeviceError {
 struct ConfiguredEndpoint {
     number: Endpoint,
     endpoint: FullSpeedEndpoint,
+}
+
+struct StringDescriptorSet {
+    language_id: u16,
+    descriptors: Vec<Vec<u8>>,
 }
 
 #[derive(Clone, Copy)]
@@ -967,6 +978,9 @@ const REQUEST_SET_CONFIGURATION: u8 = 9;
 const FEATURE_ENDPOINT_HALT: u16 = 0;
 const DESCRIPTOR_DEVICE: u8 = 1;
 const DESCRIPTOR_CONFIGURATION: u8 = 2;
+const DESCRIPTOR_STRING: u8 = 3;
+const STRING_DESCRIPTOR_HEADER_LENGTH: usize = 2;
+const MAX_STRING_DESCRIPTOR_INDEX: usize = u8::MAX as usize;
 const DEVICE_DESCRIPTOR_LENGTH: usize = 18;
 const CONFIGURATION_DESCRIPTOR_LENGTH: usize = 9;
 const DEVICE_DESCRIPTOR_LENGTH_U16: u16 = DEVICE_DESCRIPTOR_LENGTH as u16;
@@ -975,6 +989,21 @@ const REQUEST_TYPE_STANDARD_DEVICE_IN: u8 = 0x80;
 const REQUEST_TYPE_STANDARD_DEVICE_OUT: u8 = 0x00;
 const REQUEST_TYPE_STANDARD_ENDPOINT_IN: u8 = 0x82;
 const REQUEST_TYPE_STANDARD_ENDPOINT_OUT: u8 = 0x02;
+
+fn encode_string_descriptor(value: &str) -> Result<Vec<u8>, DeviceError> {
+    let code_units: Vec<u16> = value.encode_utf16().collect();
+    let length = STRING_DESCRIPTOR_HEADER_LENGTH + code_units.len() * 2;
+    let descriptor_length =
+        u8::try_from(length).map_err(|_| DeviceError::StringDescriptorTooLong {
+            utf16_units: code_units.len(),
+        })?;
+    let mut descriptor = Vec::with_capacity(length);
+    descriptor.extend([descriptor_length, DESCRIPTOR_STRING]);
+    for code_unit in code_units {
+        descriptor.extend_from_slice(&code_unit.to_le_bytes());
+    }
+    Ok(descriptor)
+}
 
 const fn endpoint_address(index: u16) -> Option<(Endpoint, EndpointDirection)> {
     if index & 0xff70 != 0 {
@@ -993,9 +1022,10 @@ const fn endpoint_address(index: u16) -> Option<(Endpoint, EndpointDirection)> {
 ///
 /// OUT and SETUP tokens are paired with the following DATA packet. IN tokens return queued endpoint
 /// data or NAK/STALL, and a later host ACK retires the pending IN packet. It serves one configured
-/// device descriptor and one configuration descriptor, plus SET_ADDRESS and configuration requests.
-/// An unaddressed token gets no response. Endpoint status, halt-feature requests and packet-level
-/// bus-reset state changes are modeled; reset signaling/timing, strings and class requests are not.
+/// device descriptor, one configuration descriptor and one string-descriptor language set, plus
+/// standard address and configuration requests. An unaddressed token gets no response. Endpoint
+/// status, halt-feature requests and packet-level bus-reset state changes are modeled; reset
+/// signaling/timing and class requests are not.
 pub struct FullSpeedDevice {
     address: Address,
     endpoints: Vec<ConfiguredEndpoint>,
@@ -1003,6 +1033,7 @@ pub struct FullSpeedDevice {
     pending_in: Option<Endpoint>,
     device_descriptor: Option<[u8; 18]>,
     configuration_descriptor: Option<Vec<u8>>,
+    string_descriptors: Option<StringDescriptorSet>,
     configuration: u8,
     control_transfer: ControlTransferState,
 }
@@ -1017,6 +1048,7 @@ impl FullSpeedDevice {
             pending_in: None,
             device_descriptor: None,
             configuration_descriptor: None,
+            string_descriptors: None,
             configuration: 0,
             control_transfer: ControlTransferState::Idle,
         }
@@ -1107,6 +1139,36 @@ impl FullSpeedDevice {
         }
         self.device_descriptor = Some(device_descriptor);
         self.configuration_descriptor = Some(configuration_descriptor);
+        Ok(())
+    }
+
+    /// Configures one language ID and its indexed USB string descriptors.
+    ///
+    /// `strings[0]` is descriptor index 1; descriptor index 0 is generated as the language-ID
+    /// descriptor. Text is encoded as UTF-16LE. Calling this method replaces the current language
+    /// and string descriptors.
+    ///
+    /// # Errors
+    /// Returns [`DeviceError::TooManyStringDescriptors`] for more than 255 strings, or
+    /// [`DeviceError::StringDescriptorTooLong`] when a string cannot fit the USB length field.
+    pub fn configure_string_descriptors(
+        &mut self,
+        language_id: u16,
+        strings: Vec<String>,
+    ) -> Result<(), DeviceError> {
+        if strings.len() > MAX_STRING_DESCRIPTOR_INDEX {
+            return Err(DeviceError::TooManyStringDescriptors {
+                count: strings.len(),
+            });
+        }
+        let descriptors = strings
+            .iter()
+            .map(|string| encode_string_descriptor(string))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.string_descriptors = Some(StringDescriptorSet {
+            language_id,
+            descriptors,
+        });
         Ok(())
     }
 
@@ -1387,6 +1449,9 @@ impl FullSpeedDevice {
                 let descriptor = match (value[1], value[0], request.index()) {
                     (DESCRIPTOR_DEVICE, 0, 0) => self.device_descriptor.map(|bytes| bytes.to_vec()),
                     (DESCRIPTOR_CONFIGURATION, 0, 0) => self.configuration_descriptor.clone(),
+                    (DESCRIPTOR_STRING, index, language_id) => {
+                        self.string_descriptor(index, language_id)
+                    }
                     _ => None,
                 };
                 if let Some(bytes) = descriptor {
@@ -1568,6 +1633,20 @@ impl FullSpeedDevice {
             ControlTransferState::Idle | ControlTransferState::StatusOut => {}
         }
         Ok(())
+    }
+
+    fn string_descriptor(&self, index: u8, language_id: u16) -> Option<Vec<u8>> {
+        let configured = self.string_descriptors.as_ref()?;
+        if index == 0 {
+            return (language_id == 0).then(|| {
+                let language_bytes = configured.language_id.to_le_bytes();
+                vec![4, DESCRIPTOR_STRING, language_bytes[0], language_bytes[1]]
+            });
+        }
+        if language_id != configured.language_id {
+            return None;
+        }
+        configured.descriptors.get(usize::from(index - 1)).cloned()
     }
 
     fn endpoint(
