@@ -1000,12 +1000,26 @@ impl HighSpeedInterruptInDevice {
         endpoint_number: u8,
         buffer_capacity: usize,
     ) -> Result<Self, HighSpeedInterruptInDeviceError> {
+        Self::with_maximum_packet_size(
+            address,
+            endpoint_number,
+            buffer_capacity,
+            HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE,
+        )
+    }
+
+    fn with_maximum_packet_size(
+        address: u8,
+        endpoint_number: u8,
+        buffer_capacity: usize,
+        maximum_packet_size: usize,
+    ) -> Result<Self, HighSpeedInterruptInDeviceError> {
         Ok(Self {
             device: HighSpeedBulkInDevice::with_maximum_packet_size(
                 address,
                 endpoint_number,
                 buffer_capacity,
-                HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE,
+                maximum_packet_size,
             )?,
         })
     }
@@ -1545,11 +1559,16 @@ pub enum HighSpeedBulkDeviceError {
         direction: EndpointDirection,
     },
     /// No endpoint with this number and direction is configured.
-    #[error("High-Speed bulk endpoint {endpoint} {direction:?} is not configured")]
+    #[error("High-Speed endpoint {endpoint} {direction:?} is not configured")]
     EndpointNotConfigured {
         endpoint: u8,
         direction: EndpointDirection,
     },
+    /// The selected High-Speed interrupt IN endpoint requests multiple transactions per microframe.
+    #[error(
+        "High-Speed interrupt IN endpoint {endpoint} requires unsupported high-bandwidth transactions"
+    )]
+    UnsupportedHighBandwidthInterrupt { endpoint: u8 },
     /// An OUT endpoint rejected its configuration or packet sequence.
     #[error(transparent)]
     OutEndpoint(#[from] HighSpeedBulkOutDeviceError),
@@ -1568,13 +1587,19 @@ enum ConfiguredHighSpeedBulkEndpoint {
         number: Endpoint,
         device: HighSpeedBulkInDevice,
     },
+    InterruptIn {
+        number: Endpoint,
+        device: HighSpeedInterruptInDevice,
+    },
 }
 
 impl ConfiguredHighSpeedBulkEndpoint {
     fn matches(&self, endpoint: Endpoint, direction: EndpointDirection) -> bool {
         match self {
             Self::Out { number, .. } => *number == endpoint && direction == EndpointDirection::Out,
-            Self::In { number, .. } => *number == endpoint && direction == EndpointDirection::In,
+            Self::In { number, .. } | Self::InterruptIn { number, .. } => {
+                *number == endpoint && direction == EndpointDirection::In
+            }
         }
     }
 }
@@ -1586,11 +1611,12 @@ enum PendingBulkDeviceTransaction {
     In(Endpoint),
 }
 
-/// Routes packet-level High-Speed bulk traffic for a device with multiple IN and OUT endpoints.
+/// Routes packet-level High-Speed bulk and interrupt IN traffic for one device.
 ///
-/// Each endpoint owns its queue and DATA toggle. Endpoints can be configured directly or selected
-/// from the default alternate settings of a High-Speed configuration descriptor. Enumeration and
-/// control transfers are outside this model.
+/// Each endpoint owns its queue and DATA toggle. Bulk endpoints support IN and OUT; interrupt
+/// endpoints are supported for IN only. Endpoints can be configured directly or selected from the
+/// active alternate settings of a High-Speed configuration descriptor. Enumeration and control
+/// transfers are outside this model.
 #[derive(Debug)]
 pub struct HighSpeedBulkDevice {
     address: Address,
@@ -1611,11 +1637,13 @@ impl HighSpeedBulkDevice {
         })
     }
 
-    /// Configures bulk endpoints declared by a selected High-Speed configuration descriptor.
+    /// Configures supported endpoints declared by a selected High-Speed configuration descriptor.
     ///
-    /// Only alternate setting zero is active after configuration. Non-bulk endpoints are validated
-    /// but not modeled. Every declared bulk endpoint must have a 512-byte maximum packet size. This
-    /// replaces all currently configured endpoints and resets their queues, toggles and halt states.
+    /// Only alternate setting zero is active after configuration. Bulk IN/OUT and interrupt IN
+    /// endpoints are modeled; isochronous and interrupt OUT endpoints are validated but not modeled.
+    /// Bulk endpoints require a 512-byte maximum packet size. Interrupt IN endpoints must use one
+    /// transaction per microframe and may carry up to 1024 bytes. This replaces all configured
+    /// endpoints and resets their queues, toggles and halt states.
     ///
     /// # Errors
     /// Returns [`HighSpeedBulkDeviceError::InvalidConfigurationDescriptor`] for a malformed
@@ -1633,11 +1661,12 @@ impl HighSpeedBulkDevice {
         )
     }
 
-    /// Configures bulk endpoints from a descriptor and the selected interface alternate settings.
+    /// Configures supported endpoints from a descriptor and selected interface alternate settings.
     ///
     /// Each pair is `(interface_number, alternate_setting)`. Interfaces omitted from the slice use
-    /// alternate setting zero. This replaces all current endpoints and resets their queues, toggles
-    /// and halt states. Non-bulk endpoints are validated but not modeled.
+    /// alternate setting zero. Bulk IN/OUT and interrupt IN endpoints are modeled; isochronous and
+    /// interrupt OUT endpoints are validated but not modeled. This replaces all configured endpoints
+    /// and resets their queues, toggles and halt states.
     ///
     /// # Errors
     /// Returns [`HighSpeedBulkDeviceError::InvalidConfigurationDescriptor`] for malformed
@@ -1677,29 +1706,55 @@ impl HighSpeedBulkDevice {
                 .map_or(0, |(_, alternate)| *alternate);
             interface.alternate_setting() == selected_alternate
         }) {
-            for endpoint in interface
-                .endpoints()
-                .iter()
-                .filter(|endpoint| endpoint.transfer_type() == EndpointTransferType::Bulk)
-            {
+            for endpoint in interface.endpoints().iter().filter(|endpoint| {
+                endpoint.transfer_type() == EndpointTransferType::Bulk
+                    || (endpoint.transfer_type() == EndpointTransferType::Interrupt
+                        && endpoint.direction() == EndpointDirection::In)
+            }) {
                 let number = endpoint.endpoint();
-                let configured = match endpoint.direction() {
-                    EndpointDirection::Out => ConfiguredHighSpeedBulkEndpoint::Out {
-                        number,
-                        device: HighSpeedBulkOutDevice::new(
-                            self.address.get(),
-                            number.get(),
-                            buffer_capacity,
-                        )?,
-                    },
-                    EndpointDirection::In => ConfiguredHighSpeedBulkEndpoint::In {
-                        number,
-                        device: HighSpeedBulkInDevice::new(
-                            self.address.get(),
-                            number.get(),
-                            buffer_capacity,
-                        )?,
-                    },
+                let configured = match (endpoint.transfer_type(), endpoint.direction()) {
+                    (EndpointTransferType::Bulk, EndpointDirection::Out) => {
+                        ConfiguredHighSpeedBulkEndpoint::Out {
+                            number,
+                            device: HighSpeedBulkOutDevice::new(
+                                self.address.get(),
+                                number.get(),
+                                buffer_capacity,
+                            )?,
+                        }
+                    }
+                    (EndpointTransferType::Bulk, EndpointDirection::In) => {
+                        ConfiguredHighSpeedBulkEndpoint::In {
+                            number,
+                            device: HighSpeedBulkInDevice::new(
+                                self.address.get(),
+                                number.get(),
+                                buffer_capacity,
+                            )?,
+                        }
+                    }
+                    (EndpointTransferType::Interrupt, EndpointDirection::In) => {
+                        let encoded_packet_size = endpoint.maximum_packet_size();
+                        let transaction_multiplier = (encoded_packet_size >> 11) & 0x03;
+                        if transaction_multiplier != 0 {
+                            return Err(
+                                HighSpeedBulkDeviceError::UnsupportedHighBandwidthInterrupt {
+                                    endpoint: number.get(),
+                                },
+                            );
+                        }
+                        ConfiguredHighSpeedBulkEndpoint::InterruptIn {
+                            number,
+                            device: HighSpeedInterruptInDevice::with_maximum_packet_size(
+                                self.address.get(),
+                                number.get(),
+                                buffer_capacity,
+                                usize::from(encoded_packet_size & 0x07ff),
+                            )?,
+                        }
+                    }
+                    (EndpointTransferType::Interrupt, EndpointDirection::Out)
+                    | (EndpointTransferType::Isochronous, _) => continue,
                 };
                 endpoints.push(configured);
             }
@@ -1777,7 +1832,7 @@ impl HighSpeedBulkDevice {
     /// Returns [`HighSpeedBulkDeviceError::Packet`] for an endpoint above 15,
     /// [`HighSpeedBulkDeviceError::EndpointNotConfigured`] when the IN endpoint is absent, or
     /// [`HighSpeedBulkDeviceError::InEndpoint`] when its packet queue is full or the payload exceeds
-    /// 512 bytes.
+    /// that endpoint's maximum packet size.
     pub fn enqueue_in_payload(
         &mut self,
         endpoint_number: u8,
@@ -1786,6 +1841,10 @@ impl HighSpeedBulkDevice {
         let endpoint = Endpoint::new(endpoint_number)?;
         match self.endpoint_mut(endpoint, EndpointDirection::In) {
             Some(ConfiguredHighSpeedBulkEndpoint::In { device, .. }) => {
+                device.enqueue_payload(payload)?;
+                Ok(())
+            }
+            Some(ConfiguredHighSpeedBulkEndpoint::InterruptIn { device, .. }) => {
                 device.enqueue_payload(payload)?;
                 Ok(())
             }
@@ -1843,6 +1902,9 @@ impl HighSpeedBulkDevice {
             Some(ConfiguredHighSpeedBulkEndpoint::In { device, .. }) => {
                 device.set_halted(halted);
             }
+            Some(ConfiguredHighSpeedBulkEndpoint::InterruptIn { device, .. }) => {
+                device.set_halted(halted);
+            }
             None => {
                 return Err(HighSpeedBulkDeviceError::EndpointNotConfigured {
                     endpoint: endpoint_number,
@@ -1856,7 +1918,7 @@ impl HighSpeedBulkDevice {
         Ok(())
     }
 
-    /// Returns the number of configured bulk endpoints.
+    /// Returns the number of configured bulk and interrupt IN/OUT endpoints.
     pub fn endpoint_count(&self) -> usize {
         self.endpoints.len()
     }
@@ -1895,12 +1957,19 @@ impl HighSpeedBulkDevice {
                         Ok(response)
                     }
                     TokenPid::In => {
-                        let Some(ConfiguredHighSpeedBulkEndpoint::In { device, .. }) =
-                            self.endpoint_mut(*endpoint, EndpointDirection::In)
+                        let Some(configured) = self.endpoint_mut(*endpoint, EndpointDirection::In)
                         else {
                             return Ok(None);
                         };
-                        let response = device.handle_packet(packet)?;
+                        let response = match configured {
+                            ConfiguredHighSpeedBulkEndpoint::In { device, .. } => {
+                                device.handle_packet(packet)?
+                            }
+                            ConfiguredHighSpeedBulkEndpoint::InterruptIn { device, .. } => {
+                                device.handle_packet(packet)?
+                            }
+                            ConfiguredHighSpeedBulkEndpoint::Out { .. } => return Ok(None),
+                        };
                         if matches!(
                             response.as_ref().map(|response| &response.kind),
                             Some(PacketKind::Data { .. })
@@ -1948,6 +2017,9 @@ impl HighSpeedBulkDevice {
                             Some(ConfiguredHighSpeedBulkEndpoint::In { device, .. }) => {
                                 device.handle_packet(packet).map_err(Into::into)
                             }
+                            Some(ConfiguredHighSpeedBulkEndpoint::InterruptIn {
+                                device, ..
+                            }) => device.handle_packet(packet).map_err(Into::into),
                             _ => Ok(None),
                         }
                     }
@@ -2386,7 +2458,8 @@ impl HighSpeedDevice {
                 ConfiguredHighSpeedBulkEndpoint::Out { number, .. } => {
                     (*number, EndpointDirection::Out)
                 }
-                ConfiguredHighSpeedBulkEndpoint::In { number, .. } => {
+                ConfiguredHighSpeedBulkEndpoint::In { number, .. }
+                | ConfiguredHighSpeedBulkEndpoint::InterruptIn { number, .. } => {
                     (*number, EndpointDirection::In)
                 }
             })

@@ -64,6 +64,31 @@ fn high_speed_bulk_configuration() -> Vec<u8> {
     )
 }
 
+fn high_speed_interrupt_configuration(maximum_packet_size: u16) -> Vec<u8> {
+    let [packet_size_low, packet_size_high] = maximum_packet_size.to_le_bytes();
+    configuration_with_descriptors(
+        1,
+        &[
+            9,
+            4,
+            0,
+            0,
+            1,
+            0xff,
+            0,
+            0,
+            0,
+            7,
+            5,
+            0x81,
+            3,
+            packet_size_low,
+            packet_size_high,
+            4,
+        ],
+    )
+}
+
 #[test]
 fn endpoint_requires_at_least_one_receive_buffer_slot() {
     assert_eq!(
@@ -1800,6 +1825,124 @@ fn composite_device_rejects_invalid_high_speed_descriptor_configuration_atomical
         device.enqueue_in_payload(3, &[0x33]),
         Ok(()),
         "the old endpoint remains usable after a rejected reconfiguration"
+    );
+}
+
+#[test]
+fn composite_device_configures_interrupt_in_packet_size_and_rejects_high_bandwidth() {
+    let mut device = HighSpeedBulkDevice::new(7).expect("valid device address");
+    device
+        .configure_from_configuration_descriptor(&high_speed_interrupt_configuration(64), 1)
+        .expect("one-transaction interrupt IN endpoint is supported");
+    assert_eq!(device.endpoint_count(), 1);
+    assert_eq!(device.enqueue_in_payload(1, &[0x5A; 64]), Ok(()));
+    assert_eq!(
+        device.enqueue_in_payload(1, &[0xA5; 65]),
+        Err(HighSpeedBulkDeviceError::InEndpoint(
+            protocol_emulator::usb::high_speed::HighSpeedBulkInDeviceError::Endpoint(
+                HighSpeedInEndpointError::PayloadTooLarge {
+                    length: 65,
+                    maximum: 64,
+                }
+            )
+        )),
+        "the descriptor payload limit bounds queued packets"
+    );
+
+    assert_eq!(
+        device.configure_from_configuration_descriptor(
+            &high_speed_interrupt_configuration(0x0840),
+            1,
+        ),
+        Err(HighSpeedBulkDeviceError::UnsupportedHighBandwidthInterrupt { endpoint: 1 }),
+        "two transactions per microframe are rejected rather than mis-modeled"
+    );
+    assert_eq!(device.endpoint_count(), 1);
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(data(DataPid::Data0, vec![0x5A; 64]))),
+        "failed high-bandwidth configuration leaves the previous endpoint intact"
+    );
+}
+
+#[test]
+fn high_speed_device_enumerates_routes_and_halts_interrupt_in_endpoint() {
+    let mut device = HighSpeedDevice::new(0, 1).expect("valid address and queue capacity");
+    device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_interrupt_configuration(1024),
+        )
+        .expect("valid High-Speed interrupt descriptors");
+    let mut host = HighSpeedHost::new();
+    let address = Address::new(7).expect("assigned address fits");
+    host.enumerate(&mut device, address)
+        .expect("High-Speed device enumerates");
+    assert_eq!(device.endpoint_count(), 1);
+
+    device
+        .enqueue_in_payload(1, &[0x5A; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE])
+        .expect("the active endpoint accepts its 1024-byte maximum");
+    assert!(matches!(
+        device.enqueue_in_payload(1, &[0xA5; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE + 1]),
+        Err(HighSpeedDeviceError::Bulk(
+            HighSpeedBulkDeviceError::InEndpoint(
+                protocol_emulator::usb::high_speed::HighSpeedBulkInDeviceError::Endpoint(
+                    HighSpeedInEndpointError::PayloadTooLarge { length, maximum }
+                )
+            )
+        )) if length == HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE + 1
+            && maximum == HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE
+    ));
+
+    let mut interrupt_host = HighSpeedInterruptInHost::new(7, 1)
+        .expect("valid interrupt endpoint on the enumerated device");
+    let poll = interrupt_host.poll().expect("first interrupt poll starts");
+    let response = device
+        .handle_packet(&poll)
+        .expect("interrupt IN token is routed")
+        .expect("queued interrupt payload gets a data response");
+    assert_eq!(
+        response,
+        data(
+            DataPid::Data0,
+            vec![0x5A; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE]
+        )
+    );
+    let progress = interrupt_host
+        .handle_response(&response)
+        .expect("the host accepts DATA0");
+    let acknowledgement = match progress {
+        HighSpeedInterruptInHostProgress::Data {
+            acknowledgement, ..
+        } => acknowledgement,
+        other => panic!("expected interrupt payload, got {other:?}"),
+    };
+    assert_eq!(device.handle_packet(&acknowledgement), Ok(None));
+
+    let endpoint = Endpoint::new(1).expect("endpoint number fits");
+    host.set_endpoint_halt(&mut device, address, endpoint, EndpointDirection::In)
+        .expect("control request halts the interrupt endpoint");
+    let poll = interrupt_host.poll().expect("poll starts after halt");
+    assert_eq!(
+        device.handle_packet(&poll),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall)))
+    );
+    assert_eq!(
+        interrupt_host.handle_response(&UsbPacket::handshake(HandshakePid::Stall)),
+        Err(HighSpeedInterruptInHostError::Stalled)
+    );
+
+    host.clear_endpoint_halt(&mut device, address, endpoint, EndpointDirection::In)
+        .expect("control request clears the interrupt endpoint halt");
+    interrupt_host.reset_data_toggle();
+    device
+        .enqueue_in_payload(1, &[0xA5])
+        .expect("cleared interrupt endpoint accepts another packet");
+    let poll = interrupt_host.poll().expect("poll starts after clear halt");
+    assert_eq!(
+        device.handle_packet(&poll),
+        Ok(Some(data(DataPid::Data0, vec![0xA5])))
     );
 }
 
