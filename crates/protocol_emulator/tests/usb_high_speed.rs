@@ -17,7 +17,9 @@ use protocol_emulator::usb::high_speed::{
     HighSpeedControlDeviceError, HighSpeedDevice, HighSpeedDeviceError, HighSpeedHost,
     HighSpeedInEndpointError, HighSpeedInterruptInDevice, HighSpeedInterruptInDeviceError,
     HighSpeedInterruptInEndpoint, HighSpeedInterruptInHost, HighSpeedInterruptInHostError,
-    HighSpeedInterruptInHostProgress,
+    HighSpeedInterruptInHostProgress, HighSpeedInterruptOutDevice, HighSpeedInterruptOutEndpoint,
+    HighSpeedInterruptOutError, HighSpeedInterruptOutHost, HighSpeedInterruptOutHostError,
+    HighSpeedInterruptOutHostProgress,
 };
 use protocol_emulator::usb::{
     Address, DataPid, Endpoint, EndpointDirection, EndpointTransferType, EnumerationError,
@@ -64,7 +66,7 @@ fn high_speed_bulk_configuration() -> Vec<u8> {
     )
 }
 
-fn high_speed_interrupt_configuration(maximum_packet_size: u16) -> Vec<u8> {
+fn high_speed_interrupt_configuration(endpoint_address: u8, maximum_packet_size: u16) -> Vec<u8> {
     let [packet_size_low, packet_size_high] = maximum_packet_size.to_le_bytes();
     configuration_with_descriptors(
         1,
@@ -80,7 +82,7 @@ fn high_speed_interrupt_configuration(maximum_packet_size: u16) -> Vec<u8> {
             0,
             7,
             5,
-            0x81,
+            endpoint_address,
             3,
             packet_size_low,
             packet_size_high,
@@ -1832,7 +1834,7 @@ fn composite_device_rejects_invalid_high_speed_descriptor_configuration_atomical
 fn composite_device_configures_interrupt_in_packet_size_and_rejects_high_bandwidth() {
     let mut device = HighSpeedBulkDevice::new(7).expect("valid device address");
     device
-        .configure_from_configuration_descriptor(&high_speed_interrupt_configuration(64), 1)
+        .configure_from_configuration_descriptor(&high_speed_interrupt_configuration(0x81, 64), 1)
         .expect("one-transaction interrupt IN endpoint is supported");
     assert_eq!(device.endpoint_count(), 1);
     assert_eq!(device.enqueue_in_payload(1, &[0x5A; 64]), Ok(()));
@@ -1851,7 +1853,7 @@ fn composite_device_configures_interrupt_in_packet_size_and_rejects_high_bandwid
 
     assert_eq!(
         device.configure_from_configuration_descriptor(
-            &high_speed_interrupt_configuration(0x0840),
+            &high_speed_interrupt_configuration(0x81, 0x0840),
             1,
         ),
         Err(HighSpeedBulkDeviceError::UnsupportedHighBandwidthInterrupt { endpoint: 1 }),
@@ -1863,6 +1865,218 @@ fn composite_device_configures_interrupt_in_packet_size_and_rejects_high_bandwid
         Ok(Some(data(DataPid::Data0, vec![0x5A; 64]))),
         "failed high-bandwidth configuration leaves the previous endpoint intact"
     );
+
+    let mut out_device = HighSpeedBulkDevice::new(7).expect("valid device address");
+    out_device
+        .configure_from_configuration_descriptor(&high_speed_interrupt_configuration(0x01, 64), 1)
+        .expect("one-transaction interrupt OUT endpoint is supported");
+    assert_eq!(
+        out_device.handle_packet(&token(TokenPid::Out, 7, 1)),
+        Ok(None)
+    );
+    assert_eq!(
+        out_device.handle_packet(&data(DataPid::Data0, vec![0xA5; 65])),
+        Err(HighSpeedBulkDeviceError::OutEndpoint(
+            HighSpeedBulkOutDeviceError::Endpoint(HighSpeedBulkOutError::PayloadTooLarge {
+                length: 65,
+                maximum: 64,
+            })
+        )),
+        "the OUT runtime enforces the descriptor packet size"
+    );
+    assert_eq!(
+        out_device.configure_from_configuration_descriptor(
+            &high_speed_interrupt_configuration(0x01, 0x0840),
+            1,
+        ),
+        Err(HighSpeedBulkDeviceError::UnsupportedHighBandwidthInterrupt { endpoint: 1 }),
+        "interrupt OUT rejects multiple transactions per microframe"
+    );
+    assert_eq!(out_device.endpoint_count(), 1);
+}
+
+#[test]
+fn interrupt_out_endpoint_and_host_follow_single_packet_scheduling_opportunities() {
+    let mut device =
+        HighSpeedInterruptOutDevice::new(7, 3, 1).expect("valid interrupt OUT device endpoint");
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Ping, 7, 3)),
+        Ok(None),
+        "interrupt OUT ignores bulk PING flow control"
+    );
+    assert_eq!(device.handle_packet(&token(TokenPid::Out, 7, 3)), Ok(None));
+    assert_eq!(
+        device.handle_packet(&data(
+            DataPid::Data0,
+            vec![0xA5; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE],
+        )),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    assert_eq!(
+        device.pop_received_payload(),
+        Some(vec![0xA5; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE])
+    );
+
+    let mut endpoint = HighSpeedInterruptOutEndpoint::new(1).expect("one receive slot is valid");
+    assert_eq!(endpoint.expected_data_pid(), DataPid::Data0);
+    assert_eq!(
+        endpoint.receive_data_packet(&data(
+            DataPid::Data0,
+            vec![0xA5; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE],
+        )),
+        Ok(HandshakePid::Ack),
+        "interrupt OUT ACKs an accepted packet even when it fills the queue"
+    );
+    assert_eq!(
+        endpoint.receive_data_packet(&data(DataPid::Data1, vec![0x5A])),
+        Ok(HandshakePid::Nak),
+        "a full receive queue NAKs the next scheduled packet"
+    );
+    assert_eq!(endpoint.expected_data_pid(), DataPid::Data1);
+    assert_eq!(endpoint.buffered_packet_count(), 1);
+    assert_eq!(
+        endpoint.pop_received_payload(),
+        Some(vec![0xA5; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE])
+    );
+    assert_eq!(
+        endpoint.receive_data_packet(&data(
+            DataPid::Data1,
+            vec![0; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE + 1],
+        )),
+        Err(HighSpeedInterruptOutError::PayloadTooLarge {
+            length: HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE + 1,
+            maximum: HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE,
+        })
+    );
+
+    let mut host = HighSpeedInterruptOutHost::new(7, 3).expect("valid interrupt endpoint");
+    assert_eq!(host.expected_data_pid(), DataPid::Data0);
+    assert_eq!(
+        host.start_transfer(vec![0; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE + 1]),
+        Err(HighSpeedInterruptOutHostError::PayloadTooLarge {
+            length: HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE + 1,
+            maximum: HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE,
+        })
+    );
+    assert_eq!(
+        host.start_transfer(vec![0x11; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE]),
+        Ok(vec![
+            token(TokenPid::Out, 7, 3),
+            data(
+                DataPid::Data0,
+                vec![0x11; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE]
+            ),
+        ])
+    );
+    assert_eq!(
+        host.start_transfer(vec![]),
+        Err(HighSpeedInterruptOutHostError::TransferInProgress)
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Ok(HighSpeedInterruptOutHostProgress::NoBuffer)
+    );
+    assert_eq!(host.expected_data_pid(), DataPid::Data0);
+    assert_eq!(
+        host.start_transfer(vec![]),
+        Ok(vec![
+            token(TokenPid::Out, 7, 3),
+            data(DataPid::Data0, vec![]),
+        ]),
+        "a later scheduled attempt retries the same DATA toggle"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(HighSpeedInterruptOutHostProgress::Accepted)
+    );
+    assert_eq!(host.expected_data_pid(), DataPid::Data1);
+    assert_eq!(
+        host.start_transfer(vec![0x22]),
+        Ok(vec![
+            token(TokenPid::Out, 7, 3),
+            data(DataPid::Data1, vec![0x22]),
+        ])
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Stall)),
+        Err(HighSpeedInterruptOutHostError::Stalled)
+    );
+    host.reset_data_toggle();
+    assert_eq!(host.expected_data_pid(), DataPid::Data0);
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Ack)),
+        Err(HighSpeedInterruptOutHostError::NoTransferInProgress)
+    );
+}
+
+#[test]
+fn high_speed_device_enumerates_routes_and_halts_interrupt_out_endpoint() {
+    let mut device = HighSpeedDevice::new(0, 1).expect("valid address and queue capacity");
+    device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_interrupt_configuration(0x01, 1024),
+        )
+        .expect("valid High-Speed interrupt OUT descriptors");
+    let mut host = HighSpeedHost::new();
+    let address = Address::new(7).expect("assigned address fits");
+    host.enumerate(&mut device, address)
+        .expect("High-Speed device enumerates");
+    assert_eq!(device.endpoint_count(), 1);
+
+    let mut interrupt_host = HighSpeedInterruptOutHost::new(7, 1)
+        .expect("valid interrupt OUT endpoint on the enumerated device");
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Ping, 7, 1)),
+        Ok(None),
+        "interrupt OUT does not use bulk PING flow control"
+    );
+    let packets = interrupt_host
+        .start_transfer(vec![0x5A; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE])
+        .expect("the host starts one periodic transaction");
+    assert_eq!(device.handle_packet(&packets[0]), Ok(None));
+    let response = device
+        .handle_packet(&packets[1])
+        .expect("interrupt OUT payload is routed")
+        .expect("the device responds to DATA");
+    assert_eq!(response, UsbPacket::handshake(HandshakePid::Ack));
+    assert_eq!(
+        interrupt_host.handle_response(&response),
+        Ok(HighSpeedInterruptOutHostProgress::Accepted)
+    );
+    assert_eq!(
+        device.pop_received_payload(1),
+        Ok(Some(vec![0x5A; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE]))
+    );
+
+    let endpoint = Endpoint::new(1).expect("endpoint number fits");
+    host.set_endpoint_halt(&mut device, address, endpoint, EndpointDirection::Out)
+        .expect("control request halts the interrupt endpoint");
+    let packets = interrupt_host
+        .start_transfer(vec![0xA5])
+        .expect("the next scheduling opportunity starts");
+    assert_eq!(device.handle_packet(&packets[0]), Ok(None));
+    assert_eq!(
+        device.handle_packet(&packets[1]),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall)))
+    );
+    assert_eq!(
+        interrupt_host.handle_response(&UsbPacket::handshake(HandshakePid::Stall)),
+        Err(HighSpeedInterruptOutHostError::Stalled)
+    );
+
+    host.clear_endpoint_halt(&mut device, address, endpoint, EndpointDirection::Out)
+        .expect("control request clears the interrupt endpoint halt");
+    interrupt_host.reset_data_toggle();
+    let packets = interrupt_host
+        .start_transfer(vec![0xA5])
+        .expect("the cleared endpoint accepts another transaction");
+    assert_eq!(packets[1], data(DataPid::Data0, vec![0xA5]));
+    assert_eq!(device.handle_packet(&packets[0]), Ok(None));
+    assert_eq!(
+        device.handle_packet(&packets[1]),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
 }
 
 #[test]
@@ -1871,7 +2085,7 @@ fn high_speed_device_enumerates_routes_and_halts_interrupt_in_endpoint() {
     device
         .configure_descriptors(
             high_speed_device_descriptor(),
-            high_speed_interrupt_configuration(1024),
+            high_speed_interrupt_configuration(0x81, 1024),
         )
         .expect("valid High-Speed interrupt descriptors");
     let mut host = HighSpeedHost::new();
