@@ -43,7 +43,7 @@ for how to run the flow.
 ## Protocols
 
 - Full-Speed packet-level host/device support includes bulk multi-packet transfers, and the Rust decoder accepts clock-aligned pin samples. Generated CPU programs still only send fixed packets when their unrolled image fits 64 words; runtime-variable CPU firmware, clock recovery and CPU-side packet reception remain open. SOF cadence and electrical timing/compliance are not modeled.
-- USB 2.0 High-Speed has packet-level bulk OUT endpoint flow control and a one-endpoint device handler for OUT/DATA pairing and PING. Enumeration, descriptors, multi-endpoint configuration, host transfer/retry management, timing, chirp negotiation and PHY behavior remain unimplemented. USB 3.x/USB4 software contains coding primitives, not complete links: ordered-set handling, link training/state, physical signaling, USB4 routing and USB3/PCIe/DisplayPort tunneling remain open. These paths do not run at line rate on the 96 MHz CPU ([protocols](protocols.md)).
+- USB 2.0 High-Speed has packet-level bulk OUT flow control, a one-endpoint device handler and a host transfer manager for 512-byte segmentation, DATA toggles, NAK retransmission and PING/NYET flow control. Enumeration, descriptors, multi-endpoint configuration, retry limits, timing, chirp negotiation and PHY behavior remain unimplemented. USB 3.x/USB4 software contains coding primitives, not complete links: ordered-set handling, link training/state, physical signaling, USB4 routing and USB3/PCIe/DisplayPort tunneling remain open. These paths do not run at line rate on the 96 MHz CPU ([protocols](protocols.md)).
 - ULPI/eFPGA feasibility and the brick's clock/floorplan targets need re-evaluation against the current architecture.
 
 ## Multi-brick

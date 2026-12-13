@@ -1,10 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! Packet-level USB 2.0 High-Speed bulk OUT endpoint flow control.
+//! Packet-level USB 2.0 High-Speed bulk OUT transfers and endpoint flow control.
 //!
 //! The endpoint model tracks DATA toggles and a finite receive buffer; the device model routes one
-//! configured address/endpoint and pairs OUT tokens with DATA packets. This module does not model
-//! enumeration, endpoint descriptors, host retries, packet timing, or the High-Speed PHY.
+//! configured address/endpoint and pairs OUT tokens with DATA packets. The host model segments
+//! transfers and handles ACK, NAK, NYET, PING and STALL responses. These models do not implement
+//! enumeration, endpoint descriptors, retry limits, packet timing, or the High-Speed PHY.
 
 use std::collections::VecDeque;
 
@@ -347,5 +348,229 @@ impl HighSpeedBulkOutDevice {
     /// Sets the endpoint's halted state; clearing a halt resets its DATA toggle to DATA0.
     pub const fn set_halted(&mut self, halted: bool) {
         self.endpoint.set_halted(halted);
+    }
+}
+
+/// Reports invalid configuration or an invalid response while managing a High-Speed bulk OUT transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum HighSpeedBulkOutHostError {
+    /// The configured USB address or endpoint number is outside its token field width.
+    #[error(transparent)]
+    Packet(#[from] PacketError),
+    /// A transfer was started while another transfer was waiting for a response.
+    #[error("a High-Speed bulk OUT transfer is already active")]
+    TransferInProgress,
+    /// A response arrived when no transfer was active.
+    #[error("no High-Speed bulk OUT transfer is active")]
+    NoTransferInProgress,
+    /// A non-handshake packet was supplied as the device response.
+    #[error("expected a High-Speed handshake response")]
+    UnexpectedPacket,
+    /// The handshake is not valid in the current transfer phase.
+    #[error("handshake {0:?} is not valid in the current High-Speed bulk OUT phase")]
+    UnexpectedHandshake(HandshakePid),
+    /// The endpoint halted the transfer.
+    #[error("High-Speed bulk OUT endpoint stalled the transfer")]
+    Stalled,
+}
+
+/// The next action after a High-Speed bulk OUT device response.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HighSpeedBulkOutHostProgress {
+    /// Transmit the listed packet or packets, in order, before waiting for another response.
+    Transmit(Vec<UsbPacket>),
+    /// All bytes in the current transfer were accepted.
+    Complete,
+}
+
+#[derive(Debug)]
+struct PendingOutTransfer {
+    current_payload: Vec<u8>,
+    remaining_payloads: VecDeque<Vec<u8>>,
+}
+
+impl PendingOutTransfer {
+    fn new(mut payload: Vec<u8>) -> Self {
+        let mut remaining_payload =
+            payload.split_off(payload.len().min(HIGH_SPEED_BULK_MAX_PACKET_SIZE));
+        let current_payload = payload;
+        let mut remaining_payloads = VecDeque::new();
+        while remaining_payload.len() > HIGH_SPEED_BULK_MAX_PACKET_SIZE {
+            let next_payload = remaining_payload.split_off(HIGH_SPEED_BULK_MAX_PACKET_SIZE);
+            remaining_payloads.push_back(remaining_payload);
+            remaining_payload = next_payload;
+        }
+        if !remaining_payload.is_empty() {
+            remaining_payloads.push_back(remaining_payload);
+        }
+        Self {
+            current_payload,
+            remaining_payloads,
+        }
+    }
+}
+
+#[derive(Debug)]
+enum HostState {
+    Idle,
+    AwaitingOutHandshake(PendingOutTransfer),
+    AwaitingPingHandshake(PendingOutTransfer),
+}
+
+/// Manages one packet-level USB 2.0 High-Speed bulk OUT transfer.
+///
+/// Payloads are split into packets of at most 512 bytes; an empty transfer sends one zero-length
+/// DATA packet. ACK and NYET accept the current packet and advance the DATA toggle. NYET causes a
+/// PING before the next packet; PING NAK is retried when the caller asks for the next action. OUT NAK
+/// retransmits the same token and DATA packet. This model has no retry limit and does not model bus
+/// timing or electrical behavior.
+#[derive(Debug)]
+pub struct HighSpeedBulkOutHost {
+    address: Address,
+    endpoint_number: Endpoint,
+    expected_toggle: DataToggle,
+    state: HostState,
+}
+
+impl HighSpeedBulkOutHost {
+    /// Creates a host transfer manager for one device address and bulk OUT endpoint.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkOutHostError::Packet`] for an address above 127 or endpoint above 15.
+    pub fn new(address: u8, endpoint_number: u8) -> Result<Self, HighSpeedBulkOutHostError> {
+        Ok(Self {
+            address: Address::new(address)?,
+            endpoint_number: Endpoint::new(endpoint_number)?,
+            expected_toggle: DataToggle::Zero,
+            state: HostState::Idle,
+        })
+    }
+
+    /// Starts a transfer and returns its first OUT token and DATA packet.
+    ///
+    /// The DATA toggle continues across transfers on this host instance.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkOutHostError::TransferInProgress`] when an earlier transfer has not
+    /// completed or stalled.
+    pub fn start_transfer(
+        &mut self,
+        payload: Vec<u8>,
+    ) -> Result<Vec<UsbPacket>, HighSpeedBulkOutHostError> {
+        if !matches!(self.state, HostState::Idle) {
+            return Err(HighSpeedBulkOutHostError::TransferInProgress);
+        }
+        let pending_transfer = PendingOutTransfer::new(payload);
+        let packets = self.out_transaction(&pending_transfer.current_payload);
+        self.state = HostState::AwaitingOutHandshake(pending_transfer);
+        Ok(packets)
+    }
+
+    /// Processes a device response and returns the packets to transmit next, or completion.
+    ///
+    /// On NAK, return the retransmission action to the bus without changing the DATA toggle. After
+    /// NYET, the returned PING must be sent before another OUT transaction. PING NAK returns another
+    /// PING action; callers control retry timing and limits.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkOutHostError::NoTransferInProgress`] without an active transfer,
+    /// [`HighSpeedBulkOutHostError::UnexpectedPacket`] for a non-handshake response,
+    /// [`HighSpeedBulkOutHostError::UnexpectedHandshake`] for a handshake invalid in the current
+    /// phase, or [`HighSpeedBulkOutHostError::Stalled`] when the device stalls.
+    pub fn handle_response(
+        &mut self,
+        response: &UsbPacket,
+    ) -> Result<HighSpeedBulkOutHostProgress, HighSpeedBulkOutHostError> {
+        let PacketKind::Handshake(handshake) = &response.kind else {
+            return Err(HighSpeedBulkOutHostError::UnexpectedPacket);
+        };
+        let current_state = std::mem::replace(&mut self.state, HostState::Idle);
+        match (current_state, handshake) {
+            (HostState::Idle, _) => Err(HighSpeedBulkOutHostError::NoTransferInProgress),
+            (HostState::AwaitingOutHandshake(pending_transfer), HandshakePid::Ack) => {
+                self.accept_current_packet(pending_transfer, false)
+            }
+            (HostState::AwaitingOutHandshake(pending_transfer), HandshakePid::Nyet) => {
+                self.accept_current_packet(pending_transfer, true)
+            }
+            (HostState::AwaitingOutHandshake(pending_transfer), HandshakePid::Nak) => {
+                let packets = self.out_transaction(&pending_transfer.current_payload);
+                self.state = HostState::AwaitingOutHandshake(pending_transfer);
+                Ok(HighSpeedBulkOutHostProgress::Transmit(packets))
+            }
+            (HostState::AwaitingOutHandshake(_), HandshakePid::Stall) => {
+                Err(HighSpeedBulkOutHostError::Stalled)
+            }
+            (HostState::AwaitingPingHandshake(pending_transfer), HandshakePid::Ack) => {
+                let packets = self.out_transaction(&pending_transfer.current_payload);
+                self.state = HostState::AwaitingOutHandshake(pending_transfer);
+                Ok(HighSpeedBulkOutHostProgress::Transmit(packets))
+            }
+            (HostState::AwaitingPingHandshake(pending_transfer), HandshakePid::Nak) => {
+                self.state = HostState::AwaitingPingHandshake(pending_transfer);
+                Ok(HighSpeedBulkOutHostProgress::Transmit(vec![
+                    self.ping_token(),
+                ]))
+            }
+            (HostState::AwaitingPingHandshake(_), HandshakePid::Stall) => {
+                Err(HighSpeedBulkOutHostError::Stalled)
+            }
+            (HostState::AwaitingPingHandshake(pending_transfer), HandshakePid::Nyet) => {
+                self.state = HostState::AwaitingPingHandshake(pending_transfer);
+                Err(HighSpeedBulkOutHostError::UnexpectedHandshake(*handshake))
+            }
+        }
+    }
+
+    fn accept_current_packet(
+        &mut self,
+        mut pending_transfer: PendingOutTransfer,
+        wait_for_ping: bool,
+    ) -> Result<HighSpeedBulkOutHostProgress, HighSpeedBulkOutHostError> {
+        self.expected_toggle = self.expected_toggle.next();
+        match pending_transfer.remaining_payloads.pop_front() {
+            Some(next_payload) => {
+                pending_transfer.current_payload = next_payload;
+                if wait_for_ping {
+                    self.state = HostState::AwaitingPingHandshake(pending_transfer);
+                    Ok(HighSpeedBulkOutHostProgress::Transmit(vec![
+                        self.ping_token(),
+                    ]))
+                } else {
+                    let packets = self.out_transaction(&pending_transfer.current_payload);
+                    self.state = HostState::AwaitingOutHandshake(pending_transfer);
+                    Ok(HighSpeedBulkOutHostProgress::Transmit(packets))
+                }
+            }
+            None => {
+                self.state = HostState::Idle;
+                Ok(HighSpeedBulkOutHostProgress::Complete)
+            }
+        }
+    }
+
+    fn out_transaction(&self, payload: &[u8]) -> Vec<UsbPacket> {
+        vec![
+            UsbPacket {
+                kind: PacketKind::Token {
+                    pid: TokenPid::Out,
+                    address: self.address,
+                    endpoint: self.endpoint_number,
+                },
+            },
+            UsbPacket::data(self.expected_toggle.pid(), payload.to_vec()),
+        ]
+    }
+
+    const fn ping_token(&self) -> UsbPacket {
+        UsbPacket {
+            kind: PacketKind::Token {
+                pid: TokenPid::Ping,
+                address: self.address,
+                endpoint: self.endpoint_number,
+            },
+        }
     }
 }

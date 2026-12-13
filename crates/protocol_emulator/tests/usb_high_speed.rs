@@ -7,7 +7,8 @@
 
 use protocol_emulator::usb::high_speed::{
     HIGH_SPEED_BULK_MAX_PACKET_SIZE, HighSpeedBulkOutDevice, HighSpeedBulkOutDeviceError,
-    HighSpeedBulkOutEndpoint, HighSpeedBulkOutError,
+    HighSpeedBulkOutEndpoint, HighSpeedBulkOutError, HighSpeedBulkOutHost,
+    HighSpeedBulkOutHostError, HighSpeedBulkOutHostProgress,
 };
 use protocol_emulator::usb::{DataPid, HandshakePid, TokenPid, UsbPacket};
 
@@ -339,4 +340,231 @@ fn device_propagates_invalid_data_pid_and_payload_errors() {
         )),
         "the device reports packets larger than the endpoint maximum"
     );
+}
+
+#[test]
+fn host_validates_its_address_and_endpoint() {
+    assert_eq!(
+        HighSpeedBulkOutHost::new(128, 2).err(),
+        Some(HighSpeedBulkOutHostError::Packet(
+            protocol_emulator::usb::PacketError::AddressOutOfRange(128)
+        )),
+        "the host address must fit the seven-bit token field"
+    );
+    assert_eq!(
+        HighSpeedBulkOutHost::new(7, 16).err(),
+        Some(HighSpeedBulkOutHostError::Packet(
+            protocol_emulator::usb::PacketError::EndpointOutOfRange(16)
+        )),
+        "the host endpoint must fit the four-bit token field"
+    );
+}
+
+#[test]
+fn host_sends_zero_length_packets_and_keeps_toggle_between_transfers() {
+    let mut host = HighSpeedBulkOutHost::new(7, 2).expect("valid host endpoint");
+    assert_eq!(
+        host.start_transfer(vec![0x5A]),
+        Ok(vec![
+            token(TokenPid::Out, 7, 2),
+            data(DataPid::Data0, vec![0x5A]),
+        ]),
+        "a new endpoint starts with DATA0"
+    );
+    assert_eq!(
+        host.start_transfer(vec![]),
+        Err(HighSpeedBulkOutHostError::TransferInProgress),
+        "a second transfer cannot replace a pending transaction"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(HighSpeedBulkOutHostProgress::Complete),
+        "ACK completes the one-packet transfer"
+    );
+    assert_eq!(
+        host.start_transfer(vec![]),
+        Ok(vec![
+            token(TokenPid::Out, 7, 2),
+            data(DataPid::Data1, vec![]),
+        ]),
+        "an empty transfer sends a zero-length packet and keeps the endpoint toggle"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(HighSpeedBulkOutHostProgress::Complete),
+        "ACK completes a zero-length transfer"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Ack)),
+        Err(HighSpeedBulkOutHostError::NoTransferInProgress),
+        "responses without an active transfer are rejected"
+    );
+}
+
+#[test]
+fn host_retries_nak_and_waits_for_ping_after_nyet() {
+    let mut host = HighSpeedBulkOutHost::new(7, 2).expect("valid host endpoint");
+    let payload = vec![0xA5; HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1];
+    let first_transaction = vec![
+        token(TokenPid::Out, 7, 2),
+        data(DataPid::Data0, vec![0xA5; HIGH_SPEED_BULK_MAX_PACKET_SIZE]),
+    ];
+    assert_eq!(
+        host.start_transfer(payload),
+        Ok(first_transaction.clone()),
+        "the host splits a transfer at the 512-byte endpoint limit"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Ok(HighSpeedBulkOutHostProgress::Transmit(
+            first_transaction.clone()
+        )),
+        "OUT NAK retries the same DATA PID and payload"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::token(TokenPid::Out, 7, 2).expect("valid token")),
+        Err(HighSpeedBulkOutHostError::UnexpectedPacket),
+        "a token packet is not a device handshake response"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nyet)),
+        Ok(HighSpeedBulkOutHostProgress::Transmit(vec![token(
+            TokenPid::Ping,
+            7,
+            2
+        )])),
+        "NYET accepts the current packet and requires PING before the next"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nyet)),
+        Err(HighSpeedBulkOutHostError::UnexpectedHandshake(
+            HandshakePid::Nyet
+        )),
+        "NYET is not a valid PING response"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Ok(HighSpeedBulkOutHostProgress::Transmit(vec![token(
+            TokenPid::Ping,
+            7,
+            2
+        )])),
+        "PING NAK repeats PING without advancing the transfer"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(HighSpeedBulkOutHostProgress::Transmit(vec![
+            token(TokenPid::Out, 7, 2),
+            data(DataPid::Data1, vec![0xA5]),
+        ])),
+        "PING ACK permits the next packet with the toggled DATA1 PID"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(HighSpeedBulkOutHostProgress::Complete),
+        "the final ACK completes the segmented transfer"
+    );
+}
+
+#[test]
+fn host_stall_ends_the_transfer_without_advancing_the_data_toggle() {
+    let mut host = HighSpeedBulkOutHost::new(7, 2).expect("valid host endpoint");
+    assert_eq!(
+        host.start_transfer(vec![0x11]),
+        Ok(vec![
+            token(TokenPid::Out, 7, 2),
+            data(DataPid::Data0, vec![0x11]),
+        ])
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Stall)),
+        Err(HighSpeedBulkOutHostError::Stalled),
+        "STALL terminates the active transfer"
+    );
+    assert_eq!(
+        host.start_transfer(vec![0x22]),
+        Ok(vec![
+            token(TokenPid::Out, 7, 2),
+            data(DataPid::Data0, vec![0x22]),
+        ]),
+        "a stalled transaction does not advance the DATA toggle"
+    );
+}
+
+#[test]
+fn host_and_device_complete_a_ping_throttled_multi_packet_transfer() {
+    let mut host = HighSpeedBulkOutHost::new(7, 2).expect("valid host endpoint");
+    let mut device = HighSpeedBulkOutDevice::new(7, 2, 1).expect("valid device endpoint");
+    let initial_packets = host
+        .start_transfer(vec![0x3C; HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1])
+        .expect("the host starts a transfer");
+    assert_eq!(
+        device.handle_packet(&initial_packets[0]),
+        Ok(None),
+        "the device receives the OUT token"
+    );
+    let first_response = device
+        .handle_packet(&initial_packets[1])
+        .expect("the device processes DATA0");
+    assert_eq!(
+        first_response,
+        Some(UsbPacket::handshake(HandshakePid::Nyet)),
+        "the full one-packet buffer accepts data and requests PING flow control"
+    );
+    assert_eq!(
+        host.handle_response(&first_response.expect("the endpoint responds to DATA")),
+        Ok(HighSpeedBulkOutHostProgress::Transmit(vec![token(
+            TokenPid::Ping,
+            7,
+            2,
+        )])),
+        "the host polls readiness after NYET"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Ping, 7, 2)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Nak))),
+        "the device is not ready while its only slot is occupied"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Ok(HighSpeedBulkOutHostProgress::Transmit(vec![token(
+            TokenPid::Ping,
+            7,
+            2,
+        )])),
+        "the host retries readiness polling"
+    );
+    assert_eq!(
+        device.pop_received_payload(),
+        Some(vec![0x3C; HIGH_SPEED_BULK_MAX_PACKET_SIZE])
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Ping, 7, 2)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "the endpoint becomes ready after the application consumes a packet"
+    );
+    let next_packets = match host
+        .handle_response(&UsbPacket::handshake(HandshakePid::Ack))
+        .expect("PING ACK permits another transaction")
+    {
+        HighSpeedBulkOutHostProgress::Transmit(packets) => packets,
+        HighSpeedBulkOutHostProgress::Complete => panic!("the transfer still has one byte"),
+        _ => panic!("the host returned an unknown progress state"),
+    };
+    assert_eq!(
+        device.handle_packet(&next_packets[0]),
+        Ok(None),
+        "the device receives the second OUT token"
+    );
+    assert_eq!(
+        device.handle_packet(&next_packets[1]),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Nyet))),
+        "the endpoint accepts the final DATA1 packet"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nyet)),
+        Ok(HighSpeedBulkOutHostProgress::Complete),
+        "NYET still completes the transfer when the final packet was accepted"
+    );
+    assert_eq!(device.pop_received_payload(), Some(vec![0x3C]));
 }
