@@ -10,8 +10,8 @@ use protocol_emulator::usb::{
     EndpointDirection, EndpointError, EndpointTransferType, EnumerationError,
     FULL_SPEED_CLOCKS_PER_BIT, FrameNumber, FullSpeedDevice, FullSpeedEndpoint, FullSpeedHost,
     FullSpeedPacketBus, HandshakePid, HostTransactionResponse, InterruptTransferError,
-    IsochronousTransferError, LineState, SetupPacket, SetupPacketError, StandardRequestError,
-    StartOfFrameError, TokenPid, UsbPacket,
+    IsochronousTransferError, LineState, PeriodicFrameError, SetupPacket, SetupPacketError,
+    StandardRequestError, StartOfFrameError, TokenPid, UsbPacket,
 };
 use std::collections::VecDeque;
 use std::error::Error;
@@ -1407,6 +1407,75 @@ fn host_emits_sequential_sof_frames_and_wraps_at_eleven_bits() {
 }
 
 #[test]
+fn interrupt_transfers_reject_frames_other_than_the_latest_sof() {
+    let address = Address::new(7).expect("assigned address fits");
+    let in_endpoint = Endpoint::new(1).expect("interrupt IN endpoint fits");
+    let out_endpoint = Endpoint::new(2).expect("interrupt OUT endpoint fits");
+    let mut device = interrupt_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("interrupt device enumerates");
+    device
+        .queue_in_payload(in_endpoint, vec![0xa5])
+        .expect("interrupt IN payload fits");
+
+    let never_emitted = FrameNumber::new(0).expect("frame number fits");
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, in_endpoint, never_emitted),
+        Err(InterruptTransferError::Frame(
+            PeriodicFrameError::NotMostRecent {
+                supplied: never_emitted,
+                current: None,
+            }
+        )),
+        "periodic polling requires an SOF emitted by this host"
+    );
+
+    let stale_frame = host
+        .send_start_of_frame(&mut device)
+        .expect("first SOF succeeds");
+    let current_frame = host
+        .send_start_of_frame(&mut device)
+        .expect("second SOF succeeds");
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, in_endpoint, stale_frame),
+        Err(InterruptTransferError::Frame(
+            PeriodicFrameError::NotMostRecent {
+                supplied: stale_frame,
+                current: Some(current_frame),
+            }
+        )),
+        "a stale SOF value must not trigger a periodic transfer"
+    );
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, in_endpoint, current_frame),
+        Ok(Some(HostTransactionResponse::Data(vec![0xa5]))),
+        "rejecting a stale frame must preserve the queued IN payload"
+    );
+    assert_eq!(
+        host.send_interrupt_out(&mut device, address, out_endpoint, stale_frame, vec![0x5a]),
+        Err(InterruptTransferError::Frame(
+            PeriodicFrameError::NotMostRecent {
+                supplied: stale_frame,
+                current: Some(current_frame),
+            }
+        )),
+        "interrupt OUT must reject a stale SOF value"
+    );
+    assert_eq!(
+        host.send_interrupt_out(
+            &mut device,
+            address,
+            out_endpoint,
+            current_frame,
+            vec![0x5a]
+        ),
+        Ok(Some(HostTransactionResponse::Acknowledged)),
+        "a stale-frame rejection must not consume the current transfer interval"
+    );
+}
+
+#[test]
 fn interrupt_in_polling_obeys_descriptor_interval() {
     let address = Address::new(7).expect("assigned address fits");
     let endpoint = Endpoint::new(1).expect("interrupt IN endpoint fits");
@@ -1533,6 +1602,81 @@ fn interrupt_in_interval_remains_correct_across_frame_wrap() {
             );
         }
     }
+}
+
+#[test]
+fn isochronous_transfers_reject_frames_other_than_the_latest_sof() {
+    let address = Address::new(5).expect("assigned address fits");
+    let in_endpoint = Endpoint::new(2).expect("isochronous IN endpoint fits");
+    let out_endpoint = Endpoint::new(1).expect("isochronous OUT endpoint fits");
+    let mut device = isochronous_endpoint_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("isochronous device enumerates");
+    device
+        .queue_in_payload(in_endpoint, vec![0x3c])
+        .expect("isochronous IN payload fits");
+
+    let never_emitted = FrameNumber::new(0).expect("frame number fits");
+    assert_eq!(
+        host.send_isochronous_out(
+            &mut device,
+            address,
+            out_endpoint,
+            never_emitted,
+            vec![0x11]
+        ),
+        Err(IsochronousTransferError::Frame(
+            PeriodicFrameError::NotMostRecent {
+                supplied: never_emitted,
+                current: None,
+            }
+        )),
+        "isochronous OUT requires an SOF emitted by this host"
+    );
+
+    let stale_frame = host
+        .send_start_of_frame(&mut device)
+        .expect("first SOF succeeds");
+    let current_frame = host
+        .send_start_of_frame(&mut device)
+        .expect("second SOF succeeds");
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, in_endpoint, stale_frame),
+        Err(IsochronousTransferError::Frame(
+            PeriodicFrameError::NotMostRecent {
+                supplied: stale_frame,
+                current: Some(current_frame),
+            }
+        )),
+        "isochronous IN must reject a stale SOF value"
+    );
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, in_endpoint, current_frame),
+        Ok(Some(HostTransactionResponse::IsochronousData(vec![0x3c]))),
+        "rejecting a stale frame must preserve the queued isochronous IN payload"
+    );
+    assert_eq!(
+        host.send_isochronous_out(&mut device, address, out_endpoint, stale_frame, vec![0x22]),
+        Err(IsochronousTransferError::Frame(
+            PeriodicFrameError::NotMostRecent {
+                supplied: stale_frame,
+                current: Some(current_frame),
+            }
+        )),
+        "isochronous OUT must reject a stale SOF value"
+    );
+    assert_eq!(
+        host.send_isochronous_out(
+            &mut device,
+            address,
+            out_endpoint,
+            current_frame,
+            vec![0x22]
+        ),
+        Ok(Some(HostTransactionResponse::IsochronousOut)),
+        "a stale-frame rejection must not consume the current transfer interval"
+    );
 }
 
 #[test]

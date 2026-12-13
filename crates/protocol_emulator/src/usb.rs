@@ -2996,7 +2996,23 @@ pub enum StartOfFrameError<E: std::error::Error + 'static> {
     Bus(#[from] E),
 }
 
-/// Reports an invalid endpoint or transport failure while scheduling an interrupt transfer.
+/// Reports a frame value that does not identify the most recently emitted SOF.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum PeriodicFrameError {
+    /// The supplied frame differs from the most recently emitted SOF, or no SOF has been emitted.
+    #[error(
+        "USB periodic transfer frame {supplied:?} is not the most recent SOF frame {current:?}"
+    )]
+    NotMostRecent {
+        /// The frame supplied to the periodic transfer method.
+        supplied: FrameNumber,
+        /// The most recently emitted SOF frame, if one exists.
+        current: Option<FrameNumber>,
+    },
+}
+
+/// Reports an invalid endpoint, SOF frame or transport failure while scheduling an interrupt transfer.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum InterruptTransferError<E: std::error::Error + 'static> {
@@ -3015,6 +3031,9 @@ pub enum InterruptTransferError<E: std::error::Error + 'static> {
     /// An OUT payload exceeds the endpoint's advertised maximum packet size.
     #[error("USB interrupt OUT payload length {length} exceeds endpoint maximum {maximum}")]
     PayloadTooLarge { length: usize, maximum: usize },
+    /// The supplied frame is not the most recently emitted SOF frame.
+    #[error(transparent)]
+    Frame(PeriodicFrameError),
     /// The packet transport failed.
     #[error(transparent)]
     Bus(#[from] E),
@@ -3050,7 +3069,7 @@ pub enum BulkTransferError<E: std::error::Error + 'static> {
     Bus(#[from] E),
 }
 
-/// Reports an invalid endpoint or transport failure while scheduling an isochronous transfer.
+/// Reports an invalid endpoint, SOF frame or transport failure while scheduling an isochronous transfer.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum IsochronousTransferError<E: std::error::Error + 'static> {
@@ -3069,6 +3088,9 @@ pub enum IsochronousTransferError<E: std::error::Error + 'static> {
     /// An OUT payload exceeds the endpoint's advertised maximum packet size.
     #[error("USB isochronous OUT payload length {length} exceeds endpoint maximum {maximum}")]
     PayloadTooLarge { length: usize, maximum: usize },
+    /// The supplied frame is not the most recently emitted SOF frame.
+    #[error(transparent)]
+    Frame(PeriodicFrameError),
     /// The packet transport failed.
     #[error(transparent)]
     Bus(#[from] E),
@@ -3331,6 +3353,18 @@ impl FullSpeedHost {
         }
     }
 
+    fn validate_periodic_frame(&self, frame: FrameNumber) -> Result<(), PeriodicFrameError> {
+        let current = self.last_emitted_frame.map(|(last_frame, _)| last_frame);
+        if current == Some(frame) {
+            Ok(())
+        } else {
+            Err(PeriodicFrameError::NotMostRecent {
+                supplied: frame,
+                current,
+            })
+        }
+    }
+
     fn periodic_transfer_is_due(
         &self,
         address: Address,
@@ -3467,7 +3501,8 @@ impl FullSpeedHost {
     /// # Errors
     /// Returns [`InterruptTransferError::EndpointNotActive`] if the endpoint is absent from the
     /// selected interface setting, [`InterruptTransferError::NotInterruptEndpoint`] for a different
-    /// transfer type, or [`InterruptTransferError::Bus`] if the packet transport fails.
+    /// transfer type, [`InterruptTransferError::Frame`] if `frame` is not the latest emitted SOF, or
+    /// [`InterruptTransferError::Bus`] if the packet transport fails.
     pub fn poll_interrupt_in<B: FullSpeedPacketBus>(
         &mut self,
         bus: &mut B,
@@ -3488,6 +3523,8 @@ impl FullSpeedHost {
                 direction: EndpointDirection::In,
             });
         }
+        self.validate_periodic_frame(frame)
+            .map_err(InterruptTransferError::Frame)?;
         let interval_frames = u16::from(descriptor.interval());
         if !self.periodic_transfer_is_due(
             address,
@@ -3515,7 +3552,8 @@ impl FullSpeedHost {
     /// Returns [`InterruptTransferError::EndpointNotActive`] if the endpoint is absent from the
     /// selected interface setting, [`InterruptTransferError::NotInterruptEndpoint`] for a different
     /// transfer type, [`InterruptTransferError::PayloadTooLarge`] if the payload exceeds the
-    /// advertised maximum, or [`InterruptTransferError::Bus`] if the packet transport fails.
+    /// advertised maximum, [`InterruptTransferError::Frame`] if `frame` is not the latest emitted
+    /// SOF, or [`InterruptTransferError::Bus`] if the packet transport fails.
     pub fn send_interrupt_out<B: FullSpeedPacketBus>(
         &mut self,
         bus: &mut B,
@@ -3544,6 +3582,8 @@ impl FullSpeedHost {
                 maximum: maximum_packet_size,
             });
         }
+        self.validate_periodic_frame(frame)
+            .map_err(InterruptTransferError::Frame)?;
         let interval_frames = u16::from(descriptor.interval());
         if !self.periodic_transfer_is_due(
             address,
@@ -3571,7 +3611,8 @@ impl FullSpeedHost {
     /// # Errors
     /// Returns [`IsochronousTransferError::EndpointNotActive`] if the endpoint is absent from the
     /// selected interface setting, [`IsochronousTransferError::NotIsochronousEndpoint`] for a
-    /// different transfer type, or [`IsochronousTransferError::Bus`] if the packet transport fails.
+    /// different transfer type, [`IsochronousTransferError::Frame`] if `frame` is not the latest
+    /// emitted SOF, or [`IsochronousTransferError::Bus`] if the packet transport fails.
     pub fn poll_isochronous_in<B: FullSpeedPacketBus>(
         &mut self,
         bus: &mut B,
@@ -3592,6 +3633,8 @@ impl FullSpeedHost {
                 direction: EndpointDirection::In,
             });
         }
+        self.validate_periodic_frame(frame)
+            .map_err(IsochronousTransferError::Frame)?;
         let interval_frames = isochronous_interval_frames(descriptor.interval());
         if !self.periodic_transfer_is_due(
             address,
@@ -3620,7 +3663,8 @@ impl FullSpeedHost {
     /// Returns [`IsochronousTransferError::EndpointNotActive`] if the endpoint is absent from the
     /// selected interface setting, [`IsochronousTransferError::NotIsochronousEndpoint`] for a
     /// different transfer type, [`IsochronousTransferError::PayloadTooLarge`] if the payload exceeds
-    /// the advertised maximum, or [`IsochronousTransferError::Bus`] if the packet transport fails.
+    /// the advertised maximum, [`IsochronousTransferError::Frame`] if `frame` is not the latest
+    /// emitted SOF, or [`IsochronousTransferError::Bus`] if the packet transport fails.
     pub fn send_isochronous_out<B: FullSpeedPacketBus>(
         &mut self,
         bus: &mut B,
@@ -3649,6 +3693,8 @@ impl FullSpeedHost {
                 maximum: maximum_packet_size,
             });
         }
+        self.validate_periodic_frame(frame)
+            .map_err(IsochronousTransferError::Frame)?;
         let interval_frames = isochronous_interval_frames(descriptor.interval());
         if !self.periodic_transfer_is_due(
             address,
