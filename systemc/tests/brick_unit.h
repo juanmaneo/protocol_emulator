@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <format>
+#include <ranges>
 #include <span>
 #include <string>
 #include <string_view>
@@ -157,6 +158,28 @@ inline void serial_client_writes_and_reads_shared_sram(Report& report) {
     sram.clock(grant);
     expect_equal(report, sram.word(5), std::uint16_t{0xBEEF}, "serial-client grant reaches SRAM");
 }
+
+static_assert(
+    [] {
+        pe::FabricConfig config;
+        if (!config.lut(pe::kLuts - 1, {1, 2, 3, 4}, 0x8000, true) ||
+            !config.route_ext(pe::kExtOutputs - 1, pe::kLineLut + pe::kLuts - 1) ||
+            !config.route_int(pe::kGo, pe::kLineRsp)) {
+            return false;
+        }
+        pe::Fabric fabric;
+        const pe::InternalIn internal{false, true};
+        for (const std::uint8_t bit : std::views::reverse(config.bits())) {
+            fabric.clock(0, internal, {.shift = true, .bit = bit != 0});
+        }
+        fabric.clock(0x0F, internal, {.update = true});
+        const auto before_latch = fabric.outputs(0x0F, internal);
+        fabric.clock(0x0F, internal, {});
+        const auto after_latch = fabric.outputs(0, internal);
+        return before_latch.ext == 0 && after_latch.ext == 0x80 &&
+               std::get<pe::kGo>(after_latch.internal);
+    }(),
+    "a scan update takes effect before the next registered LUT output");
 
 inline void fabric_config_follows_the_bit_layout(Report& report) {
     pe::FabricConfig config;

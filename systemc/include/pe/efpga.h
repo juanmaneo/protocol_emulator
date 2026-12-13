@@ -7,11 +7,13 @@
 // dependency.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <utility>
+#include <vector>
 
 #include "bridge.h"
 #include "described_error.h"
@@ -66,42 +68,55 @@ inline constexpr std::size_t kShift = 1;
 inline constexpr std::size_t kGo = 2;
 
 // Holds the bus that the switch matrix selects from.
-using Bus = std::array<bool, kBusLines>;
+using Bus = std::uint16_t;
 // Holds the value of each LUT cell.
-using LutValues = std::array<bool, kLuts>;
+using LutValues = std::uint8_t;
 // Holds the internal inputs of the fabric: busy, then rsp_bit.
 using InternalIn = std::array<bool, kInternalInputs>;
 // Holds the configuration bits in scan order, where bit 0 is the first bit shifted in.
-using ConfigBits = std::array<bool, kCfgBits>;
+using ConfigBits = std::vector<std::uint8_t>;
 
 // Returns bit `index` of `value`.
-constexpr bool bit_of(std::uint32_t value, std::size_t index) {
+constexpr bool bit_of(std::uint32_t value, std::size_t index) noexcept {
     return 0U != ((value >> index) & 1U);
 }
 
 namespace detail {
 
-// Returns the bus that the switch matrix selects from. The external inputs and the internal inputs
-// are read from the pins, and the LUT lines take the values given.
-constexpr Bus make_bus(std::uint8_t ext_in, const InternalIn& int_in, const LutValues& luts) {
-    Bus bus{};
-    for (std::size_t input = 0; input < kExtInputs; ++input) {
-        bus.at(kLineExt + input) = bit_of(ext_in, input);
+// Allocate once so neither scan shifts nor configuration updates allocate.
+[[nodiscard]] constexpr ConfigBits zero_config() {
+    ConfigBits bits;
+    bits.reserve(kCfgBits);
+    for (std::size_t bit = 0; bit < kCfgBits; ++bit) {
+        bits.push_back(0);
     }
-    for (std::size_t lut = 0; lut < kLuts; ++lut) {
-        bus.at(kLineLut + lut) = luts.at(lut);
-    }
-    bus.at(kLineBusy) = int_in.at(kInBusy);
-    bus.at(kLineRsp) = int_in.at(kInRsp);
-    return bus;
+    return bits;
+}
+
+// Packs the external inputs, LUT values and internal pins on the switch matrix bus.
+constexpr Bus make_bus(std::uint8_t ext_in, const InternalIn& int_in, LutValues luts) noexcept {
+    return static_cast<Bus>((static_cast<unsigned>(ext_in) << kLineExt) |
+                            (static_cast<unsigned>(luts) << kLineLut) |
+                            (static_cast<unsigned>(std::get<kInBusy>(int_in)) << kLineBusy) |
+                            (static_cast<unsigned>(std::get<kInRsp>(int_in)) << kLineRsp));
+}
+
+// Callers derive offsets from the fabric layout and validate indices from the public API.
+constexpr bool config_bit(const ConfigBits& bits, std::size_t offset) noexcept {
+    return *(bits.begin() + static_cast<ConfigBits::difference_type>(offset)) != 0;
+}
+
+constexpr void set_config_bit(ConfigBits& bits, std::size_t offset, bool value) noexcept {
+    *(bits.begin() + static_cast<ConfigBits::difference_type>(offset)) =
+        static_cast<std::uint8_t>(value);
 }
 
 // Returns the kSelectBits-bit field that starts at bit `at` of the configuration, least significant
 // bit first.
-constexpr std::size_t field(const ConfigBits& bits, std::size_t at) {
+constexpr std::size_t field(const ConfigBits& bits, std::size_t at) noexcept {
     std::size_t value = 0;
     for (std::size_t bit = 0; bit < kSelectBits; ++bit) {
-        if (bits.at(at + bit)) {
+        if (config_bit(bits, at + bit)) {
             value |= std::size_t{1} << bit;
         }
     }
@@ -110,27 +125,28 @@ constexpr std::size_t field(const ConfigBits& bits, std::size_t at) {
 
 // Returns the bus line that routes to output `output`, where outputs 0 to 7 are external and 8 to
 // 10 are internal.
-constexpr std::size_t route_at(const ConfigBits& bits, std::size_t output) {
+constexpr std::size_t route_at(const ConfigBits& bits, std::size_t output) noexcept {
     return field(bits, kRouteBase + (output * kSelectBits));
 }
 
 // Returns the output of LUT `lut` for the bus `bus`: the truth-table bit that its four selected
 // inputs address, with input k at weight 2^k.
-constexpr bool lut_comb(const ConfigBits& bits, std::size_t lut, const Bus& bus) {
+// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
+constexpr bool lut_comb(const ConfigBits& bits, std::size_t lut, Bus bus) noexcept {
     const std::size_t base = lut * kLutBits;
     std::size_t index = 0;
     for (std::size_t input = 0; input < kLutInputs; ++input) {
         const std::size_t line = field(bits, base + kSelectAt + (input * kSelectBits));
-        if (bus.at(line)) {
+        if (bit_of(bus, line)) {
             index |= std::size_t{1} << input;
         }
     }
-    return bits.at(base + index);
+    return config_bit(bits, base + index);
 }
 
 // Returns whether LUT `lut` drives its output through its register.
-constexpr bool is_registered(const ConfigBits& bits, std::size_t lut) {
-    return bits.at((lut * kLutBits) + kRegisteredAt);
+constexpr bool is_registered(const ConfigBits& bits, std::size_t lut) noexcept {
+    return config_bit(bits, (lut * kLutBits) + kRegisteredAt);
 }
 
 }  // namespace detail
@@ -155,58 +171,65 @@ struct ConfigPins {
 };
 
 // Holds the brick's fabric: the scan chain, the active configuration and the LUT registers. It
-// starts in the all-zero state, which drives zero everywhere.
+// starts in the all-zero state, which drives zero everywhere. Construction allocates the scan
+// chain and active bits; clocking and reading outputs do not allocate. Reassign a moved-from
+// fabric before clocking it or reading its outputs.
 class Fabric {
 public:
     // Returns the outputs in this clock. A LUT input reads only the registered LUT values, so no
     // configuration makes a combinational loop. A routed output takes a LUT's combinational value
     // when the LUT's register bit is clear.
     [[nodiscard]] constexpr FabricOutputs outputs(std::uint8_t ext_in,
-                                                  const InternalIn& int_in) const {
+                                                  const InternalIn& int_in) const noexcept {
         const Bus inputs = detail::make_bus(ext_in, int_in, lut_reg_);
-        LutValues lut_values{};
+        LutValues lut_values = 0;
         for (std::size_t lut = 0; lut < kLuts; ++lut) {
-            lut_values.at(lut) = detail::is_registered(cfg_, lut)
-                                     ? lut_reg_.at(lut)
-                                     : detail::lut_comb(cfg_, lut, inputs);
+            const bool value = detail::is_registered(cfg_, lut)
+                                   ? bit_of(lut_reg_, lut)
+                                   : detail::lut_comb(cfg_, lut, inputs);
+            lut_values = static_cast<LutValues>(lut_values | (static_cast<unsigned>(value) << lut));
         }
         const Bus routed = detail::make_bus(ext_in, int_in, lut_values);
         FabricOutputs result;
         for (std::size_t output = 0; output < kExtOutputs; ++output) {
-            if (routed.at(detail::route_at(cfg_, output))) {
+            if (bit_of(routed, detail::route_at(cfg_, output))) {
                 result.ext = static_cast<std::uint8_t>(result.ext | (1U << output));
             }
         }
-        for (std::size_t output = 0; output < kInternalOutputs; ++output) {
-            result.internal.at(output) = routed.at(detail::route_at(cfg_, kExtOutputs + output));
-        }
+        const auto internal = [this, routed](std::size_t pin) {
+            return bit_of(routed, detail::route_at(cfg_, kExtOutputs + pin));
+        };
+        std::get<kBitIn>(result.internal) = internal(kBitIn);
+        std::get<kShift>(result.internal) = internal(kShift);
+        std::get<kGo>(result.internal) = internal(kGo);
         return result;
     }
 
     // Advances the fabric by one clock. The LUT registers take this clock's LUT values, computed
     // from the configuration before the edge. The scan chain shifts, or the configuration copies
     // it, as `pins` say. An update copies the chain as it was before this edge.
-    constexpr void clock(std::uint8_t ext_in, const InternalIn& int_in, const ConfigPins& pins) {
+    constexpr void clock(std::uint8_t ext_in, const InternalIn& int_in,
+                         const ConfigPins& pins) noexcept {
         const Bus inputs = detail::make_bus(ext_in, int_in, lut_reg_);
-        LutValues next{};
+        LutValues next = 0;
         for (std::size_t lut = 0; lut < kLuts; ++lut) {
-            next.at(lut) = detail::lut_comb(cfg_, lut, inputs);
+            if (detail::lut_comb(cfg_, lut, inputs)) {
+                next = static_cast<LutValues>(next | (1U << lut));
+            }
         }
         if (pins.update) {
-            cfg_ = chain_;
+            std::ranges::copy(chain_, cfg_.begin());
         }
         if (pins.shift) {
-            for (std::size_t bit = kCfgBits - 1; 0 < bit; --bit) {
-                chain_.at(bit) = chain_.at(bit - 1);
-            }
-            chain_.at(0) = pins.bit;
+            std::move_backward(chain_.begin(), chain_.end() - 1, chain_.end());
+            chain_.front() = static_cast<std::uint8_t>(pins.bit);
         }
         lut_reg_ = next;
     }
 
 private:
-    ConfigBits chain_{};
-    ConfigBits cfg_{};
+    ConfigBits chain_ = detail::zero_config();
+    ConfigBits cfg_ = detail::zero_config();
     LutValues lut_reg_{};
 };
 
@@ -234,15 +257,16 @@ using FabricResult = Result<void, DescribedError<FabricError>>;
 
 // Builds a fabric configuration by LUT and route, so a caller does not compute bit positions. The
 // bits are in scan order, so bit 0 is the first bit of the configuration. A refused setting leaves
-// the configuration as it was.
+// the configuration as it was. Construction allocates the bit storage. Reassign a moved-from
+// configuration before using it.
 class FabricConfig {
 public:
     // Sets LUT `index` to the truth table `truth`, with input k taking bus line `inputs[k]`. The
     // output is registered when `registered` is set and combinational otherwise. Fails if `index`
     // or a bus line is out of range.
-    [[nodiscard]] FabricResult lut(std::size_t index,
-                                   const std::array<std::uint8_t, kLutInputs>& inputs,
-                                   std::uint16_t truth, bool registered) {
+    [[nodiscard]] constexpr FabricResult lut(std::size_t index,
+                                             const std::array<std::uint8_t, kLutInputs>& inputs,
+                                             std::uint16_t truth, bool registered) noexcept {
         if (index >= kLuts) {
             return std::unexpected(DescribedError{FabricError::LutOutOfRange});
         }
@@ -253,18 +277,20 @@ public:
         }
         const std::size_t base = index * kLutBits;
         for (std::size_t bit = 0; bit < kTruthBits; ++bit) {
-            bits_.at(base + bit) = bit_of(truth, bit);
+            detail::set_config_bit(bits_, base + bit, bit_of(truth, bit));
         }
-        for (std::size_t input = 0; input < kLutInputs; ++input) {
-            set_field(base + kSelectAt + (input * kSelectBits), inputs.at(input));
+        std::size_t select = base + kSelectAt;
+        for (const std::uint8_t line : inputs) {
+            set_field(select, line);
+            select += kSelectBits;
         }
-        bits_.at(base + kRegisteredAt) = registered;
+        detail::set_config_bit(bits_, base + kRegisteredAt, registered);
         return {};
     }
 
     // Routes bus line `line` to external output `output` (0 to 7). Fails if `output` or `line` is
     // out of range.
-    [[nodiscard]] FabricResult route_ext(std::size_t output, std::uint8_t line) {
+    [[nodiscard]] constexpr FabricResult route_ext(std::size_t output, std::uint8_t line) noexcept {
         if (output >= kExtOutputs) {
             return std::unexpected(DescribedError{FabricError::ExtOutputOutOfRange});
         }
@@ -277,7 +303,7 @@ public:
 
     // Routes bus line `line` to internal output `output`: 0 drives bit_in, 1 shift and 2 go. Fails
     // if `output` or `line` is out of range.
-    [[nodiscard]] FabricResult route_int(std::size_t output, std::uint8_t line) {
+    [[nodiscard]] constexpr FabricResult route_int(std::size_t output, std::uint8_t line) noexcept {
         if (output >= kInternalOutputs) {
             return std::unexpected(DescribedError{FabricError::IntOutputOutOfRange});
         }
@@ -289,18 +315,18 @@ public:
     }
 
     // Returns the configuration bits, bit 0 first.
-    [[nodiscard]] const ConfigBits& bits() const { return bits_; }
+    [[nodiscard]] constexpr const ConfigBits& bits() const noexcept { return bits_; }
 
 private:
     // Writes the select `line` at bit `at`, least significant bit first. The caller checks that
     // `line` names a bus line.
-    void set_field(std::size_t at, std::uint8_t line) {
+    constexpr void set_field(std::size_t at, std::uint8_t line) noexcept {
         for (std::size_t bit = 0; bit < kSelectBits; ++bit) {
-            bits_.at(at + bit) = bit_of(line, bit);
+            detail::set_config_bit(bits_, at + bit, bit_of(line, bit));
         }
     }
 
-    ConfigBits bits_{};
+    ConfigBits bits_ = detail::zero_config();
 };
 
 // Holds the phase of the serial client.
@@ -350,13 +376,14 @@ public:
     // bit_in, shift and go. `granted` says whether arbiter client 2 was granted in this clock, and
     // `response` is its response, if any.
     constexpr void clock(const std::array<bool, kInternalOutputs>& fabric, bool granted,
-                         std::optional<std::uint16_t> response) {
-        const bool go_edge = fabric.at(kGo) && !go_;
-        go_ = fabric.at(kGo);
+                         std::optional<std::uint16_t> response) noexcept {
+        const bool go_edge = std::get<kGo>(fabric) && !go_;
+        go_ = std::get<kGo>(fabric);
         switch (phase_) {
         case SerialPhase::Idle:
-            if (fabric.at(kShift)) {
-                cmd_ = ((cmd_ << 1U) | static_cast<std::uint32_t>(fabric.at(kBitIn))) & kCmdMask;
+            if (std::get<kShift>(fabric)) {
+                cmd_ = ((cmd_ << 1U) | static_cast<std::uint32_t>(std::get<kBitIn>(fabric))) &
+                       kCmdMask;
                 rsp_ = static_cast<std::uint16_t>(rsp_ << 1U);
             }
             if (go_edge) {

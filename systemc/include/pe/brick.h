@@ -81,8 +81,8 @@ public:
             }
         };
         const ConfigBits& bits = config.bits();
-        for (const bool bit : std::views::reverse(bits)) {
-            clock_pins(ConfigPins{.shift = true, .bit = bit, .update = false});
+        for (const std::uint8_t bit : std::views::reverse(bits)) {
+            clock_pins(ConfigPins{.shift = true, .bit = bit != 0, .update = false});
         }
         clock_pins(ConfigPins{.shift = false, .bit = false, .update = true});
         config_pins_ = ConfigPins{};

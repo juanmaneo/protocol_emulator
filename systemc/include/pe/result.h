@@ -17,7 +17,7 @@ template <typename T, typename E>
 class [[nodiscard]] Result {
 public:
     // A default Result is a success. Result<void, E> has no value, so this is its only success.
-    constexpr Result() = default;
+    constexpr Result() : inner_{} {}
 
     // Implicit, so a function returns a value or a std::unexpected with a plain `return`, as a
     // Rust function returns Ok(...) or Err(...). The forwarding reference moves an rvalue in
