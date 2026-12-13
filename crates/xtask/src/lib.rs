@@ -237,7 +237,7 @@ impl Task {
                 .context("invalid LibreLane request")?
                 .run(root)
                 .context("LibreLane run failed"),
-            Self::LintStubs => lint_stubs::generate(root),
+            Self::LintStubs => lint_stubs::generate(root).context("lint stub generation failed"),
             Self::HdlCheck => hdl_check::run(root),
             Self::TestSpadeAlu => hdl_tests::spade_alu(root),
             Self::TestSpadeMemory => hdl_tests::spade_memory(root),
