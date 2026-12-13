@@ -14,6 +14,8 @@ pub enum TokenPid {
     In,
     /// Sends a SETUP token.
     Setup,
+    /// Sends a High-Speed PING token.
+    Ping,
 }
 
 /// Names the PID for a USB data packet.
@@ -23,6 +25,10 @@ pub enum DataPid {
     Data0,
     /// Sends a DATA1 packet.
     Data1,
+    /// Sends a High-Speed DATA2 packet.
+    Data2,
+    /// Sends a High-Speed MDATA packet.
+    Mdata,
 }
 
 /// Names the PID for a USB handshake packet.
@@ -34,6 +40,8 @@ pub enum HandshakePid {
     Nak,
     /// Sends a STALL handshake.
     Stall,
+    /// Sends a High-Speed NYET handshake.
+    Nyet,
 }
 
 /// Holds a validated USB device address in the range `0..=127`.
@@ -367,7 +375,7 @@ impl UsbPacket {
         }
 
         match pid {
-            0b0001 | 0b1001 | 0b1101 => {
+            0b0001 | 0b0100 | 0b1001 | 0b1101 => {
                 if bytes.len() != 3 {
                     return Err(PacketError::InvalidPacketLength);
                 }
@@ -381,6 +389,7 @@ impl UsbPacket {
                 }
                 let token_pid = match pid {
                     0b0001 => TokenPid::Out,
+                    0b0100 => TokenPid::Ping,
                     0b1001 => TokenPid::In,
                     _ => TokenPid::Setup,
                 };
@@ -407,7 +416,7 @@ impl UsbPacket {
                     kind: PacketKind::Sof(FrameNumber(frame)),
                 })
             }
-            0b0011 | 0b1011 => {
+            0b0011 | 0b0111 | 0b1011 | 0b1111 => {
                 if bytes.len() < 3 {
                     return Err(PacketError::InvalidPacketLength);
                 }
@@ -418,10 +427,11 @@ impl UsbPacket {
                 if received != expected {
                     return Err(PacketError::Crc16Mismatch { received, expected });
                 }
-                let data_pid = if pid == 0b0011 {
-                    DataPid::Data0
-                } else {
-                    DataPid::Data1
+                let data_pid = match pid {
+                    0b0011 => DataPid::Data0,
+                    0b1011 => DataPid::Data1,
+                    0b0111 => DataPid::Data2,
+                    _ => DataPid::Mdata,
                 };
                 Ok(Self {
                     kind: PacketKind::Data {
@@ -430,12 +440,13 @@ impl UsbPacket {
                     },
                 })
             }
-            0b0010 | 0b1010 | 0b1110 => {
+            0b0010 | 0b0110 | 0b1010 | 0b1110 => {
                 if bytes.len() != 1 {
                     return Err(PacketError::InvalidPacketLength);
                 }
                 let handshake_pid = match pid {
                     0b0010 => HandshakePid::Ack,
+                    0b0110 => HandshakePid::Nyet,
                     0b1010 => HandshakePid::Nak,
                     _ => HandshakePid::Stall,
                 };
@@ -453,6 +464,7 @@ const fn token_pid(pid: TokenPid) -> u8 {
         TokenPid::Out => 0b0001,
         TokenPid::In => 0b1001,
         TokenPid::Setup => 0b1101,
+        TokenPid::Ping => 0b0100,
     }
 }
 
@@ -460,6 +472,8 @@ const fn data_pid(pid: DataPid) -> u8 {
     match pid {
         DataPid::Data0 => 0b0011,
         DataPid::Data1 => 0b1011,
+        DataPid::Data2 => 0b0111,
+        DataPid::Mdata => 0b1111,
     }
 }
 
@@ -468,6 +482,7 @@ const fn handshake_pid(pid: HandshakePid) -> u8 {
         HandshakePid::Ack => 0b0010,
         HandshakePid::Nak => 0b1010,
         HandshakePid::Stall => 0b1110,
+        HandshakePid::Nyet => 0b0110,
     }
 }
 
@@ -541,12 +556,37 @@ pub enum EndpointError {
     /// A packet's payload exceeds the endpoint's configured maximum.
     #[error("payload length {length} exceeds endpoint maximum {maximum}")]
     PayloadTooLarge { length: usize, maximum: usize },
+    /// DATA2 and MDATA are not valid for this full-speed endpoint toggle model.
+    #[error("data PID {0:?} is not valid for this full-speed endpoint")]
+    UnsupportedDataPid(DataPid),
     /// An IN endpoint had no packet awaiting host acknowledgement.
     #[error("there is no pending IN packet to acknowledge")]
     NoPendingInPacket,
     /// A handshake other than ACK cannot retire a pending IN packet.
     #[error("expected ACK, received {0:?}")]
     UnexpectedHandshake(HandshakePid),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DataToggle {
+    Zero,
+    One,
+}
+
+impl DataToggle {
+    const fn pid(self) -> DataPid {
+        match self {
+            Self::Zero => DataPid::Data0,
+            Self::One => DataPid::Data1,
+        }
+    }
+
+    const fn next(self) -> Self {
+        match self {
+            Self::Zero => Self::One,
+            Self::One => Self::Zero,
+        }
+    }
 }
 
 /// Models one full-speed endpoint's DATA toggle and packet acknowledgement state.
@@ -556,7 +596,7 @@ pub enum EndpointError {
 pub struct FullSpeedEndpoint {
     direction: EndpointDirection,
     maximum_packet_size: usize,
-    next_pid: DataPid,
+    next_pid: DataToggle,
     halted: bool,
     transmit_queue: VecDeque<Vec<u8>>,
     pending_in: Option<Vec<u8>>,
@@ -578,7 +618,7 @@ impl FullSpeedEndpoint {
         Ok(Self {
             direction,
             maximum_packet_size,
-            next_pid: DataPid::Data0,
+            next_pid: DataToggle::Zero,
             halted: false,
             transmit_queue: VecDeque::new(),
             pending_in: None,
@@ -623,9 +663,16 @@ impl FullSpeedEndpoint {
             return Err(EndpointError::NotDataPacket);
         };
         self.validate_payload(payload)?;
-        if *pid == self.next_pid {
+        let received_toggle = match pid {
+            DataPid::Data0 => DataToggle::Zero,
+            DataPid::Data1 => DataToggle::One,
+            DataPid::Data2 | DataPid::Mdata => {
+                return Err(EndpointError::UnsupportedDataPid(*pid));
+            }
+        };
+        if received_toggle == self.next_pid {
             self.received_out.push(payload.clone());
-            self.next_pid = opposite_data_pid(self.next_pid);
+            self.next_pid = self.next_pid.next();
         }
         Ok(HandshakePid::Ack)
     }
@@ -648,7 +695,7 @@ impl FullSpeedEndpoint {
             self.pending_in = self.transmit_queue.pop_front();
         }
         match &self.pending_in {
-            Some(payload) => Ok(UsbPacket::data(self.next_pid, payload.clone())),
+            Some(payload) => Ok(UsbPacket::data(self.next_pid.pid(), payload.clone())),
             None => Ok(UsbPacket::handshake(HandshakePid::Nak)),
         }
     }
@@ -669,7 +716,7 @@ impl FullSpeedEndpoint {
         if self.pending_in.take().is_none() {
             return Err(EndpointError::NoPendingInPacket);
         }
-        self.next_pid = opposite_data_pid(self.next_pid);
+        self.next_pid = self.next_pid.next();
         Ok(())
     }
 
@@ -680,7 +727,7 @@ impl FullSpeedEndpoint {
 
     /// Returns the next DATA PID expected for OUT or sent for IN.
     pub const fn next_data_pid(&self) -> DataPid {
-        self.next_pid
+        self.next_pid.pid()
     }
 
     /// Returns accepted OUT payloads in arrival order.
@@ -696,12 +743,5 @@ impl FullSpeedEndpoint {
             });
         }
         Ok(())
-    }
-}
-
-const fn opposite_data_pid(pid: DataPid) -> DataPid {
-    match pid {
-        DataPid::Data0 => DataPid::Data1,
-        DataPid::Data1 => DataPid::Data0,
     }
 }

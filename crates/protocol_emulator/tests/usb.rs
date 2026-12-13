@@ -298,6 +298,40 @@ fn data_packet_uses_usb_crc16_and_little_endian_crc_bytes() {
 }
 
 #[test]
+fn high_speed_pid_bytes_match_the_usb_pid_table() {
+    assert_eq!(
+        packet_bytes(&UsbPacket::data(DataPid::Data2, Vec::new())),
+        [0x87, 0x00, 0x00]
+    );
+    assert_eq!(
+        packet_bytes(&UsbPacket::data(DataPid::Mdata, Vec::new())),
+        [0x0F, 0x00, 0x00]
+    );
+    assert_eq!(
+        packet_bytes(&UsbPacket::handshake(HandshakePid::Nyet)),
+        [0x96]
+    );
+    assert_eq!(
+        packet_bytes(&UsbPacket::token(TokenPid::Ping, 7, 0).expect("PING fields fit")),
+        [0xB4, 0x07, 0x68]
+    );
+}
+
+#[test]
+fn full_speed_endpoint_rejects_high_speed_data_pids() {
+    let mut endpoint =
+        FullSpeedEndpoint::new(EndpointDirection::Out, 64).expect("endpoint size fits");
+    assert_eq!(
+        endpoint.receive_out_packet(&UsbPacket::data(DataPid::Data2, vec![1])),
+        Err(EndpointError::UnsupportedDataPid(DataPid::Data2))
+    );
+    assert_eq!(
+        endpoint.receive_out_packet(&UsbPacket::data(DataPid::Mdata, vec![1])),
+        Err(EndpointError::UnsupportedDataPid(DataPid::Mdata))
+    );
+}
+
+#[test]
 fn zero_length_data1_packet_has_zero_crc() {
     let packet = UsbPacket::data(DataPid::Data1, Vec::new());
     assert_eq!(packet_bytes(&packet), [0x4B, 0x00, 0x00]);
@@ -315,12 +349,16 @@ fn all_packet_types_round_trip_through_the_public_decoder() {
         UsbPacket::token(TokenPid::Out, 7, 0).expect("OUT token fields fit"),
         UsbPacket::token(TokenPid::In, 127, 15).expect("IN token fields fit"),
         UsbPacket::token(TokenPid::Setup, 1, 2).expect("SETUP token fields fit"),
+        UsbPacket::token(TokenPid::Ping, 7, 0).expect("PING token fields fit"),
         UsbPacket::sof(0x123).expect("frame number fits"),
         UsbPacket::data(DataPid::Data0, vec![0xFF; 4]),
         UsbPacket::data(DataPid::Data1, b"payload".to_vec()),
+        UsbPacket::data(DataPid::Data2, vec![0xA5]),
+        UsbPacket::data(DataPid::Mdata, vec![0x5A]),
         UsbPacket::handshake(HandshakePid::Ack),
         UsbPacket::handshake(HandshakePid::Nak),
         UsbPacket::handshake(HandshakePid::Stall),
+        UsbPacket::handshake(HandshakePid::Nyet),
     ];
     for packet in packets {
         let waveform = packet.full_speed_line_states();
