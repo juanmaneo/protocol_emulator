@@ -1970,6 +1970,7 @@ impl FullSpeedDevice {
                     return Ok(Some(HandshakePid::Stall));
                 }
                 ControlTransferState::StatusOut => {
+                    // Keep this stage armed so a host can retry when it misses the ACK.
                     if pid != DataPid::Data1 {
                         return Err(DeviceError::InvalidControlStatusPid(pid));
                     }
@@ -1984,12 +1985,6 @@ impl FullSpeedDevice {
             Some(endpoint) => endpoint.receive_out_data(pid, payload)?,
             None => HandshakePid::Stall,
         };
-        if number == CONTROL_ENDPOINT
-            && response == HandshakePid::Ack
-            && matches!(self.control_transfer, ControlTransferState::StatusOut)
-        {
-            self.control_transfer = ControlTransferState::Idle;
-        }
         Ok(Some(response))
     }
 
@@ -3619,7 +3614,8 @@ impl FullSpeedHost {
     /// A short data packet ends the transfer before `wLength`; duplicates are acknowledged and
     /// ignored. `maximum_packet_size` must be a legal full-speed endpoint-zero size (8, 16, 32, or
     /// 64 bytes). The returned vector contains the bytes actually received, which may be shorter
-    /// than `wLength` when the device ends the transfer with a short packet.
+    /// than `wLength` when the device ends the transfer with a short packet. Transactions are not
+    /// retried; use [`Self::class_control_in_with_retries`] to retry missing responses.
     ///
     /// # Errors
     /// Returns [`ControlRequestError::InvalidRequest`] for a standard, OUT, or zero-length request,
@@ -3634,6 +3630,31 @@ impl FullSpeedHost {
         request: SetupPacket,
         maximum_packet_size: usize,
     ) -> Result<Vec<u8>, ControlRequestError<B::Error>> {
+        self.class_control_in_with_retries(
+            bus,
+            address,
+            request,
+            maximum_packet_size,
+            NonZeroUsize::MIN,
+        )
+    }
+
+    /// Completes a class/vendor IN control request with bounded retries for missing responses.
+    ///
+    /// Each SETUP, data and status packet stage is attempted at most `attempts` times. NAK, STALL,
+    /// unexpected packets and transport errors are returned without retry; no wall-clock timeout is
+    /// modeled.
+    ///
+    /// # Errors
+    /// Returns the same validation, response and transport errors as [`Self::class_control_in`].
+    pub fn class_control_in_with_retries<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        request: SetupPacket,
+        maximum_packet_size: usize,
+        attempts: NonZeroUsize,
+    ) -> Result<Vec<u8>, ControlRequestError<B::Error>> {
         if !is_class_or_vendor_control_in(request) || request.length() == 0 {
             return Err(ControlRequestError::InvalidRequest);
         }
@@ -3643,13 +3664,13 @@ impl FullSpeedHost {
             ));
         }
 
-        let setup_response = self.send_setup(bus, address, request)?;
+        let setup_response = self.send_setup_with_retries(bus, address, request, attempts)?;
         Self::expect_control_acknowledgement(setup_response)?;
 
         let requested_length = usize::from(request.length());
         let mut response = Vec::with_capacity(requested_length);
         while response.len() < requested_length {
-            match self.receive_in(bus, address, CONTROL_ENDPOINT)? {
+            match self.receive_in_with_retries(bus, address, CONTROL_ENDPOINT, attempts)? {
                 HostTransactionResponse::Data(payload) => {
                     let actual_length = response.len() + payload.len();
                     if payload.len() > maximum_packet_size {
@@ -3675,7 +3696,8 @@ impl FullSpeedHost {
             }
         }
 
-        let status_response = self.send_out(bus, address, CONTROL_ENDPOINT, Vec::new())?;
+        let status_response =
+            self.send_out_with_retries(bus, address, CONTROL_ENDPOINT, Vec::new(), attempts)?;
         Self::expect_control_acknowledgement(status_response)?;
         Ok(response)
     }
@@ -3684,7 +3706,8 @@ impl FullSpeedHost {
     ///
     /// `payload.len()` must equal `wLength`; data is packetized using the supplied endpoint-zero
     /// maximum packet size. A zero-length request skips the data stage. The device's status stage
-    /// must return an empty DATA packet.
+    /// must return an empty DATA packet. Transactions are not retried; use
+    /// [`Self::class_control_out_with_retries`] to retry missing responses.
     ///
     /// # Errors
     /// Returns [`ControlRequestError::InvalidRequest`] for a standard or IN request,
@@ -3701,6 +3724,33 @@ impl FullSpeedHost {
         payload: &[u8],
         maximum_packet_size: usize,
     ) -> Result<(), ControlRequestError<B::Error>> {
+        self.class_control_out_with_retries(
+            bus,
+            address,
+            request,
+            payload,
+            maximum_packet_size,
+            NonZeroUsize::MIN,
+        )
+    }
+
+    /// Completes a class/vendor OUT control request with bounded retries for missing responses.
+    ///
+    /// Each SETUP, data and status packet stage is attempted at most `attempts` times. NAK, STALL,
+    /// unexpected packets and transport errors are returned without retry; no wall-clock timeout is
+    /// modeled.
+    ///
+    /// # Errors
+    /// Returns the same validation, response and transport errors as [`Self::class_control_out`].
+    pub fn class_control_out_with_retries<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        request: SetupPacket,
+        payload: &[u8],
+        maximum_packet_size: usize,
+        attempts: NonZeroUsize,
+    ) -> Result<(), ControlRequestError<B::Error>> {
         if !is_class_or_vendor_control_out(request) {
             return Err(ControlRequestError::InvalidRequest);
         }
@@ -3716,15 +3766,20 @@ impl FullSpeedHost {
             ));
         }
 
-        let setup_response = self.send_setup(bus, address, request)?;
+        let setup_response = self.send_setup_with_retries(bus, address, request, attempts)?;
         Self::expect_control_acknowledgement(setup_response)?;
         for packet_payload in payload.chunks(maximum_packet_size) {
-            let response =
-                self.send_out(bus, address, CONTROL_ENDPOINT, packet_payload.to_vec())?;
+            let response = self.send_out_with_retries(
+                bus,
+                address,
+                CONTROL_ENDPOINT,
+                packet_payload.to_vec(),
+                attempts,
+            )?;
             Self::expect_control_acknowledgement(response)?;
         }
 
-        match self.receive_in(bus, address, CONTROL_ENDPOINT)? {
+        match self.receive_in_with_retries(bus, address, CONTROL_ENDPOINT, attempts)? {
             HostTransactionResponse::Data(status) if status.is_empty() => Ok(()),
             HostTransactionResponse::Data(status) => Err(ControlRequestError::ResponseTooLong {
                 expected: 0,

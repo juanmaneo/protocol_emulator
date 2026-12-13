@@ -272,6 +272,38 @@ impl FullSpeedPacketBus for DroppingResponseBus {
     }
 }
 
+struct DroppingSelectedResponseBus {
+    device: FullSpeedDevice,
+    response_exchanges_to_drop: Vec<usize>,
+    exchanges: usize,
+}
+
+impl FullSpeedPacketBus for DroppingSelectedResponseBus {
+    type Error = DeviceError;
+
+    fn exchange(&mut self, packet: &UsbPacket) -> Result<Option<UsbPacket>, Self::Error> {
+        self.exchanges += 1;
+        let response = self.device.handle_packet(packet)?;
+        let current_exchange = self.exchanges;
+        let drop_index = response.as_ref().and_then(|_| {
+            self.response_exchanges_to_drop
+                .iter()
+                .position(|candidate_exchange| *candidate_exchange == current_exchange)
+        });
+        if let Some(drop_index) = drop_index {
+            self.response_exchanges_to_drop.remove(drop_index);
+            Ok(None)
+        } else {
+            Ok(response)
+        }
+    }
+
+    fn bus_reset(&mut self) -> Result<(), Self::Error> {
+        self.device.bus_reset();
+        Ok(())
+    }
+}
+
 fn send_setup(
     device: &mut FullSpeedDevice,
     address: u8,
@@ -3017,6 +3049,76 @@ fn class_vendor_control_in_responses_support_short_and_truncated_mult_packet_dat
 }
 
 #[test]
+fn class_control_in_retries_lost_setup_data_and_status_responses() {
+    let mut device = enumerable_device();
+    let request = SetupPacket::new(0xA1, 0x41, 0x0200, 3, 8);
+    let response = vec![0x5A; 8];
+    device
+        .configure_class_control_in(request, response.clone())
+        .expect("class IN request is valid");
+    let mut bus = DroppingSelectedResponseBus {
+        device,
+        response_exchanges_to_drop: vec![2, 5, 9],
+        exchanges: 0,
+    };
+    let mut host = FullSpeedHost::new();
+    let address = Address::new(0).expect("default address fits");
+    let attempts = NonZeroUsize::new(2).expect("retry count is nonzero");
+
+    assert_eq!(
+        host.class_control_in_with_retries(&mut bus, address, request, 8, attempts),
+        Ok(response),
+        "class IN should recover from lost SETUP, data and status responses"
+    );
+    assert!(
+        bus.response_exchanges_to_drop.is_empty(),
+        "each control-transfer stage should have encountered its scheduled lost response"
+    );
+}
+
+#[test]
+fn class_control_in_retry_limit_is_bounded_and_nak_is_not_retried() {
+    let address = Address::new(0).expect("default address fits");
+    let request = SetupPacket::new(0xA1, 1, 0, 0, 8);
+    let attempts = NonZeroUsize::new(2).expect("retry count is nonzero");
+    let mut host = FullSpeedHost::new();
+    let mut no_response_bus = ScriptedBus::default();
+    for _ in 0..4 {
+        no_response_bus.respond(None);
+    }
+
+    assert_eq!(
+        host.class_control_in_with_retries(&mut no_response_bus, address, request, 8, attempts),
+        Err(ControlRequestError::UnexpectedResponse(
+            HostTransactionResponse::NoResponse
+        )),
+        "a class control request should stop after the configured SETUP attempts"
+    );
+    assert_eq!(
+        no_response_bus.packets.len(),
+        4,
+        "two SETUP attempts each send one token and one DATA packet"
+    );
+
+    let mut nak_bus = ScriptedBus::default();
+    nak_bus.setup_acknowledged();
+    nak_bus.respond(Some(UsbPacket::handshake(HandshakePid::Nak)));
+    nak_bus.respond(Some(UsbPacket::data(DataPid::Data1, Vec::new())));
+    assert_eq!(
+        host.class_control_in_with_retries(&mut nak_bus, address, request, 8, attempts),
+        Err(ControlRequestError::UnexpectedResponse(
+            HostTransactionResponse::Nak
+        )),
+        "a NAK should be returned without retrying the IN data stage"
+    );
+    assert_eq!(
+        nak_bus.responses.len(),
+        1,
+        "the retry helper should not consume a response after a NAK"
+    );
+}
+
+#[test]
 fn class_control_in_rejects_invalid_requests_and_propagates_bus_errors() {
     let mut host = FullSpeedHost::new();
     let address = Address::new(0).expect("default address fits");
@@ -3129,6 +3231,40 @@ fn class_vendor_control_out_packetizes_data_and_commits_after_status_ack() {
     assert_eq!(
         device.received_class_control_out_payloads(request),
         Some(expected_payloads.as_slice())
+    );
+}
+
+#[test]
+fn class_control_out_retries_lost_setup_data_and_status_responses_once() {
+    let mut device = enumerable_device();
+    let request = SetupPacket::new(0x21, 0x09, 0x0200, 3, 8);
+    device
+        .configure_class_control_out(request)
+        .expect("class OUT request is valid");
+    let mut bus = DroppingSelectedResponseBus {
+        device,
+        response_exchanges_to_drop: vec![2, 6, 9],
+        exchanges: 0,
+    };
+    let mut host = FullSpeedHost::new();
+    let address = Address::new(0).expect("default address fits");
+    let payload = vec![0x5A; 8];
+    let attempts = NonZeroUsize::new(2).expect("retry count is nonzero");
+
+    assert_eq!(
+        host.class_control_out_with_retries(&mut bus, address, request, &payload, 8, attempts),
+        Ok(()),
+        "class OUT should recover from lost SETUP, data and status responses"
+    );
+    assert!(
+        bus.response_exchanges_to_drop.is_empty(),
+        "each control-transfer stage should have encountered its scheduled lost response"
+    );
+    let received_payloads = vec![payload];
+    assert_eq!(
+        bus.device.received_class_control_out_payloads(request),
+        Some(received_payloads.as_slice()),
+        "a retried OUT data packet should be delivered only once"
     );
 }
 
