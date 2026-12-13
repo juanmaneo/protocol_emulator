@@ -17,6 +17,8 @@ use super::{
 
 /// Maximum packet size for a USB 2.0 High-Speed bulk endpoint, in bytes.
 pub const HIGH_SPEED_BULK_MAX_PACKET_SIZE: usize = 512;
+/// Maximum packet size for one USB 2.0 High-Speed interrupt transaction, in bytes.
+pub const HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE: usize = 1024;
 
 /// Reports invalid packets or endpoint configuration in the High-Speed bulk OUT model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -627,18 +629,18 @@ impl HighSpeedBulkOutHost {
     }
 }
 
-/// Reports invalid configuration, transmit buffering, or packet order in the High-Speed bulk IN model.
+/// Reports invalid configuration, transmit buffering, or packet order for a High-Speed IN endpoint.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
-pub enum HighSpeedBulkInError {
+pub enum HighSpeedInEndpointError {
     /// The transmit buffer must hold at least one packet.
-    #[error("High-Speed bulk IN buffer capacity must be nonzero")]
+    #[error("High-Speed IN buffer capacity must be nonzero")]
     InvalidBufferCapacity,
     /// The endpoint transmit buffer already contains its configured number of packets.
-    #[error("High-Speed bulk IN transmit buffer is full")]
+    #[error("High-Speed IN transmit buffer is full")]
     BufferFull,
-    /// A queued payload exceeds the High-Speed bulk maximum packet size.
-    #[error("payload length {length} exceeds High-Speed bulk maximum {maximum}")]
+    /// A queued payload exceeds the endpoint's maximum packet size.
+    #[error("payload length {length} exceeds High-Speed endpoint maximum {maximum}")]
     PayloadTooLarge { length: usize, maximum: usize },
     /// The endpoint received a packet other than an IN token.
     #[error("expected a High-Speed IN token")]
@@ -650,9 +652,15 @@ pub enum HighSpeedBulkInError {
     #[error("expected an ACK handshake, received {0:?}")]
     UnexpectedHandshake(HandshakePid),
     /// No DATA packet is waiting for host acknowledgement.
-    #[error("no High-Speed bulk IN DATA packet is awaiting acknowledgement")]
+    #[error("no High-Speed IN DATA packet is awaiting acknowledgement")]
     AckWithoutPendingData,
 }
+
+/// Reports errors from the High-Speed bulk IN API.
+///
+/// This alias preserves the bulk-specific public name while sharing the endpoint mechanics with
+/// High-Speed interrupt IN.
+pub type HighSpeedBulkInError = HighSpeedInEndpointError;
 
 const fn validate_in_buffer_capacity(buffer_capacity: usize) -> Result<(), HighSpeedBulkInError> {
     if buffer_capacity == 0 {
@@ -670,6 +678,7 @@ const fn validate_in_buffer_capacity(buffer_capacity: usize) -> Result<(), HighS
 #[derive(Debug)]
 pub struct HighSpeedBulkInEndpoint {
     buffer_capacity: usize,
+    maximum_packet_size: usize,
     expected_toggle: DataToggle,
     halted: bool,
     awaiting_ack: bool,
@@ -682,15 +691,26 @@ impl HighSpeedBulkInEndpoint {
     /// # Errors
     /// Returns [`HighSpeedBulkInError::InvalidBufferCapacity`] when the capacity is zero.
     pub const fn new(buffer_capacity: usize) -> Result<Self, HighSpeedBulkInError> {
+        Self::with_maximum_packet_size(buffer_capacity, HIGH_SPEED_BULK_MAX_PACKET_SIZE)
+    }
+
+    const fn with_maximum_packet_size(
+        buffer_capacity: usize,
+        maximum_packet_size: usize,
+    ) -> Result<Self, HighSpeedInEndpointError> {
         match validate_in_buffer_capacity(buffer_capacity) {
-            Ok(()) => Ok(Self::with_validated_capacity(buffer_capacity)),
+            Ok(()) => Ok(Self::with_validated_capacity(
+                buffer_capacity,
+                maximum_packet_size,
+            )),
             Err(error) => Err(error),
         }
     }
 
-    const fn with_validated_capacity(buffer_capacity: usize) -> Self {
+    const fn with_validated_capacity(buffer_capacity: usize, maximum_packet_size: usize) -> Self {
         Self {
             buffer_capacity,
+            maximum_packet_size,
             expected_toggle: DataToggle::Zero,
             halted: false,
             awaiting_ack: false,
@@ -702,12 +722,12 @@ impl HighSpeedBulkInEndpoint {
     ///
     /// # Errors
     /// Returns [`HighSpeedBulkInError::BufferFull`] when the queue has no free slot, or
-    /// [`HighSpeedBulkInError::PayloadTooLarge`] when `payload` exceeds 512 bytes.
+    /// [`HighSpeedBulkInError::PayloadTooLarge`] when `payload` exceeds the endpoint maximum.
     pub fn enqueue_payload(&mut self, payload: &[u8]) -> Result<(), HighSpeedBulkInError> {
-        if payload.len() > HIGH_SPEED_BULK_MAX_PACKET_SIZE {
+        if payload.len() > self.maximum_packet_size {
             return Err(HighSpeedBulkInError::PayloadTooLarge {
                 length: payload.len(),
-                maximum: HIGH_SPEED_BULK_MAX_PACKET_SIZE,
+                maximum: self.maximum_packet_size,
             });
         }
         if self.pending_payloads.len() == self.buffer_capacity {
@@ -776,6 +796,11 @@ impl HighSpeedBulkInEndpoint {
     /// Returns the configured transmit-buffer capacity in packets.
     pub const fn buffer_capacity(&self) -> usize {
         self.buffer_capacity
+    }
+
+    /// Returns the maximum payload size of one packet.
+    pub const fn maximum_packet_size(&self) -> usize {
+        self.maximum_packet_size
     }
 
     /// Returns the DATA PID used for the next newly transmitted packet.
@@ -851,7 +876,10 @@ impl HighSpeedBulkInDevice {
             }
         };
         let validated_endpoint = match validate_in_buffer_capacity(buffer_capacity) {
-            Ok(()) => HighSpeedBulkInEndpoint::with_validated_capacity(buffer_capacity),
+            Ok(()) => HighSpeedBulkInEndpoint::with_validated_capacity(
+                buffer_capacity,
+                HIGH_SPEED_BULK_MAX_PACKET_SIZE,
+            ),
             Err(endpoint_error) => {
                 return Err(HighSpeedBulkInDeviceError::Endpoint(endpoint_error));
             }
@@ -926,6 +954,85 @@ impl HighSpeedBulkInDevice {
     /// Sets the halted state; clearing a halt resets the DATA toggle to DATA0.
     pub const fn set_halted(&mut self, halted: bool) {
         self.pending_transaction = PendingInTransaction::Idle;
+        self.endpoint.set_halted(halted);
+    }
+}
+
+/// Models a bounded High-Speed interrupt IN endpoint at packet level.
+///
+/// The endpoint queues one transaction per packet, returns DATA0/DATA1 to matching IN tokens, and
+/// retains the head packet until ACK. An empty queue returns NAK. The endpoint supports up to 1024
+/// payload bytes in one transaction; microframe scheduling and high-bandwidth multiple transactions
+/// are not modeled.
+#[derive(Debug)]
+pub struct HighSpeedInterruptInEndpoint {
+    endpoint: HighSpeedBulkInEndpoint,
+}
+
+impl HighSpeedInterruptInEndpoint {
+    /// Creates an endpoint with room for `buffer_capacity` packets.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedInEndpointError::InvalidBufferCapacity`] when the capacity is zero.
+    pub const fn new(buffer_capacity: usize) -> Result<Self, HighSpeedInEndpointError> {
+        match validate_in_buffer_capacity(buffer_capacity) {
+            Ok(()) => Ok(Self {
+                endpoint: HighSpeedBulkInEndpoint::with_validated_capacity(
+                    buffer_capacity,
+                    HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE,
+                ),
+            }),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Adds one payload to the transmit queue.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedInEndpointError::BufferFull`] when the queue is full or
+    /// [`HighSpeedInEndpointError::PayloadTooLarge`] when `payload` exceeds 1024 bytes.
+    pub fn enqueue_payload(&mut self, payload: &[u8]) -> Result<(), HighSpeedInEndpointError> {
+        self.endpoint.enqueue_payload(payload)
+    }
+
+    /// Processes an IN token and returns DATA, NAK, or STALL.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedInEndpointError::NotInToken`] unless `packet` is an IN token.
+    pub fn receive_in_token(
+        &mut self,
+        packet: &UsbPacket,
+    ) -> Result<UsbPacket, HighSpeedInEndpointError> {
+        self.endpoint.receive_in_token(packet)
+    }
+
+    /// Processes a host ACK and advances the DATA toggle.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedInEndpointError::NotHandshake`] for a non-handshake packet,
+    /// [`HighSpeedInEndpointError::UnexpectedHandshake`] for a non-ACK handshake, or
+    /// [`HighSpeedInEndpointError::AckWithoutPendingData`] when no DATA packet awaits ACK.
+    pub fn receive_ack(&mut self, packet: &UsbPacket) -> Result<(), HighSpeedInEndpointError> {
+        self.endpoint.receive_ack(packet)
+    }
+
+    /// Returns the number of queued packets.
+    pub fn buffered_packet_count(&self) -> usize {
+        self.endpoint.buffered_packet_count()
+    }
+
+    /// Returns the configured transmit-buffer capacity in packets.
+    pub const fn buffer_capacity(&self) -> usize {
+        self.endpoint.buffer_capacity()
+    }
+
+    /// Returns the DATA PID used for the next newly transmitted packet.
+    pub const fn expected_data_pid(&self) -> DataPid {
+        self.endpoint.expected_data_pid()
+    }
+
+    /// Sets the halted state; clearing a halt resets the DATA toggle to DATA0.
+    pub const fn set_halted(&mut self, halted: bool) {
         self.endpoint.set_halted(halted);
     }
 }

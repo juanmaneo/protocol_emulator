@@ -8,13 +8,14 @@
 use std::num::NonZeroUsize;
 
 use protocol_emulator::usb::high_speed::{
-    HIGH_SPEED_BULK_MAX_PACKET_SIZE, HighSpeedBulkDevice, HighSpeedBulkDeviceError,
-    HighSpeedBulkInDevice, HighSpeedBulkInDeviceError, HighSpeedBulkInEndpoint,
-    HighSpeedBulkInError, HighSpeedBulkInHost, HighSpeedBulkInHostError,
+    HIGH_SPEED_BULK_MAX_PACKET_SIZE, HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE, HighSpeedBulkDevice,
+    HighSpeedBulkDeviceError, HighSpeedBulkInDevice, HighSpeedBulkInDeviceError,
+    HighSpeedBulkInEndpoint, HighSpeedBulkInError, HighSpeedBulkInHost, HighSpeedBulkInHostError,
     HighSpeedBulkInHostProgress, HighSpeedBulkOutDevice, HighSpeedBulkOutDeviceError,
     HighSpeedBulkOutEndpoint, HighSpeedBulkOutError, HighSpeedBulkOutHost,
     HighSpeedBulkOutHostError, HighSpeedBulkOutHostProgress, HighSpeedControlDevice,
     HighSpeedControlDeviceError, HighSpeedDevice, HighSpeedDeviceError, HighSpeedHost,
+    HighSpeedInEndpointError, HighSpeedInterruptInEndpoint,
 };
 use protocol_emulator::usb::{
     Address, DataPid, Endpoint, EndpointDirection, EndpointTransferType, EnumerationError,
@@ -689,6 +690,38 @@ fn bulk_in_endpoint_bounds_the_queue_and_repeats_data_until_ack() {
         Ok(data(DataPid::Data0, vec![0xA5])),
         "clearing halt resets the DATA toggle and retains queued data"
     );
+}
+
+#[test]
+fn interrupt_in_endpoint_supports_1024_byte_packets_and_ack_toggles() {
+    let mut endpoint = HighSpeedInterruptInEndpoint::new(1).expect("one packet slot is valid");
+    assert_eq!(endpoint.buffer_capacity(), 1);
+    assert_eq!(endpoint.expected_data_pid(), DataPid::Data0);
+    assert_eq!(
+        endpoint.enqueue_payload(&vec![0xA5; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE]),
+        Ok(())
+    );
+    assert_eq!(
+        endpoint.enqueue_payload(&[0; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE + 1]),
+        Err(HighSpeedInEndpointError::PayloadTooLarge {
+            length: HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE + 1,
+            maximum: HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE,
+        })
+    );
+
+    let in_token = token(TokenPid::In, 3, 2);
+    let packet = data(
+        DataPid::Data0,
+        vec![0xA5; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE],
+    );
+    assert_eq!(endpoint.receive_in_token(&in_token), Ok(packet.clone()));
+    assert_eq!(endpoint.receive_in_token(&in_token), Ok(packet));
+    assert_eq!(
+        endpoint.receive_ack(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(())
+    );
+    assert_eq!(endpoint.expected_data_pid(), DataPid::Data1);
+    assert_eq!(endpoint.buffered_packet_count(), 0);
 }
 
 #[test]
