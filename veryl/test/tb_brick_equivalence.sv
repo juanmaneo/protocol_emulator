@@ -1,1 +1,0 @@
-../../systemverilog/testbench/veryl/tb_brick_equivalence.sv

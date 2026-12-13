@@ -17,12 +17,12 @@ The runner copies `veryl/src/`, `Veryl.toml`, and `Veryl.lock` into a unique
 regenerate Veryl from RTL: doing that could hide drift in the checked-in Veryl
 sources. `veryl/sv/` and other existing build products are not modified or trusted.
 The production `systemverilog/rtl/` and freshly generated SV are compiled in **separate** Icarus
-elaborations with the identical `tb_brick_equivalence.sv`. There is no renaming,
+elaborations with the identical `systemverilog/testbench/veryl/tb_brick_equivalence.sv`. There is no renaming,
 collision between module/package names, rewriting of normal generated SV, or
 replacement of the CPU/cache/eFPGA/eTPU implementations.
 
 Both use the repository's functional SRAM model,
-`test/RM_IHPSG13_1P_64x16_c2_sim.sv`, rather than the lint stub. Unwritten SRAM and
+`systemverilog/testbench/macro/RM_IHPSG13_1P_64x16_c2_sim.sv`, rather than the lint stub. Unwritten SRAM and
 unreset registers remain unknown. Scratch contains generated sources, all tool
 logs, simulator binaries, and traces; failures always retain it, successful runs
 remove it unless `--keep` is given. Every external command is printed with literal

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Literal
 
 ROOT = Path(__file__).resolve().parents[2]
-HERE = Path(__file__).resolve().parent
+TESTBENCH = ROOT / "systemverilog/testbench/veryl/tb_brick_equivalence.sv"
 FIELDS = [
     ("cycle", 0),
     ("rst_n", 1),
@@ -94,8 +94,8 @@ def compile_design(design: Path, work: Path, label: str) -> Path:
     run(
         [
             "iverilog", "-g2012", "-s", "tb_brick_equivalence", "-o", binary,
-            ROOT / "scripts/timeunit.sv", *sources, HERE / "tb_brick_equivalence.sv",
-            ROOT / "test/RM_IHPSG13_1P_64x16_c2_sim.sv",
+            ROOT / "scripts/timeunit.sv", *sources, TESTBENCH,
+            ROOT / "systemverilog/testbench/macro/RM_IHPSG13_1P_64x16_c2_sim.sv",
         ],
         ROOT,
         work / (label + "-compile.log"),
@@ -216,7 +216,7 @@ def regression(work: Path, veryl: str) -> None:
     design = project / "sv"
     if not (design / "br_brick.sv").is_file():
         raise RuntimeError("Veryl build did not generate br_brick.sv")
-    rtl = compile_design(ROOT / "rtl", work, "rtl")
+    rtl = compile_design(ROOT / "systemverilog/rtl", work, "rtl")
     generated = compile_design(design, work, "veryl")
     rtl_trace, _ = simulate(rtl, work, "rtl")
     veryl_trace, _ = simulate(generated, work, "veryl")
