@@ -6,6 +6,9 @@
 #[path = "superspeed_tables.rs"]
 mod tables;
 
+/// USB 3.2 Gen 2 128b/132b data-block and scrambler primitives.
+pub mod gen2;
+
 /// Names the running disparity before the next 8b/10b symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunningDisparity {

@@ -44,7 +44,7 @@ for how to run the flow.
 
 - The Rust packet and endpoint models handle token, SOF, DATA0/DATA1 and handshake packets, CRCs, packet decoding, DATA toggles, duplicate OUT packets and IN retransmission until ACK. A complete USB host/device controller, enumeration and bus transaction sequencing are not implemented.
 - The full-speed CPU examples send fixed one-byte DATA0/DATA1 packets only. Variable-length payload streaming and packet reception in CPU firmware are not implemented; there is no host/device transaction controller.
-- USB 3.2 Gen 1 8b/10b symbol coding and data-scrambler primitives exist; ordered-set sequencing and link training, Gen 2, and USB4 routing, tunneling and Gen 4 link coding remain unimplemented. USB 2.0 High-Speed timing, chirp negotiation and PHY behavior are also unimplemented. None can run at line rate on this 96 MHz bit-banging CPU ([protocols](protocols.md)).
+- USB 3.2 Gen 1 8b/10b/scrambler primitives and Gen 2 128b/132b data-block/scrambler primitives exist. Control-block policy, ordered sets, SKP handling, link training and link state machines remain unimplemented; USB4 routing, tunneling and Gen 4 link coding are also unimplemented. USB 2.0 High-Speed timing, chirp negotiation and PHY behavior are also unimplemented. None can run at line rate on this 96 MHz bit-banging CPU ([protocols](protocols.md)).
 - ULPI/eFPGA feasibility and the brick's clock/floorplan targets need to be re-evaluated against the current architecture.
 
 ## Multi-brick

@@ -6,8 +6,8 @@ trace format are specified in `docs/isa.md`.
 
 The crate has the bit-sliced datapath, the pipeline, the 32-bit brick model and the assembler. Its
 `usb` module encodes and decodes USB 2.0 packet formats, models full-speed endpoint DATA toggles,
-and includes USB 3.2 Gen 1 8b/10b and scrambler primitives. It is not a complete host/device
-controller or SuperSpeed link implementation. The `protocol_emulator` binary
+and includes USB 3.2 Gen 1 8b/10b/scrambler and Gen 2 128b/132b data-block primitives. It is not
+a complete host/device controller or SuperSpeed link implementation. The `protocol_emulator` binary
 is the command-line front end.
 
 ## Run

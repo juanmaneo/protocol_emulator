@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Checks the public USB 3.2 Gen 1 8b/10b symbol codec.
 
+use protocol_emulator::usb::superspeed::gen2::{Gen2Error, Scrambler23};
 use protocol_emulator::usb::superspeed::{
     CodeWord10, CodecError, ControlSymbol, Decoder, Encoder, Gen1Context, Gen1Scrambler,
     RunningDisparity, Symbol,
@@ -87,6 +88,65 @@ fn gen1_training_bypasses_data_but_advances_and_control_advances() {
         control.process(Symbol::Data(0x00), Gen1Context::Normal),
         Symbol::Data(0x17)
     );
+}
+
+#[test]
+fn gen2_scrambler_matches_the_spec_seed_sequence_lsb_first() {
+    let mut scrambler = Scrambler23::usb3_gen2();
+    assert_eq!(scrambler.process_byte_lsb_first(0), 0x6C);
+    assert_eq!(scrambler.process_byte_lsb_first(0), 0xBD);
+    assert_eq!(scrambler.process_byte_lsb_first(0), 0x94);
+    assert_eq!(scrambler.process_byte_lsb_first(0), 0x98);
+}
+
+#[test]
+fn gen2_data_block_has_the_data_header_and_round_trips_payload() {
+    let payload = std::array::from_fn(|index| {
+        u8::try_from(index * 13).expect("payload byte remains in range")
+    });
+    let mut transmitter = Scrambler23::usb3_gen2();
+    let block = transmitter.encode_data_block(payload);
+    assert_eq!(&block[..4], &[true, true, false, false]);
+    let mut receiver = Scrambler23::usb3_gen2();
+    assert_eq!(receiver.decode_data_block(&block), Ok(payload));
+    assert_eq!(receiver.state(), transmitter.state());
+}
+
+#[test]
+fn gen2_scrambler_accepts_the_documented_usb4_seeds() {
+    assert_eq!(
+        Scrambler23::new(0x1F_EEDD)
+            .expect("23-bit USB4 seed")
+            .state(),
+        0x1F_EEDD
+    );
+    assert_eq!(
+        Scrambler23::new(0x06_07BB)
+            .expect("23-bit lane seed")
+            .state(),
+        0x06_07BB
+    );
+}
+
+#[test]
+fn gen2_scrambler_rejects_zero_or_oversized_seeds() {
+    assert_eq!(Scrambler23::new(0), Err(Gen2Error::InvalidSeed(0)));
+    assert_eq!(
+        Scrambler23::new(0x80_0000),
+        Err(Gen2Error::InvalidSeed(0x80_0000))
+    );
+}
+
+#[test]
+fn gen2_data_block_decoder_rejects_a_control_header() {
+    let mut block = [false; 132];
+    block[..4].copy_from_slice(&[false, false, true, true]);
+    let mut receiver = Scrambler23::usb3_gen2();
+    assert_eq!(
+        receiver.decode_data_block(&block),
+        Err(Gen2Error::InvalidDataHeader(0b1100))
+    );
+    assert_eq!(receiver.state(), Scrambler23::usb3_gen2().state());
 }
 
 #[test]
