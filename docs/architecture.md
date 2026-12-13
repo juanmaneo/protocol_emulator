@@ -2,7 +2,7 @@
 
 One Tiny Tapeout ASIC is one Matriochki brick: a 32-bit programmable protocol CPU in the center, separate eFPGA and data SRAM blocks on the west side, and one eTPU on the east side. A perimeter I/O corridor connects the brick to the Tiny Tapeout harness. This document specifies the target; [status](STATUS.md) tracks implementation and validation.
 
-The design is nested. A brick holds a 32-bit CPU; the CPU is four 8-bit tiny CPUs; each tiny CPU is two 4-bit nibbles. The same rule repeats at every level: a unit is joined to its neighbour by a link, and the links carry only what crosses the boundary. Bo within box within box.
+The design is nested. A brick holds a 32-bit CPU; the CPU is four 8-bit tiny CPUs; each tiny CPU is two 4-bit nibbles. The same rule repeats at every level: a unit is joined to its neighbour by a link, and the links carry only what crosses the boundary. Box within box within box.
 
 ## Levels
 
@@ -17,24 +17,32 @@ The design is nested. A brick holds a 32-bit CPU; the CPU is four 8-bit tiny CPU
 Level 0 is a datapath slice. Control is shared, so the nibble is not a CPU that runs a program alone.
 Counting nibbles, 32 bits is eight 4-bit CPUs, in four pairs.
 
-## Nibble and tiny CPU
+## Nibble
 
-A nibble holds its own part of the datapath, so none of its registers, Q, operand muxes, ALU or write-back crosses a link. The RTL is `systemverilog/rtl/pe_nibble.sv`; `pe_alu_slice.sv` is its ALU.
+A nibble holds its own part of the datapath. Its registers, Q, operand muxes, ALU and write-back stay
+inside it. The RTL is `systemverilog/rtl/pe_nibble.sv`, and `pe_alu_slice.sv` is its ALU.
 
-| Part | Per nibble |
-| --- | --- |
-| Register file | 8 × 4 bits |
-| Q | 4 bits |
-| Operand muxes and forwarding | 4 bits |
-| ALU | one `pe_alu_slice` |
-| Write-back | 4 bits |
-| `IN` and `LDI` data | 4 bits of `pins_in` or the immediate (low byte of a CPU only) |
+```text
++-------------------------------------------------------+
+|  nibble (4-bit CPU), bits 3:0 of every register       |
+|  8 x 4-bit registers, Q, operand muxes, forwarding,    |
+|  4-bit ALU slice, write-back latches                   |
+|                                                       |
+|  IN and LDI data in:      4 bits of pins_in or imm    |
+|  OUT register out:        4 bits (CPU 0 low nibble)   |
++-------------------------------------------------------+
+   | carry group g/p, zero     | shl f/q (up)    | shr f/q (down)
+   v                           v                 ^
+  prefix tree and neighbour nibble (see the nibble link)
+```
 
-Control stays in one place: a decoder, program counter, pipeline latches, DLY and instruction memory are shared by every nibble of the CPU. Each nibble receives the same selects.
+Control stays in one place. The decoder, program counter, pipeline latches, DLY and instruction memory
+are shared by every nibble of the CPU, and each nibble receives the same selects.
 
-Two nibbles form a tiny CPU with an 8-bit datapath. Control is shared, so the tiny CPU is one
-decoder, one program counter, one instruction memory and one set of pipeline latches, with two
-nibbles under it:
+## Tiny CPU
+
+Two nibbles form a tiny CPU with an 8-bit datapath. Control is shared, so the tiny CPU is one decoder,
+one program counter, one instruction memory and one set of pipeline latches, with two nibbles under it:
 
 ```text
 +-------------------------------------------------------+
@@ -49,46 +57,23 @@ nibbles under it:
                   nibble link (bit 3/4)
 ```
 
-Each nibble holds its own part of the datapath, so none of it crosses the link:
+The nibble link is the set of signals a nibble exposes to its neighbour. These are the ports of
+`pe_nibble`, one entry per signal:
 
-| Part | Per nibble |
-| --- | --- |
-| Register file | 8 × 4 bits |
-| Q | 4 bits |
-| Operand muxes and forwarding | 4 bits |
-| ALU | one `pe_alu_slice` |
-| Write-back | 4 bits |
+| Signals | Direction | What crosses |
+| --- | --- | --- |
+| `carry_group_g`, `carry_group_p` | up | group generate and propagate of the nibble's ALU carry, combined by the prefix tree |
+| `result_zero` | up | the nibble's result is all zero; ANDed with the other nibbles |
+| `shl_out_f`, `shl_out_q` | up | bit 3 of the ALU result and of Q, entering bit 0 of the nibble above |
+| `shr_out_f`, `shr_out_q` | down | bit 0 of the ALU result and of Q, entering bit 3 of the nibble below |
 
-The nibble link has 8 wires in the earlier count. The RTL carries the carry as a generate and
-propagate pair, so the carry row is two signals; the count is not re-derived here.
+A nibble does not forward its carry. It reports its group generate and propagate, and the carry into
+each nibble is a prefix combination of them. The RTL's `protocol_emulator` builds that prefix tree
+over all nibbles of the CPU, with `PREFIX_LEVELS = $clog2(SLICES)` levels, so the carry does not
+ripple through the nibbles one by one.
 
-| Wires | Direction | What crosses |
-| ---: | --- | --- |
-| 1 | low to high | carry into the high nibble, as the carry chain's generate and propagate pair (`carry_group_g`, `carry_group_p`) |
-| 2 | low to high | bit 3 of the low nibble's result and Q, into bit 0 of the high nibble (`<< 1`) |
-| 2 | high to low | bit 0 of the high nibble's result and Q, into bit 3 of the low nibble (`>> 1`) |
-| 1 | low to high | zero so far: the low nibble's result is zero, ANDed with the high nibble |
-| 2 | high to low | C (carry out of the high nibble) and Z (zero over the whole result) |
-
-The low nibble's carry-in comes from control, not from the link. The high nibble's carry out is the
-C flag, and the flags return to the low nibble so every nibble takes the same branch.
-
-The carry, the zero chain and the downward shift bits all fall in the same EX cycle. The downward
-shift bits depend on the carry from the low nibble, so they arrive as late as the carry. The 32-bit
-CPU carries this chain through eight nibbles, which is why its timing is the first number to measure.
-
-Two points are still open:
-
-- `OUT` drives the 8 bits of `pins_out`, and those pins sit on tiny CPU 0. The high nibble's bits
-  7:4 need 4 more wires to the pin driver, which the link table does not list. Either the link
-  carries them, or the high nibble drives `pins_out[7:4]` directly.
-- Control is shared, so a nibble is a datapath slice, not a CPU that runs a program alone. To make a
-  nibble a self-contained cascadable block, each one needs its own decoder, program counter and
-  instruction memory. That means eight program memories instead of four, about 200,704 µm² of extra
-  flop memory (derived: 4 × 50,176, before decoders).
-
-`pe_cpu32` names its carry links with the same rule: `carry[1]` is the nibble link in tiny CPU 0
-(bit 3/4), `carry[2]` is L1 (bit 7/8), and so on up to `carry[7]` (bit 27/28).
+The shifted-in bit is the neighbour's ALU result, so a shift waits for that neighbour's carry. Shifts
+take one hop across each boundary, and they do not form a chain of their own.
 
 ## 32-bit CPU
 
@@ -97,11 +82,16 @@ Two points are still open:
 - **One shared fetch block:** one PC, one decoder, one set of pipeline latches and one 64 × 16-bit instruction memory.
 - **Four tiny-CPU datapaths in lock-step:** CPU 0 holds bits 7:0, CPU 1 bits 15:8, CPU 2 bits 23:16 and CPU 3 bits 31:24. Each is two nibbles.
 - **Eight 32-bit registers and a 32-bit Q,** each split into eight 4-bit slices.
-- **Three byte links, L1 to L3,** at bit boundaries 7/8, 15/16 and 23/24. A carry, the zero detect, SHL and SHR cross them. The zero flag is the NOR of all 32 result bits, so every datapath takes the same branch.
+- **Three byte links, L1 to L3,** at bit boundaries 7/8, 15/16 and 23/24. The carry, the zero detect, SHL and SHR cross them.
 
-The pins stay 8 bits. `OUT` drives `pins_out` from bits 7:0 only, so the upper bytes never reach a pin. `IN` and `LDI` zero-extend their 8-bit value into the 32-bit datapath.
+The zero flag is the AND of the eight per-nibble zero terms, so every tiny CPU takes the same branch.
+C is the carry out of the top nibble, which is also what a brick above receives as its carry in.
 
-The [ISA](isa.md) defines instructions, timing and trace formats. The Rust model is `Cpu<8>`, and `protocol_emulator --slices 8` is its reference trace.
+The pins stay 8 bits. `OUT` drives `pins_out` from bits 7:0 only, so the upper bytes never reach a pin.
+`IN` and `LDI` zero-extend their 8-bit value into the 32-bit datapath.
+
+The [ISA](isa.md) defines instructions, timing and trace formats. The Rust model is `Cpu<8>`, and
+`protocol_emulator --slices 8` is its reference trace.
 
 ### Cascade: bricks as a longer CPU
 
@@ -130,24 +120,19 @@ bits 31:24. The space between the CPUs is free for the wiring.
 
 The links join the neighbouring tiny CPUs at the byte boundaries:
 
-| Link | Bit boundary | What crosses it |
+| Link | Bit boundary | Signals |
 | --- | --- | --- |
-| L1 | CPU 0 and CPU 1, bits 7 and 8 | carry, shift bits, zero and flag return |
+| L1 | CPU 0 and CPU 1, bits 7 and 8 | carry group g/p, zero, shl f/q up, shr f/q down |
 | L2 | CPU 1 and CPU 2, bits 15 and 16 | the same set |
 | L3 | CPU 2 and CPU 3, bits 23 and 24 | the same set |
 
-Each link has these wires:
+The nibble link carries the same signals at bit 3/4, 11/12, 19/20 and 27/28, inside the tiny CPUs.
+The carry and zero terms are prefix terms, so the physical tree decides how many wires cross each
+link. The RTL does not yet fix that number, and this document does not give one.
 
-| Wires | Direction | What it carries |
-| ---: | --- | --- |
-| 1 | towards CPU 3 | carry |
-| 4 | both ways | shift bits: ALU and Q, left and right |
-| 1 | towards CPU 3 | zero, reduced along the chain |
-| 2 | towards CPU 0 | flag return: the global C and Z, sent back to every tiny CPU |
-
-That is 8 wires per link and 24 for the whole U. The carry runs once from CPU 0 to CPU 3, and the
-carry out of CPU 3 is the C flag. Every tiny CPU needs the same C and Z, because every one of them
-takes the same branch. The flag return is how that happens.
+C and Z are single values in the shared control block. Inside a brick, C is the carry out of the top
+nibble and Z is the AND of all nibble zero terms. A brick with `HAS_HI` set takes them from the brick
+above through `flag_c_hi_in` and `flag_z_hi_in`, so the whole cascade branches on the same flags.
 
 Shared buses run along the U as well:
 
@@ -160,9 +145,9 @@ Shared buses run along the U as well:
 `IN` and `LDI` write the full 32-bit register. CPU 0 takes the 8-bit value and CPUs 1 to 3 write
 zeros, so every tiny CPU still performs a write.
 
-The carry ripples through all eight nibbles in one EX cycle, and the zero reduction and flag return
-follow in the same cycle. This combined path decides whether the 10.4 ns clock holds, and it is the
-path that misses timing in the standalone 32-bit CPU run ([status](STATUS.md#physical)).
+The carry prefix tree, the zero AND and the shift hops all fall in the same EX cycle. This combined
+path decides whether the 10.4 ns clock holds, and it is the path that misses timing in the standalone
+32-bit CPU run ([status](STATUS.md#physical)).
 
 This is the placement target for the physical flow. It is **not yet validated**: the staged
 LibreLane runs in `scripts/librelane/staged/RESULTS.md` use rectangular regions and state that they
