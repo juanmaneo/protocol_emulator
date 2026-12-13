@@ -1505,6 +1505,63 @@ fn string_descriptors_encode_utf16_language_ids_and_requested_prefixes() {
 }
 
 #[test]
+fn host_reads_language_ids_and_complete_string_descriptors() {
+    let mut device = enumerable_device();
+    device
+        .configure_string_descriptors(0x0409, vec!["Matriochki".to_owned()])
+        .expect("UTF-16 string descriptor fits");
+    let mut host = FullSpeedHost::new();
+    let address = Address::new(0).expect("default address fits");
+
+    assert_eq!(
+        host.read_string_descriptor(&mut device, address, 0, 0),
+        Ok(vec![4, 3, 0x09, 0x04]),
+        "index zero should return the configured language ID"
+    );
+    assert_eq!(
+        host.read_string_descriptor(&mut device, address, 1, 0x0409),
+        Ok(vec![
+            22, 3, 77, 0, 97, 0, 116, 0, 114, 0, 105, 0, 111, 0, 99, 0, 104, 0, 107, 0, 105, 0,
+        ]),
+        "the host should fetch the complete UTF-16LE string"
+    );
+}
+
+#[test]
+fn host_rejects_invalid_string_descriptor_requests_and_headers() {
+    let mut bus = ScriptedBus::default();
+    let mut host = FullSpeedHost::new();
+    let address = Address::new(5).expect("assigned address fits");
+    assert_eq!(
+        host.read_string_descriptor(&mut bus, address, 0, 0x0409),
+        Err(EnumerationError::InvalidStringDescriptorRequest),
+        "the language-ID descriptor must use language ID zero"
+    );
+    assert!(
+        bus.packets.is_empty(),
+        "invalid requests should not reach the bus"
+    );
+
+    bus.setup_acknowledged();
+    bus.in_data_acknowledged(DataPid::Data1, vec![3, 3]);
+    bus.status_out_acknowledged();
+    assert_eq!(
+        host.read_string_descriptor(&mut bus, address, 1, 0x0409),
+        Err(EnumerationError::InvalidStringDescriptor),
+        "string descriptors with odd byte lengths must be rejected"
+    );
+}
+
+#[test]
+fn string_descriptor_configuration_rejects_zero_language_id() {
+    assert_eq!(
+        enumerable_device().configure_string_descriptors(0, vec!["invalid".to_owned()]),
+        Err(DeviceError::InvalidStringLanguageId),
+        "language ID zero is reserved for the language-ID descriptor request"
+    );
+}
+
+#[test]
 fn string_descriptors_stall_for_unknown_indices_and_language_ids() {
     let mut device = enumerable_device();
     device

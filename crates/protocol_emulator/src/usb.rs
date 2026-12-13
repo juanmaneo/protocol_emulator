@@ -914,6 +914,9 @@ pub enum DeviceError {
     /// The supplied configuration descriptor has an invalid header or total length.
     #[error("USB configuration descriptor is invalid")]
     InvalidConfigurationDescriptor,
+    /// A configured USB string descriptor uses the reserved zero language ID.
+    #[error("USB string descriptors require a nonzero language ID")]
+    InvalidStringLanguageId,
     /// A configured string descriptor exceeds the one-byte USB descriptor length field.
     #[error("USB string descriptor has {utf16_units} UTF-16 code units; maximum is 126")]
     StringDescriptorTooLong { utf16_units: usize },
@@ -1178,13 +1181,17 @@ impl FullSpeedDevice {
     /// and string descriptors.
     ///
     /// # Errors
-    /// Returns [`DeviceError::TooManyStringDescriptors`] for more than 255 strings, or
+    /// Returns [`DeviceError::InvalidStringLanguageId`] for language ID zero,
+    /// [`DeviceError::TooManyStringDescriptors`] for more than 255 strings, or
     /// [`DeviceError::StringDescriptorTooLong`] when a string cannot fit the USB length field.
     pub fn configure_string_descriptors(
         &mut self,
         language_id: u16,
         strings: Vec<String>,
     ) -> Result<(), DeviceError> {
+        if language_id == 0 {
+            return Err(DeviceError::InvalidStringLanguageId);
+        }
         if strings.len() > MAX_STRING_DESCRIPTOR_INDEX {
             return Err(DeviceError::TooManyStringDescriptors {
                 count: strings.len(),
@@ -1772,7 +1779,7 @@ pub enum HostTransactionResponse {
     Unexpected(UsbPacket),
 }
 
-/// Reports a failed standard enumeration exchange.
+/// Reports a failed full-speed enumeration or descriptor exchange.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum EnumerationError<E: std::error::Error + 'static> {
@@ -1788,6 +1795,12 @@ pub enum EnumerationError<E: std::error::Error + 'static> {
     /// A configuration descriptor is malformed or has a repeated configuration value.
     #[error("USB configuration descriptor at index {0} is invalid")]
     InvalidConfigurationDescriptor(u8),
+    /// The requested string descriptor index and language ID combination is invalid.
+    #[error("USB string descriptor request has an invalid index or language ID")]
+    InvalidStringDescriptorRequest,
+    /// A returned string descriptor has an invalid type, length, or language-ID list.
+    #[error("USB string descriptor is invalid")]
+    InvalidStringDescriptor,
     /// A descriptor transfer ended early or returned more bytes than requested.
     #[error("USB descriptor length mismatch: expected {expected} bytes, received {actual}")]
     DescriptorLengthMismatch { expected: usize, actual: usize },
@@ -1900,6 +1913,7 @@ impl FullSpeedHost {
             bus,
             default_address,
             u16::from_le_bytes([0, DESCRIPTOR_DEVICE]),
+            0,
             DEVICE_DESCRIPTOR_LENGTH_U16,
         )?;
         if usize::from(device_descriptor[0]) != DEVICE_DESCRIPTOR_LENGTH
@@ -1930,6 +1944,7 @@ impl FullSpeedHost {
                 bus,
                 assigned_address,
                 descriptor_value,
+                0,
                 CONFIGURATION_DESCRIPTOR_LENGTH_U16,
             )?;
             if !has_configuration_descriptor_header(&configuration_header) {
@@ -1945,13 +1960,18 @@ impl FullSpeedHost {
                     actual: usize::from(total_length),
                 });
             }
-            let configuration_descriptor = if usize::from(total_length)
-                == CONFIGURATION_DESCRIPTOR_LENGTH
-            {
-                configuration_header
-            } else {
-                self.read_control_descriptor(bus, assigned_address, descriptor_value, total_length)?
-            };
+            let configuration_descriptor =
+                if usize::from(total_length) == CONFIGURATION_DESCRIPTOR_LENGTH {
+                    configuration_header
+                } else {
+                    self.read_control_descriptor(
+                        bus,
+                        assigned_address,
+                        descriptor_value,
+                        0,
+                        total_length,
+                    )?
+                };
             let valid_descriptor = is_complete_configuration_descriptor(&configuration_descriptor)
                 && configuration_values.insert(configuration_descriptor[5]);
             if !valid_descriptor {
@@ -1986,18 +2006,82 @@ impl FullSpeedHost {
         })
     }
 
+    /// Reads a language-ID descriptor (index 0) or one string descriptor over endpoint zero.
+    ///
+    /// Use language ID zero for index 0 and a supported nonzero language ID for other indices.
+    /// The returned vector contains the complete descriptor, including its two-byte header.
+    ///
+    /// # Errors
+    /// Returns [`EnumerationError::InvalidStringDescriptorRequest`] for an invalid index/language
+    /// pair, [`EnumerationError::InvalidStringDescriptor`] for a malformed response,
+    /// [`EnumerationError::UnexpectedResponse`] if the device stalls or returns an invalid control
+    /// stage, [`EnumerationError::DescriptorLengthMismatch`] for a short transfer, or
+    /// [`EnumerationError::Bus`] if the packet transport fails.
+    pub fn read_string_descriptor<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        descriptor_index: u8,
+        language_id: u16,
+    ) -> Result<Vec<u8>, EnumerationError<B::Error>> {
+        if (descriptor_index == 0) != (language_id == 0) {
+            return Err(EnumerationError::InvalidStringDescriptorRequest);
+        }
+        let descriptor_value = u16::from_le_bytes([descriptor_index, DESCRIPTOR_STRING]);
+        let header =
+            self.read_control_descriptor(bus, address, descriptor_value, language_id, 2)?;
+        let Some((&descriptor_length, &descriptor_type)) = header.first().zip(header.get(1)) else {
+            return Err(EnumerationError::DescriptorLengthMismatch {
+                expected: 2,
+                actual: header.len(),
+            });
+        };
+        let minimum_length = if descriptor_index == 0 { 4 } else { 2 };
+        if descriptor_type != DESCRIPTOR_STRING
+            || usize::from(descriptor_length) < minimum_length
+            || descriptor_length % 2 != 0
+        {
+            return Err(EnumerationError::InvalidStringDescriptor);
+        }
+        let descriptor = if usize::from(descriptor_length) == header.len() {
+            header
+        } else {
+            self.read_control_descriptor(
+                bus,
+                address,
+                descriptor_value,
+                language_id,
+                u16::from(descriptor_length),
+            )?
+        };
+        if descriptor.first() != Some(&descriptor_length)
+            || descriptor.get(1) != Some(&descriptor_type)
+        {
+            return Err(EnumerationError::InvalidStringDescriptor);
+        }
+        if descriptor_index == 0
+            && descriptor[2..].chunks_exact(2).any(|language_bytes| {
+                u16::from_le_bytes([language_bytes[0], language_bytes[1]]) == 0
+            })
+        {
+            return Err(EnumerationError::InvalidStringDescriptor);
+        }
+        Ok(descriptor)
+    }
+
     fn read_control_descriptor<B: FullSpeedPacketBus>(
         &mut self,
         bus: &mut B,
         address: Address,
         value: u16,
+        request_index: u16,
         length: u16,
     ) -> Result<Vec<u8>, EnumerationError<B::Error>> {
         let request = SetupPacket::new(
             REQUEST_TYPE_STANDARD_DEVICE_IN,
             REQUEST_GET_DESCRIPTOR,
             value,
-            0,
+            request_index,
             length,
         );
         let response = self.send_setup(bus, address, request)?;
