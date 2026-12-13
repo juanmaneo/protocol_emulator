@@ -529,7 +529,12 @@ pub(crate) fn run(root: &Path, cycles: &str) -> Result<()> {
         cycles.parse::<i32>().is_ok_and(|count| count > 0),
         "cycles must be a positive integer"
     );
-    for dir in ["rtl", "tb", "tiny_tapeout/src", "tiny_tapeout/test"] {
+    // Design sources only. Testbenches may drive stimulus on `negedge clk`, which the rule allows.
+    for dir in [
+        "systemverilog/rtl",
+        "systemverilog/fpga",
+        "systemverilog/tiny_tapeout",
+    ] {
         for path in files(&root.join(dir), "sv")? {
             let text =
                 fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;

@@ -97,6 +97,7 @@ The list of checks, with their commands, is in [docs/verification.md](docs/verif
 - [Verification](docs/verification.md): every check, its gate and its command.
 - [Architecture](docs/architecture.md) and [brick model](docs/brick_model.md).
 - [Development](docs/development.md): container, pinned versions and the Tiny Tapeout flow.
+- [Coding rules](coding_rules/): rules for every language in the repository, applied to all changes.
 - [Physical progress](docs/physical_progress.md): component validation and signoff gates.
 - [Arty A7-35T](docs/arty_a7.md) test board and [benchmark](docs/benchmark.md).
 - [Tiny Tapeout datasheet](tiny_tapeout/docs/info.md).

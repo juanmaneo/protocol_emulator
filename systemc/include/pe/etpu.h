@@ -45,7 +45,8 @@ struct EtpuJob {
     friend constexpr bool operator==(const EtpuJob&, const EtpuJob&) = default;
 };
 
-// Names the operation that the matrix unit takes on its port. The codes match systemverilog/rtl/etpu.sv.
+// Names the operation that the matrix unit takes on its port. The codes match
+// systemverilog/rtl/etpu.sv.
 enum class OpKind : std::uint8_t {
     // Does nothing, and the output holds.
     Nop,
@@ -88,8 +89,8 @@ constexpr std::uint32_t relu(std::uint32_t acc) {
 // Models the matrix unit: the weights, the accumulators, the products of a stream whose MAC
 // completes on the next clock, and the output registers. An operation on the port takes effect on
 // the next clock, because the RTL registers the port on entry. The MAC is two-stage, as in
-// systemverilog/rtl/etpu.sv: a STREAM registers its products on the step it applies and adds them into the
-// accumulators on the next step, and a READ that lands on that completing step returns the
+// systemverilog/rtl/etpu.sv: a STREAM registers its products on the step it applies and adds them
+// into the accumulators on the next step, and a READ that lands on that completing step returns the
 // completing value. The accumulators wrap modulo 2^32.
 class MatrixUnit {
 public:

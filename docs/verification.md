@@ -230,26 +230,8 @@ downloads go to `target/compiler-matrix`, which `cargo clean` removes.
 
 ### C++ conventions
 
-Not all of these rules have a tool behind them. The checked ones are in the table above.
-
-- C++23. The library is header-only in `systemc/include/pe`. `cli/` and `tests/` are the only
-  translation units.
-- A failing function returns `pe::Result<T, E>`, which wraps `std::expected` and adds no
-  storage (checked by `static_assert` in `result.h`). Library code does not throw. An exception
-  that reaches `sc_main` is a bug or an exhausted resource, and `pe::panic` (`panic.h`) reports
-  it and exits with status 101, as a Rust panic does.
-- `pe::Error` keeps its message in a `StaticString`, so building an error does not allocate.
-  Constant text is a `std::string_view`, because a `std::string` cannot be `constexpr`.
-- Error messages are tables in `DescribedError` (`described_error.h`). The compiler checks that
-  each enumerator has exactly one non-blank message, and that no message is shared.
-- No `operator[]` on containers, because it can insert an element. Use `find`, `contains`, `at`,
-  `front` or `back`.
-- Enumerations replace magic numbers, and `std::to_underlying` gives an enumerator's value.
-- Environment variables go only through `pe::get_or_set_env<Set>` (`env.h`). Nothing else calls
-  `getenv` or `setenv`. `Set` is a compile-time flag: `false` only reads, `true` also sets the
-  variable if the environment does not define it.
-- The one lint suppression is in `env.h`, around `get_or_set_env`. Any other suppression needs
-  approval.
+The coding rules for the SystemC model are in [C++ and SystemC rules](../coding_rules/systemc_cpp23_rules.md).
+The gates above check the parts that have a tool.
 
 ## Not covered
 

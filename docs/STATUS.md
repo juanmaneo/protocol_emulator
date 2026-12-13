@@ -22,6 +22,21 @@ The target brick has **no integrated fit, routed signoff or precheck result**. T
 - Audit the Tiny Tapeout pin budget and confirm the loader and observation modes against the integrated brick.
 - Compose the flat floorplan with the SRAM macro, then check PDN, placement, CTS, routing, timing, DRC, LVS and antenna. Run Tiny Tapeout precheck on the final streamout.
 
+## Coding rule gaps
+
+The rules are in [coding_rules](../coding_rules/). These places do not follow them yet:
+
+- Rust: unit tests of private helpers sit in `#[cfg(test)]` modules in 19 files under `crates/*/src`.
+  `crates/protocol_emulator/tests/common/mod.rs` has `#![allow(dead_code)]`. `crates/librelane_bot`
+  uses `anyhow` in a library.
+- C++: `systemc/include/pe/efpga.h` throws `std::out_of_range`, and `systemc/tests/brick_unit.h`
+  throws `std::length_error`. The rules forbid throwing in library code. Decide whether to return
+  results or to allow exceptions for caller-precondition violations.
+- SystemVerilog: `systemverilog/testbench/rtl/tb_protocol_emulator.sv` prints no `PASS` line. It is
+  only a reference for trace comparison.
+- Python: `ruff check` reports 978 findings under the repository's configuration (`ruff check --statistics .`).
+  `mypy` is not installed on the host; it runs in the dev image.
+
 ## Further work
 
 - Validate Hardcaml and the Arty A7 build and timing against the same brick topology.

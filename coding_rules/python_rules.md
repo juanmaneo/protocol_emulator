@@ -1,96 +1,75 @@
 # Python rules
 
-Adds to `generic_rules.md`; wins over it for Python. Baseline: Python 3.12+,
-PEP 8 (style) and PEP 257 (docstrings) are MANDATORY, enforced by tools, not by eye.
+These rules add to `generic_rules.md` and win over it for Python. The baseline is Python 3.11 or newer,
+PEP 8 (style) and PEP 257 (docstrings). The project's tools enforce them: its linter, formatter and type
+checker are configured in `pyproject.toml`. Do not change that configuration without asking.
 
 ## 1. Done means verified
-1. Minimum: `python3 -m py_compile file.py` (syntax only: a misspelled name still passes).
-2. Full, every check clean before saying "done":
-   - `ruff format --check .` (layout: indentation, spaces, blank lines, quotes, line breaks),
-   - `ruff check .` (PEP 8 naming and layout, PEP 257, bugs, security, simplifications),
-   - `mypy .` in strict mode (types),
-   - the tests (`pytest`, or `python3 -m unittest` when the project has no pytest).
-3. `ruff check --fix` / `ruff format` may fix the code; read what changed, then run every check again.
-4. Never silence a finding with `# noqa` or `# type: ignore` without the rule code and a comment saying
-   WHY (`# noqa: S603  -- argv is a fixed list, no shell`).
+1. Minimum: `python3 -m py_compile file.py`. It checks syntax only; a misspelled name still passes.
+2. Full, with every check clean before you say "done":
+   - the formatter in check mode (layout),
+   - the linter (PEP 8 naming and layout, PEP 257, bugs, security, simplifications),
+   - the type checker in strict mode,
+   - the tests.
+3. Auto-fix and format tools may change the code. Read what changed, then run every check again.
+4. Never silence a finding with `# noqa` or `# type: ignore` without the rule code and a comment saying WHY,
+   for example `# noqa: S603  -- argv is a fixed list, no shell`.
 
 ## 2. PEP 8, enforced
-1. The configuration below goes in `pyproject.toml` when the project has none. A project that already
-   configures ruff keeps its configuration; PEP 8 lets a team raise `line-length` up to 99, never beyond.
-   ```toml
-   [tool.ruff]
-   line-length = 79
+1. Indent with 4 spaces, never tabs. Keep code lines within 79 characters and docstrings and comments
+   within 72.
+2. Leave two blank lines around top-level definitions and one around methods. Import one name per line,
+   in three groups: standard library, third party, local.
+3. Naming: `snake_case` for functions, variables and modules; `CapWords` for classes and exceptions (an
+   exception name ends in `Error`); `UPPER_CASE` for module constants; a leading `_` for non-public names.
+   Never name a variable `l`, `O` or `I`. Never name one after a builtin (`list`, `id`, `type`, `input`).
+4. Use `is` or `is not` for `None`; `isinstance()` rather than comparing types; `startswith()` or
+   `endswith()` rather than slicing; `def` rather than assigning a lambda to a name.
 
-   [tool.ruff.lint]
-   preview = true    # turns on the pycodestyle E1/E2/E3 whitespace and blank-line rules
-   select = ["E", "W", "N", "D", "F", "B", "I", "UP", "SIM", "RET", "PTH", "BLE", "TRY", "S",
-             "ANN", "PL", "RUF", "PERF", "ERA", "T20", "A", "C4", "FBT"]
+## 3. Types and data
+1. Annotate every function signature. Use `Any` only at a boundary that is untyped (raw JSON), and convert
+   the value to typed data there.
+2. Use `@dataclass(frozen=True, slots=True)` or `NamedTuple` for records, and `Enum` for a closed set of
+   values, rather than dictionaries with string keys or boolean flags.
+3. Make arguments keyword-only (`*,`) for flags, and for any function with more than three parameters.
+4. Never use a mutable default argument. Use `None` and create the value inside the function.
+5. Never shadow a name: do not rebind it to a different meaning, reuse a loop variable after the loop, or
+   reassign a parameter.
 
-   [tool.ruff.lint.pycodestyle]
-   max-doc-length = 72    # PEP 8: docstrings and comments at 72
-
-   [tool.ruff.lint.pydocstyle]
-   convention = "pep257"
-
-   [tool.ruff.lint.per-file-ignores]
-   "tests/**" = ["S101", "D", "PLR2004"]
-
-   [tool.mypy]
-   strict = true
-   ```
-2. What it enforces, from PEP 8: 4-space indentation, no tabs; lines at 79 (code) and 72 (docstrings,
-   comments); two blank lines around top-level definitions, one around methods; one import per line,
-   grouped stdlib / third party / local, at the top of the file; spaces around operators and after commas,
-   none inside brackets; two spaces before an inline comment; one statement per line.
-3. Naming (PEP 8): `snake_case` functions, variables and modules; `CapWords` classes and exceptions
-   (exceptions end in `Error`); `UPPER_CASE` module constants; `_leading_underscore` for non-public names.
-   Never `l`, `O` or `I` as a name. Never a name that hides a builtin (`list`, `id`, `type`, `input`).
-4. PEP 8 programming advice: `is` / `is not` for `None`; `isinstance()` instead of comparing types;
-   `startswith()` / `endswith()` instead of slicing; empty sequences are falsy (`if not items:`);
-   `def` instead of assigning a lambda to a name; `return` either always with a value or never.
-
-## 3. Errors
-1. Never a bare `except:`, never `except Exception: pass`. Catch the narrowest exception that can happen.
-2. Never swallow: a caught exception is handled, or re-raised with context: `raise ConfigError(...) from
-   err` keeps the cause chain. Only best-effort cleanup may ignore one, with a comment saying WHY.
-3. One exception hierarchy per package (`class AppError(Exception)`, subclasses per failure). Never
-   return `None`, `False` or an error string in place of raising.
-4. `try` blocks hold only the line that can fail; the rest goes in `else`.
-5. `with` for every resource (files, locks, connections, temp dirs). No `open()` outside a `with`.
-6. `assert` is for tests and impossible states only: `python -O` removes it, so never use it to validate.
-7. Error text only at the edges (CLI message, HTTP response, log line).
-
-## 4. Types and data
-1. Type hints on every function signature (`mypy --strict` passes). `Any` only at a boundary that really
-   is untyped (raw JSON), converted to typed data right there.
-2. `@dataclass(frozen=True, slots=True)` or `NamedTuple` for records, `Enum` for closed sets of values,
-   instead of dicts with string keys or bool flags.
-3. Keyword-only arguments (`*,`) for flags and for any function with more than three parameters.
-4. No mutable default arguments (`def f(items=[])`): use `None` and create the value inside.
-5. No shadowing: never rebind a name to a different meaning, never reuse a loop variable after the loop,
-   never reassign a parameter. Ruff catches part of it (`A`, `PLW2901`, `F811`); the rest is on you.
+## 4. Errors
+1. Never write a bare `except:`, and never `except Exception: pass`. Catch the narrowest exception that can
+   occur.
+2. Never swallow an exception. Handle it, or re-raise it with context: `raise ConfigError(...) from err`
+   keeps the cause chain. Only best-effort cleanup may ignore one, with a comment saying WHY.
+3. Give each package one exception hierarchy, with a subclass for each failure. Never return `None`,
+   `False` or an error string in place of raising.
+4. Keep only the line that can fail inside a `try` block. Put the rest in `else`.
+5. Use `with` for every resource: files, locks, connections and temporary directories. Never call `open()`
+   outside a `with`.
+6. Use `assert` only in tests and for impossible states. `python -O` removes it, so it must never validate
+   input.
+7. Turn an error into text only at the edges: a command-line message or a log line.
 
 ## 5. Standard library first
-1. `pathlib.Path` for paths, not `os.path` string juggling.
-2. `subprocess.run([...], check=True)` with an argument list: NEVER `shell=True` with built strings.
-3. `logging` for diagnostics, not `print` (`print` only for a CLI's real output).
-4. `json`, `tomllib`, `csv`, `argparse`, `itertools`, `functools` before any dependency.
-5. Comprehensions and generators over manual loops that build lists, as long as they stay readable.
+1. Use `pathlib.Path` for paths, not string handling with `os.path`.
+2. Use `subprocess.run([...], check=True)` with an argument list. Never use `shell=True` with a built
+   string.
+3. Use `logging` for diagnostics. Use `print` only for a command's real output.
+4. Use `json`, `tomllib`, `argparse`, `itertools` and `functools` before adding a dependency.
 
 ## 6. Security
-1. No `eval`, `exec`, `pickle` of untrusted data, `yaml.load` (use `yaml.safe_load`).
-2. SQL through parameterized queries only (see `sql_rules.md`).
-3. Secrets from the environment, never in source or in logs.
+1. Never use `eval`, `exec`, `pickle` on untrusted data, or `yaml.load`. Use `yaml.safe_load`.
+2. Read secrets from the environment. Never put them in source or logs.
 
 ## 7. Tests
-1. Tests in `tests/`, through the public API, never `_private` functions.
-2. Fake what lies below the API (temp dirs with `tmp_path`, a local test server, environment of a
-   spawned process), never a test-only parameter in production code.
-3. One behaviour per test; the assertion message says what should have happened.
+1. Put tests in a test directory next to the code they test. Test through the public API, never a
+   `_private` function.
+2. Fake what lies below the API: temporary directories, a pseudo-terminal, the environment of a spawned
+   process. Never add a test-only parameter to production code.
+3. One behaviour per test. The assertion message says what should have happened.
 
-## 8. Packaging and environment
-1. Project metadata, dependencies and tool settings in `pyproject.toml` (one file, DRY).
-2. Never `pip install` into the system Python: use a virtualenv (`python3 -m venv .venv`), `uv` or `pipx`.
-3. Scripts start with `if __name__ == "__main__":` calling a `main()` that returns an exit code.
-4. Plain `.py` files only: no Jupyter/IPython notebooks or magics (`!cmd`, `%pip`, `%%time`). Shell commands
-   go in their own `sh` block (see `shell_rules.md`).
+## 8. Packaging and scripts
+1. Keep project metadata, dependencies and tool settings in one `pyproject.toml`.
+2. Never `pip install` into the system Python. Use a virtual environment.
+3. Put `if __name__ == "__main__":` at the end of a script. It calls a `main()` that returns an exit code.
+4. Use plain `.py` files only: no notebooks and no IPython magics.
