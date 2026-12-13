@@ -2,15 +2,74 @@
 
 One Tiny Tapeout ASIC is one Matriochki brick: a 32-bit programmable protocol CPU in the center, separate eFPGA and data SRAM blocks on the west side, and one eTPU on the east side. A perimeter I/O corridor connects the brick to the Tiny Tapeout harness. This document specifies the target; [status](STATUS.md) tracks implementation and validation.
 
+The design is nested. A brick holds a 32-bit CPU; the CPU is four 8-bit tiny CPUs; each tiny CPU is two 4-bit nibbles. The same rule repeats at every level: a unit is joined to its neighbour by a link, and the links carry only what crosses the boundary. Bo within box within box.
+
 ## Levels
 
-| Level | Unit | Composition |
-| ---: | --- | --- |
-| 0 | Nibble | One 4-bit ALU slice and its share of the datapath state |
-| 1 | Tiny CPU | Two nibbles forming an 8-bit datapath with shared control |
-| 2 | 32-bit CPU | Four byte lanes, eight nibbles total, sharing fetch and control |
-| 3 | Brick | One 32-bit CPU, one eFPGA, one data SRAM and one eTPU |
-| 4 | Matriochki | Multiple bricks connected at their edges |
+| Level | Unit | Built from | Width |
+| ---: | --- | --- | ---: |
+| 0 | Nibble (4-bit CPU) | 8 × 4-bit registers, Q, operand muxes, one 4-bit ALU slice, write-back latches | 4 |
+| 1 | Tiny CPU | 2 nibbles joined by the nibble link (bit 3/4) | 8 |
+| 2 | 32-bit CPU | 4 tiny CPUs joined by the L1 to L3 links, with one shared fetch block | 32 |
+| 3 | Brick | 32-bit CPU, 1 eFPGA, 1 data SRAM, 1 eTPU | 32 |
+| 4 | Matriochki | N bricks connected at their edges | N × 32 |
+
+Level 0 is a datapath slice. Control is shared, so the nibble is not a CPU that runs a program alone.
+Counting nibbles, 32 bits is eight 4-bit CPUs, in four pairs.
+
+## Nibble and tiny CPU
+
+A nibble holds its own part of the datapath, so none of its registers, Q, operand muxes, ALU or write-back crosses a link. The RTL is `systemverilog/rtl/pe_nibble.sv`; `pe_alu_slice.sv` is its ALU.
+
+| Part | Per nibble |
+| --- | --- |
+| Register file | 8 × 4 bits |
+| Q | 4 bits |
+| Operand muxes and forwarding | 4 bits |
+| ALU | one `pe_alu_slice` |
+| Write-back | 4 bits |
+| `IN` and `LDI` data | 4 bits of `pins_in` or the immediate (low byte of a CPU only) |
+
+Control stays in one place: a decoder, program counter, pipeline latches, DLY and instruction memory are shared by every nibble of the CPU. Each nibble receives the same selects.
+
+Two nibbles form a tiny CPU with an 8-bit datapath. The nibble link is 8 wires. Carry, zero, SHL and SHR cross it:
+
+| Wire | Direction | What crosses |
+| --- | --- | --- |
+| `carry_in`, group generate and propagate | up | the carry into bit 4, as a generate/propagate pair for the carry chain |
+| `zero` in and out | up | zero of the lower nibble, ANDed with this nibble's result |
+| `shl` in and out (`f`, `q`) | up | bit 3 of the SHL result, into bit 4 |
+| `shr` in and out (`f`, `q`) | down | bit 0 of the SHR result, into bit 3 |
+
+`pe_cpu32` names its carry links with the same rule: `carry[1]` is the nibble link in tiny CPU 0 (bit 3/4), `carry[2]` is L1 (bit 7/8), and so on up to `carry[7]` (bit 27/28).
+
+## 32-bit CPU
+
+`pe_cpu32` is `protocol_emulator` at `SLICES = 8`, with no logic of its own. It has:
+
+- **One shared fetch block:** one PC, one decoder, one set of pipeline latches and one 64 × 16-bit instruction memory.
+- **Four tiny-CPU datapaths in lock-step:** CPU 0 holds bits 7:0, CPU 1 bits 15:8, CPU 2 bits 23:16 and CPU 3 bits 31:24. Each is two nibbles.
+- **Eight 32-bit registers and a 32-bit Q,** each split into eight 4-bit slices.
+- **Three byte links, L1 to L3,** at bit boundaries 7/8, 15/16 and 23/24. A carry, the zero detect, SHL and SHR cross them. The zero flag is the NOR of all 32 result bits, so every datapath takes the same branch.
+
+The pins stay 8 bits. `OUT` drives `pins_out` from bits 7:0 only, so the upper bytes never reach a pin. `IN` and `LDI` zero-extend their 8-bit value into the 32-bit datapath.
+
+The [ISA](isa.md) defines instructions, timing and trace formats. The Rust model is `Cpu<8>`, and `protocol_emulator --slices 8` is its reference trace.
+
+### Cascade: bricks as a longer CPU
+
+The brick link lets a 32-bit CPU sit above or below another one, so the carry, zero and shift links continue across the boundary. `pe_cpu32` has `HAS_LO` and `HAS_HI` parameters that say whether a brick is below or above it. A stand-alone brick clears both and ties the link inputs to the single-CPU values. The cascade is a link, not a copy of the datapath, and the 64-bit examples (`carry_64`, `shift_64`) use it.
+
+## U-shaped placement
+
+The four tiny CPUs sit in a U around the free space that the wiring needs:
+
+- CPU 0 (bits 7:0) and CPU 1 (bits 15:8) form one arm, joined by L1.
+- CPU 2 (bits 23:16) joins CPU 1 by L2, and CPU 3 (bits 31:24) joins CPU 2 by L3.
+- The open side of the U faces the West side of the brick, toward the eFPGA and data SRAM. The eTPU is on the East side.
+- The space inside the U and between the CPUs is for the bridge wiring and the perimeter corridor.
+
+This is the placement target for the physical flow. It is **not yet validated**: the staged LibreLane runs in `scripts/librelane/staged/RESULTS.md` use rectangular regions and state that they are not a U-shaped CPU proof. The U is therefore a design decision, not a measured layout.
 
 ## Target
 
@@ -18,18 +77,18 @@ One Tiny Tapeout ASIC is one Matriochki brick: a 32-bit programmable protocol CP
 +---------------- Perimeter I/O corridor ----------------+
 |                                                         |
 |    West                 Center              East        |
-|  +-----------+                                          |
-|  |   eFPGA   |      +------------+      +-----------+   |
-|  +-----------+      | 32-bit CPU |      |   eTPU    |   |
-|                     +------------+      +-----------+   |
-|  +-----------+                                          |
+|  +-----------+       +---+---+                          |
+|  |   eFPGA   |       | T0| T1|                          |
+|  +-----------+       +---+---+      +-----------+       |
+|                      | T3| T2|      |   eTPU    |       |
+|  +-----------+       +---+---+      +-----------+       |
 |  | Data SRAM |                                          |
 |  +-----------+                                          |
 |                                                         |
 +---------------------------------------------------------+
 ```
 
-The eFPGA and SRAM have independent footprints; their vertical order is not fixed. The Tiny Tapeout allocation is **8 × 4 tiles (1724.16 × 710.64 µm)**. The clock target is **10.4 ns**, approximately 96 MHz.
+`T0` to `T3` are the four tiny CPUs. The CPU is drawn as a 2 × 2 block for the layout, and the U is the placement of its datapath slices. The eFPGA and SRAM have independent footprints; their vertical order is not fixed. The Tiny Tapeout allocation is **8 × 4 tiles (1724.16 × 710.64 µm)**. The clock target is **10.4 ns**, approximately 96 MHz.
 
 ### Shared SRAM interface
 
@@ -38,16 +97,6 @@ The ASIC data memory is one `RM_IHPSG13_1P_64x16_c2` hard macro, separate from C
 - The CPU addresses 32-bit words. Address `a` in `0..31` maps to SRAM word `2a` for bits 15:0 and `2a + 1` for bits 31:16. Both loads and stores access the low half first. Addresses `32..127` return zero on reads and discard writes without accessing SRAM.
 - The eFPGA and eTPU address 16-bit words directly with six address bits. A 32-bit CPU access is two independently arbitrated requests, not an atomic transaction. Programs must coordinate if multiple clients access the same data.
 - The registered SRAM interface responds two clocks after the grant. The complete CPU load/store latency also depends on the adapter and arbitration; it is not part of the ISA contract.
-
-## 32-bit CPU
-
-`pe_cpu32` uses one PC, decoder, pipeline and 64 × 16-bit flop-based instruction memory. It has eight 32-bit registers and one 32-bit `Q` register. `IN` and `OUT` use an eight-bit logical pin bus. The [ISA](isa.md) defines instructions, timing and trace formats.
-
-### Tiny CPU as two 4-bit CPUs
-
-Two 4-bit slices form an 8-bit byte lane; four byte lanes form the 32-bit datapath. The slices implement portions of one instruction stream, not independently programmable cores. In `systemverilog/rtl/protocol_emulator.sv`, `SLICES = 2` selects the 8-bit core and `SLICES = 8` is the configuration used by `pe_cpu32`.
-
-Each slice contributes four bits to the register file, `Q`, ALU and writeback path. Carry and zero detection span the configured width, and left/right shifts pass bits across slice boundaries. Flags are shared in the control path. `OUT` takes bits 7:0 from the operand.
 
 ## eFPGA
 
@@ -63,7 +112,7 @@ The software models start a job on a rising edge of eFPGA `ext_out[0]`. The defa
 
 Validate five parts independently before composing the chip:
 
-1. **32-bit CPU:** place and route the shared-control datapath and instruction memory.
+1. **32-bit CPU:** place and route the four tiny CPUs in the U, with the shared fetch block and instruction memory. Validate it as one cascade, not as separate lanes.
 2. **SRAM:** validate the hard macro in a standalone wrapper, including power, signal access and physical views.
 3. **eFPGA:** place and route the fabric as a separate west-side block.
 4. **eTPU:** place and route the single-client implementation as the east-side block.
