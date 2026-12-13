@@ -10,8 +10,8 @@ use protocol_emulator::usb::{
     EndpointDirection, EndpointError, EndpointTransferType, EnumerationError,
     FULL_SPEED_CLOCKS_PER_BIT, FrameNumber, FullSpeedDevice, FullSpeedEndpoint, FullSpeedHost,
     FullSpeedPacketBus, HandshakePid, HostTransactionResponse, InterruptTransferError,
-    IsochronousTransferError, LineState, PeriodicFrameError, SetupPacket, SetupPacketError,
-    StandardRequestError, StartOfFrameError, TokenPid, UsbPacket,
+    IsochronousTransferError, LOW_SPEED_CLOCKS_PER_BIT, LineState, PeriodicFrameError, SetupPacket,
+    SetupPacketError, StandardRequestError, StartOfFrameError, TokenPid, UsbPacket,
 };
 use std::collections::VecDeque;
 use std::error::Error;
@@ -5186,6 +5186,50 @@ fn full_speed_clock_samples_decode_cycle_expanded_packets() {
             "clock samples must decode the packet at the bit-cell centers"
         );
     }
+}
+
+#[test]
+fn low_speed_clock_samples_decode_cycle_expanded_packets() {
+    let packets = [
+        UsbPacket::token(TokenPid::Out, 7, 1).expect("OUT token fields fit"),
+        UsbPacket::data(DataPid::Data0, vec![0xA5; 2]),
+        UsbPacket::handshake(HandshakePid::Ack),
+    ];
+    for packet in packets {
+        let mut samples = vec![LineState::J; LOW_SPEED_CLOCKS_PER_BIT];
+        for state in packet.low_speed_line_states() {
+            samples.extend([state; LOW_SPEED_CLOCKS_PER_BIT]);
+        }
+        samples.extend([LineState::J; LOW_SPEED_CLOCKS_PER_BIT * 2]);
+        assert_eq!(
+            UsbPacket::decode_low_speed_clock_samples(&samples),
+            Ok(packet),
+            "Low-Speed clock samples must decode at bit-cell centers"
+        );
+    }
+}
+
+#[test]
+fn low_speed_clock_sample_decoder_rejects_missing_start_or_eop() {
+    use protocol_emulator::usb::PacketError;
+
+    assert_eq!(
+        UsbPacket::decode_low_speed_clock_samples(&[LineState::J; LOW_SPEED_CLOCKS_PER_BIT * 2]),
+        Err(PacketError::InvalidFraming),
+        "idle samples without a sync transition must be rejected"
+    );
+
+    let packet = UsbPacket::handshake(HandshakePid::Ack);
+    let mut samples = Vec::new();
+    for state in packet.low_speed_line_states() {
+        samples.extend([state; LOW_SPEED_CLOCKS_PER_BIT]);
+    }
+    samples.truncate(samples.len() - LOW_SPEED_CLOCKS_PER_BIT);
+    assert_eq!(
+        UsbPacket::decode_low_speed_clock_samples(&samples),
+        Err(PacketError::InvalidFraming),
+        "a packet without its final EOP J slot must be rejected"
+    );
 }
 
 #[test]

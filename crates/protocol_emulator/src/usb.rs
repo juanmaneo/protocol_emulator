@@ -508,6 +508,21 @@ impl UsbPacket {
         Self::decode_packet_line_states(states, false)
     }
 
+    /// Decodes one low-speed packet from samples taken once per emulator clock.
+    ///
+    /// Samples use normalized J, K and SE0 states, include idle J before the packet, and use exactly
+    /// [`LOW_SPEED_CLOCKS_PER_BIT`] samples per bit slot. The center sample of each slot is used.
+    /// This expects the emulator's aligned clock grid; it does not recover clock phase or model
+    /// receiver tolerance.
+    ///
+    /// # Errors
+    /// Returns [`PacketError::InvalidFraming`] when no packet start or complete EOP is captured, or
+    /// the same packet validation errors as [`Self::decode_low_speed_line_states`].
+    pub fn decode_low_speed_clock_samples(samples: &[LineState]) -> Result<Self, PacketError> {
+        let states = clock_samples_to_line_states(samples, LOW_SPEED_CLOCKS_PER_BIT)?;
+        Self::decode_low_speed_line_states(&states)
+    }
+
     /// Decodes one full-speed packet from samples taken once per emulator clock.
     ///
     /// Samples use normalized J, K and SE0 states, include idle J before the packet, and use exactly
@@ -519,29 +534,8 @@ impl UsbPacket {
     /// Returns [`PacketError::InvalidFraming`] when no packet start or complete EOP is captured, or
     /// the same packet validation errors as [`Self::decode_full_speed_line_states`].
     pub fn decode_full_speed_clock_samples(samples: &[LineState]) -> Result<Self, PacketError> {
-        let Some(first_packet_sample) = samples
-            .windows(2)
-            .position(|window| window[0] == LineState::J && window[1] == LineState::K)
-            .map(|index| index + 1)
-        else {
-            return Err(PacketError::InvalidFraming);
-        };
-
-        let mut states = vec![LineState::J];
-        let mut eop_se0_slots = 0_usize;
-        for samples in samples[first_packet_sample..].chunks_exact(FULL_SPEED_CLOCKS_PER_BIT) {
-            let sample = samples[FULL_SPEED_CLOCKS_PER_BIT / 2];
-            states.push(sample);
-            match sample {
-                LineState::Se0 => eop_se0_slots = eop_se0_slots.saturating_add(1),
-                LineState::J if eop_se0_slots >= 2 => {
-                    return Self::decode_full_speed_line_states(&states);
-                }
-                LineState::J | LineState::K => eop_se0_slots = 0,
-            }
-        }
-
-        Err(PacketError::InvalidFraming)
+        let states = clock_samples_to_line_states(samples, FULL_SPEED_CLOCKS_PER_BIT)?;
+        Self::decode_full_speed_line_states(&states)
     }
 
     fn decode_packet_line_states(
@@ -704,6 +698,33 @@ impl UsbPacket {
             _ => Err(PacketError::UnsupportedPid(pid)),
         }
     }
+}
+
+fn clock_samples_to_line_states(
+    samples: &[LineState],
+    clocks_per_bit: usize,
+) -> Result<Vec<LineState>, PacketError> {
+    let Some(first_packet_sample) = samples
+        .windows(2)
+        .position(|window| window[0] == LineState::J && window[1] == LineState::K)
+        .map(|index| index + 1)
+    else {
+        return Err(PacketError::InvalidFraming);
+    };
+
+    let mut states = vec![LineState::J];
+    let mut eop_se0_slots = 0_usize;
+    for samples in samples[first_packet_sample..].chunks_exact(clocks_per_bit) {
+        let sample = samples[clocks_per_bit / 2];
+        states.push(sample);
+        match sample {
+            LineState::Se0 => eop_se0_slots = eop_se0_slots.saturating_add(1),
+            LineState::J if eop_se0_slots >= 2 => return Ok(states),
+            LineState::J | LineState::K => eop_se0_slots = 0,
+        }
+    }
+
+    Err(PacketError::InvalidFraming)
 }
 
 fn sync_line_states(bit_count: usize) -> Vec<LineState> {
