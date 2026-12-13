@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Checks the public USB 3.2 Gen 1 8b/10b symbol codec.
 
-use protocol_emulator::usb::superspeed::gen2::{Gen2Error, Scrambler23};
+use protocol_emulator::usb::superspeed::gen2::{ControlBlockMode, Gen2Error, Scrambler23};
 use protocol_emulator::usb::superspeed::{
     CodeWord10, CodecError, ControlSymbol, Decoder, Encoder, Gen1Context, Gen1Scrambler,
     RunningDisparity, Symbol,
@@ -145,6 +145,101 @@ fn gen2_data_block_decoder_rejects_a_control_header() {
     assert_eq!(
         receiver.decode_data_block(&block),
         Err(Gen2Error::InvalidDataHeader(0b1100))
+    );
+    assert_eq!(receiver.state(), Scrambler23::usb3_gen2().state());
+}
+
+#[test]
+fn gen2_training_control_block_bypasses_and_advances_specified_symbols() {
+    let payload = [0; 16];
+    let mut transmitter = Scrambler23::usb3_gen2();
+    let block =
+        transmitter.encode_control_block(payload, ControlBlockMode::Training { dc_balance: true });
+    assert_eq!(&block[..4], &[false, false, true, true]);
+    assert!(block[4..12].iter().all(|bit| !bit));
+    assert!(block[12..20].iter().any(|bit| *bit));
+    assert!(block[4 + 14 * 8..].iter().all(|bit| !bit));
+
+    let mut receiver = Scrambler23::usb3_gen2();
+    assert_eq!(
+        receiver.decode_control_block(&block, ControlBlockMode::Training { dc_balance: true }),
+        Ok(payload)
+    );
+    assert_eq!(receiver.state(), transmitter.state());
+}
+
+#[test]
+fn gen2_training_control_block_scrambles_final_symbols_without_dc_balance() {
+    let payload = [0; 16];
+    let mut transmitter = Scrambler23::usb3_gen2();
+    let block =
+        transmitter.encode_control_block(payload, ControlBlockMode::Training { dc_balance: false });
+    assert!(block[4 + 14 * 8..].iter().any(|bit| *bit));
+    let mut receiver = Scrambler23::usb3_gen2();
+    assert_eq!(
+        receiver.decode_control_block(&block, ControlBlockMode::Training { dc_balance: false }),
+        Ok(payload)
+    );
+    assert_eq!(receiver.state(), transmitter.state());
+}
+
+#[test]
+fn gen2_sds_control_block_bypasses_symbols_and_advances_scrambler() {
+    let payload: [u8; 16] =
+        std::array::from_fn(|index| u8::try_from(index * 11).expect("SDS payload bytes fit"));
+    let mut transmitter = Scrambler23::usb3_gen2();
+    let block = transmitter.encode_control_block(payload, ControlBlockMode::Sds);
+    let expected_bits: [bool; 128] =
+        std::array::from_fn(|index| payload[index / 8] & (1 << (index % 8)) != 0);
+    assert_eq!(&block[4..], &expected_bits);
+
+    let mut receiver = Scrambler23::usb3_gen2();
+    assert_eq!(
+        receiver.decode_control_block(&block, ControlBlockMode::Sds),
+        Ok(payload)
+    );
+    assert_eq!(receiver.state(), transmitter.state());
+}
+
+#[test]
+fn gen2_sync_control_block_bypasses_payload_and_resets_scrambler() {
+    let payload = [0xa5; 16];
+    let mut transmitter = Scrambler23::usb3_gen2();
+    transmitter.process_byte_lsb_first(0);
+    let block = transmitter.encode_control_block(payload, ControlBlockMode::Sync);
+    assert_eq!(transmitter.state(), Scrambler23::usb3_gen2().state());
+
+    let mut receiver = Scrambler23::new(0x0012_3456).expect("nonzero 23-bit seed");
+    assert_eq!(
+        receiver.decode_control_block(&block, ControlBlockMode::Sync),
+        Ok(payload)
+    );
+    assert_eq!(receiver.state(), Scrambler23::usb3_gen2().state());
+}
+
+#[test]
+fn gen2_skp_control_block_has_192_payload_bits_without_advancing_scrambler() {
+    let payload: [u8; 24] =
+        std::array::from_fn(|index| u8::try_from(index * 9).expect("SKP payload bytes fit"));
+    let scrambler = Scrambler23::usb3_gen2();
+    let block = scrambler.encode_skp_control_block(payload);
+    assert_eq!(&block[..4], &[false, false, true, true]);
+    assert_eq!(scrambler.decode_skp_control_block(&block), Ok(payload));
+    assert_eq!(scrambler.state(), Scrambler23::usb3_gen2().state());
+}
+
+#[test]
+fn gen2_control_block_decoders_reject_wrong_headers_without_advancing() {
+    let invalid_control = [false; 132];
+    let invalid_skp = [false; 196];
+    let mut receiver = Scrambler23::usb3_gen2();
+    assert_eq!(
+        receiver.decode_control_block(&invalid_control, ControlBlockMode::Sds),
+        Err(Gen2Error::InvalidControlHeader(0))
+    );
+    assert_eq!(
+        receiver.decode_skp_control_block(&invalid_skp),
+        Err(Gen2Error::InvalidControlHeader(0))
     );
     assert_eq!(receiver.state(), Scrambler23::usb3_gen2().state());
 }
