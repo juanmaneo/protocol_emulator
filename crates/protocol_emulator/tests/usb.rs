@@ -2469,6 +2469,54 @@ fn low_speed_enumeration_accepts_interrupt_endpoint_limits() {
 }
 
 #[test]
+fn low_speed_interrupt_in_respects_the_minimum_frame_interval() {
+    let address = Address::new(5).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("interrupt endpoint fits");
+    let configuration = low_speed_configuration_descriptor(3, 8, 10);
+    let mut device = low_speed_device(configuration);
+    let mut host = FullSpeedHost::new();
+    host.enumerate_low_speed(&mut device, address)
+        .expect("Low-Speed interrupt device enumerates");
+    device
+        .configure_endpoint(endpoint, EndpointDirection::In, 8)
+        .expect("endpoint matches its Low-Speed descriptor");
+
+    device
+        .queue_in_payload(endpoint, vec![0x5a])
+        .expect("payload fits the Low-Speed endpoint");
+    let first_frame = host
+        .send_start_of_frame(&mut device)
+        .expect("first frame is emitted");
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, endpoint, first_frame),
+        Ok(Some(HostTransactionResponse::Data(vec![0x5a]))),
+        "the first Low-Speed interrupt poll is immediately due"
+    );
+
+    for _ in 1..10 {
+        let frame = host
+            .send_start_of_frame(&mut device)
+            .expect("frame advances");
+        assert_eq!(
+            host.poll_interrupt_in(&mut device, address, endpoint, frame),
+            Ok(None),
+            "a 10-frame Low-Speed interval must suppress early polls"
+        );
+    }
+    device
+        .queue_in_payload(endpoint, vec![0xa5])
+        .expect("second payload fits the Low-Speed endpoint");
+    let due_frame = host
+        .send_start_of_frame(&mut device)
+        .expect("the due frame is emitted");
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, endpoint, due_frame),
+        Ok(Some(HostTransactionResponse::Data(vec![0xa5]))),
+        "the next interrupt poll is due after 10 frames"
+    );
+}
+
+#[test]
 fn low_speed_device_and_host_reject_illegal_endpoint_descriptors() {
     let invalid_descriptors = [
         (2, 8, 10),
