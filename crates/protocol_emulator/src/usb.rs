@@ -7,6 +7,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 
+/// Compiles USB packets into programs for the 8-bit CPU.
+pub mod firmware;
 /// USB 3.2 SuperSpeed symbol coding and link primitives.
 pub mod superspeed;
 
