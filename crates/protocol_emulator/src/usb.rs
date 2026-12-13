@@ -637,6 +637,103 @@ pub enum EndpointDirection {
     In,
 }
 
+/// Identifies the transfer type advertised by a full-speed endpoint descriptor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndpointTransferType {
+    /// Periodic, bandwidth-reserved transfer.
+    Isochronous,
+    /// Reliable bulk transfer.
+    Bulk,
+    /// Periodic, low-latency transfer.
+    Interrupt,
+}
+
+/// Describes one endpoint declared by an interface alternate setting.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsbEndpointDescriptor {
+    endpoint: Endpoint,
+    direction: EndpointDirection,
+    transfer_type: EndpointTransferType,
+    maximum_packet_size: u16,
+    interval: u8,
+}
+
+impl UsbEndpointDescriptor {
+    /// Returns the endpoint number.
+    pub const fn endpoint(&self) -> Endpoint {
+        self.endpoint
+    }
+
+    /// Returns the endpoint direction relative to the device.
+    pub const fn direction(&self) -> EndpointDirection {
+        self.direction
+    }
+
+    /// Returns the advertised transfer type.
+    pub const fn transfer_type(&self) -> EndpointTransferType {
+        self.transfer_type
+    }
+
+    /// Returns the maximum packet size in bytes.
+    pub const fn maximum_packet_size(&self) -> u16 {
+        self.maximum_packet_size
+    }
+
+    /// Returns the advertised polling interval.
+    pub const fn interval(&self) -> u8 {
+        self.interval
+    }
+}
+
+/// Describes one interface alternate setting and its declared endpoints.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UsbInterfaceDescriptor {
+    number: u8,
+    alternate_setting: u8,
+    class_code: u8,
+    subclass_code: u8,
+    protocol_code: u8,
+    string_index: u8,
+    endpoints: Vec<UsbEndpointDescriptor>,
+}
+
+impl UsbInterfaceDescriptor {
+    /// Returns the interface number shared by its alternate settings.
+    pub const fn number(&self) -> u8 {
+        self.number
+    }
+
+    /// Returns this alternate-setting number.
+    pub const fn alternate_setting(&self) -> u8 {
+        self.alternate_setting
+    }
+
+    /// Returns the USB class code.
+    pub const fn class_code(&self) -> u8 {
+        self.class_code
+    }
+
+    /// Returns the USB subclass code.
+    pub const fn subclass_code(&self) -> u8 {
+        self.subclass_code
+    }
+
+    /// Returns the USB protocol code.
+    pub const fn protocol_code(&self) -> u8 {
+        self.protocol_code
+    }
+
+    /// Returns the string-descriptor index, or zero when none is assigned.
+    pub const fn string_index(&self) -> u8 {
+        self.string_index
+    }
+
+    /// Returns the endpoints declared by this alternate setting.
+    pub fn endpoints(&self) -> &[UsbEndpointDescriptor] {
+        &self.endpoints
+    }
+}
+
 /// Reports invalid endpoint operations in the packet-level transfer model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum EndpointError {
@@ -911,7 +1008,7 @@ pub enum DeviceError {
     /// The supplied device descriptor has invalid fields or endpoint-zero sizing.
     #[error("USB device descriptor is invalid or disagrees with endpoint zero")]
     InvalidDeviceDescriptor,
-    /// The supplied configuration descriptor has an invalid header or total length.
+    /// The supplied configuration descriptor or its interface/endpoint topology is invalid.
     #[error("USB configuration descriptor is invalid")]
     InvalidConfigurationDescriptor,
     /// A configured USB string descriptor uses the reserved zero language ID.
@@ -939,6 +1036,14 @@ struct ConfiguredEndpoint {
 struct StringDescriptorSet {
     language_id: u16,
     descriptors: Vec<Vec<u8>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConfigurationParseError {
+    DescriptorLength,
+    InterfaceDescriptor,
+    EndpointDescriptor,
+    Topology,
 }
 
 #[derive(Clone, Copy)]
@@ -982,6 +1087,8 @@ const FEATURE_ENDPOINT_HALT: u16 = 0;
 const DESCRIPTOR_DEVICE: u8 = 1;
 const DESCRIPTOR_CONFIGURATION: u8 = 2;
 const DESCRIPTOR_STRING: u8 = 3;
+const DESCRIPTOR_INTERFACE: u8 = 4;
+const DESCRIPTOR_ENDPOINT: u8 = 5;
 const STRING_DESCRIPTOR_HEADER_LENGTH: usize = 2;
 const MAX_STRING_DESCRIPTOR_INDEX: usize = u8::MAX as usize;
 const DEVICE_DESCRIPTOR_LENGTH: usize = 18;
@@ -1004,6 +1111,167 @@ fn is_complete_configuration_descriptor(descriptor: &[u8]) -> bool {
         && has_configuration_descriptor_header(descriptor)
         && usize::from(u16::from_le_bytes([descriptor[2], descriptor[3]])) == descriptor.len()
         && descriptor[5] != 0
+}
+
+fn finish_interface(
+    current_interface: Option<(UsbInterfaceDescriptor, usize)>,
+    interfaces: &mut Vec<UsbInterfaceDescriptor>,
+) -> Result<(), ConfigurationParseError> {
+    if let Some((interface, expected_endpoints)) = current_interface {
+        if interface.endpoints.len() != expected_endpoints {
+            return Err(ConfigurationParseError::Topology);
+        }
+        interfaces.push(interface);
+    }
+    Ok(())
+}
+
+fn parse_configuration_interfaces(
+    descriptor: &[u8],
+) -> Result<Vec<UsbInterfaceDescriptor>, ConfigurationParseError> {
+    if !is_complete_configuration_descriptor(descriptor) {
+        return Err(ConfigurationParseError::DescriptorLength);
+    }
+    let mut interfaces = Vec::new();
+    let mut interface_numbers = HashSet::new();
+    let mut alternate_settings = HashSet::new();
+    let mut endpoint_addresses = HashSet::new();
+    let mut endpoint_owners = HashMap::new();
+    let mut current_interface = None;
+    let mut offset = CONFIGURATION_DESCRIPTOR_LENGTH;
+    while offset < descriptor.len() {
+        let remaining = descriptor
+            .get(offset..)
+            .ok_or(ConfigurationParseError::DescriptorLength)?;
+        let descriptor_length = remaining
+            .first()
+            .copied()
+            .map(usize::from)
+            .ok_or(ConfigurationParseError::DescriptorLength)?;
+        if descriptor_length < 2 || descriptor_length > remaining.len() {
+            return Err(ConfigurationParseError::DescriptorLength);
+        }
+        let item = &remaining[..descriptor_length];
+        match item[1] {
+            DESCRIPTOR_INTERFACE => {
+                finish_interface(current_interface.take(), &mut interfaces)?;
+                endpoint_addresses.clear();
+                if descriptor_length != 9 {
+                    return Err(ConfigurationParseError::InterfaceDescriptor);
+                }
+                let number = item[2];
+                let alternate_setting = item[3];
+                if !alternate_settings.insert((number, alternate_setting)) {
+                    return Err(ConfigurationParseError::Topology);
+                }
+                interface_numbers.insert(number);
+                current_interface = Some((
+                    UsbInterfaceDescriptor {
+                        number,
+                        alternate_setting,
+                        class_code: item[5],
+                        subclass_code: item[6],
+                        protocol_code: item[7],
+                        string_index: item[8],
+                        endpoints: Vec::new(),
+                    },
+                    usize::from(item[4]),
+                ));
+            }
+            DESCRIPTOR_ENDPOINT => {
+                if descriptor_length != 7 {
+                    return Err(ConfigurationParseError::EndpointDescriptor);
+                }
+                let Some((interface, _)) = current_interface.as_mut() else {
+                    return Err(ConfigurationParseError::Topology);
+                };
+                let address = item[2];
+                if address & 0x70 != 0 || address & 0x0f == 0 {
+                    return Err(ConfigurationParseError::EndpointDescriptor);
+                }
+                if !endpoint_addresses.insert(address) {
+                    return Err(ConfigurationParseError::Topology);
+                }
+                if let Some(owner) = endpoint_owners.get(&address) {
+                    if *owner != interface.number {
+                        return Err(ConfigurationParseError::Topology);
+                    }
+                } else {
+                    endpoint_owners.insert(address, interface.number);
+                }
+                let endpoint = Endpoint::new(address & 0x0f)
+                    .map_err(|_| ConfigurationParseError::EndpointDescriptor)?;
+                let direction = if address & 0x80 == 0 {
+                    EndpointDirection::Out
+                } else {
+                    EndpointDirection::In
+                };
+                let attributes = item[3];
+                let transfer_type = match attributes & 0x03 {
+                    1 => EndpointTransferType::Isochronous,
+                    2 => EndpointTransferType::Bulk,
+                    3 => EndpointTransferType::Interrupt,
+                    _ => return Err(ConfigurationParseError::EndpointDescriptor),
+                };
+                let maximum_packet_size = u16::from_le_bytes([item[4], item[5]]);
+                let supported_endpoint = maximum_packet_size & !0x07ff == 0
+                    && match transfer_type {
+                        EndpointTransferType::Isochronous => {
+                            attributes & 0xc0 == 0
+                                && attributes & 0x30 != 0x30
+                                && (1..=1023).contains(&maximum_packet_size)
+                                && (1..=16).contains(&item[6])
+                        }
+                        EndpointTransferType::Bulk => {
+                            attributes & 0xfc == 0
+                                && matches!(maximum_packet_size, 8 | 16 | 32 | 64)
+                        }
+                        EndpointTransferType::Interrupt => {
+                            attributes & 0xfc == 0
+                                && (1..=64).contains(&maximum_packet_size)
+                                && item[6] != 0
+                        }
+                    };
+                if !supported_endpoint {
+                    return Err(ConfigurationParseError::EndpointDescriptor);
+                }
+                interface.endpoints.push(UsbEndpointDescriptor {
+                    endpoint,
+                    direction,
+                    transfer_type,
+                    maximum_packet_size,
+                    interval: item[6],
+                });
+            }
+            _ => {}
+        }
+        offset += descriptor_length;
+    }
+    finish_interface(current_interface, &mut interfaces)?;
+    let expected_interface_count = usize::from(descriptor[4]);
+    if interface_numbers.len() != expected_interface_count {
+        return Err(ConfigurationParseError::Topology);
+    }
+    for expected_number in 0..descriptor[4] {
+        if !interface_numbers.contains(&expected_number) {
+            return Err(ConfigurationParseError::Topology);
+        }
+        let mut setting_numbers: Vec<u8> = alternate_settings
+            .iter()
+            .filter_map(|(interface_number, alternate_setting)| {
+                (*interface_number == expected_number).then_some(*alternate_setting)
+            })
+            .collect();
+        setting_numbers.sort_unstable();
+        if setting_numbers
+            .iter()
+            .enumerate()
+            .any(|(index, alternate_setting)| usize::from(*alternate_setting) != index)
+        {
+            return Err(ConfigurationParseError::Topology);
+        }
+    }
+    Ok(interfaces)
 }
 
 fn encode_string_descriptor(value: &str) -> Result<Vec<u8>, DeviceError> {
@@ -1164,6 +1432,7 @@ impl FullSpeedDevice {
         let mut configuration_values = HashSet::new();
         for descriptor in &configuration_descriptors {
             let valid_descriptor = is_complete_configuration_descriptor(descriptor)
+                && parse_configuration_interfaces(descriptor).is_ok()
                 && configuration_values.insert(descriptor[5]);
             if !valid_descriptor {
                 return Err(DeviceError::InvalidConfigurationDescriptor);
@@ -1815,6 +2084,7 @@ pub struct EnumeratedDevice {
     address: Address,
     device_descriptor: Vec<u8>,
     configuration_descriptors: Vec<Vec<u8>>,
+    configuration_interfaces: Vec<Vec<UsbInterfaceDescriptor>>,
 }
 
 impl EnumeratedDevice {
@@ -1839,6 +2109,15 @@ impl EnumeratedDevice {
     pub fn configuration_descriptors(&self) -> &[Vec<u8>] {
         &self.configuration_descriptors
     }
+
+    /// Returns the parsed interfaces for a configuration descriptor index.
+    ///
+    /// The index uses the same order as [`Self::configuration_descriptors`].
+    pub fn interfaces(&self, configuration_index: usize) -> Option<&[UsbInterfaceDescriptor]> {
+        self.configuration_interfaces
+            .get(configuration_index)
+            .map(Vec::as_slice)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -1859,9 +2138,9 @@ impl Default for HostEndpointToggles {
 /// Runs packet-level full-speed host transactions over a [`FullSpeedPacketBus`].
 ///
 /// It maintains DATA toggles, ACKs received IN packets, suppresses duplicates, supports bounded
-/// retries after no response, enumerates configuration descriptors and selects the first, and resets
-/// protocol state on bus reset.
-/// It does not model electrical reset timing, frame timing, polling schedules or class requests.
+/// retries after no response, parses configuration interface and endpoint descriptors, selects the
+/// first configuration, and resets protocol state on bus reset. It does not model electrical reset
+/// timing, frame timing, polling schedules or class requests.
 #[derive(Default)]
 pub struct FullSpeedHost {
     toggles: HashMap<(Address, Endpoint), HostEndpointToggles>,
@@ -1888,9 +2167,9 @@ impl FullSpeedHost {
 
     /// Enumerates a device and selects its first configuration at the supplied nonzero address.
     ///
-    /// The host reads the device descriptor and every indexed configuration descriptor, assigns
-    /// the address, and selects the first configuration. String descriptors and class requests are
-    /// not requested.
+    /// The host reads the device descriptor and every indexed configuration descriptor, parses
+    /// interface alternate settings and endpoint descriptors, assigns the address, and selects the
+    /// first configuration. String descriptors and class requests are not requested.
     ///
     /// # Errors
     /// Returns [`EnumerationError::AssignedAddressIsZero`] for address zero,
@@ -1960,6 +2239,7 @@ impl FullSpeedHost {
         )?)?;
 
         let mut configuration_descriptors = Vec::with_capacity(usize::from(device_descriptor[17]));
+        let mut configuration_interfaces = Vec::with_capacity(usize::from(device_descriptor[17]));
         let mut configuration_values = HashSet::new();
         for descriptor_index in 0..device_descriptor[17] {
             let descriptor_value = u16::from_le_bytes([descriptor_index, DESCRIPTOR_CONFIGURATION]);
@@ -1997,14 +2277,15 @@ impl FullSpeedHost {
                         attempts,
                     )?
                 };
-            let valid_descriptor = is_complete_configuration_descriptor(&configuration_descriptor)
-                && configuration_values.insert(configuration_descriptor[5]);
-            if !valid_descriptor {
+            let interfaces = parse_configuration_interfaces(&configuration_descriptor)
+                .map_err(|_| EnumerationError::InvalidConfigurationDescriptor(descriptor_index))?;
+            if !configuration_values.insert(configuration_descriptor[5]) {
                 return Err(EnumerationError::InvalidConfigurationDescriptor(
                     descriptor_index,
                 ));
             }
             configuration_descriptors.push(configuration_descriptor);
+            configuration_interfaces.push(interfaces);
         }
 
         let Some(first_configuration) = configuration_descriptors.first() else {
@@ -2034,6 +2315,7 @@ impl FullSpeedHost {
             address: assigned_address,
             device_descriptor,
             configuration_descriptors,
+            configuration_interfaces,
         })
     }
 

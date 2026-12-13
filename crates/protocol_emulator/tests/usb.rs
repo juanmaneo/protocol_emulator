@@ -6,10 +6,10 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use protocol_emulator::usb::{
-    Address, DataPid, DeviceError, Endpoint, EndpointDirection, EndpointError, EnumerationError,
-    FrameNumber, FullSpeedDevice, FullSpeedEndpoint, FullSpeedHost, FullSpeedPacketBus,
-    HandshakePid, HostTransactionResponse, LineState, SetupPacket, SetupPacketError, TokenPid,
-    UsbPacket,
+    Address, DataPid, DeviceError, Endpoint, EndpointDirection, EndpointError,
+    EndpointTransferType, EnumerationError, FrameNumber, FullSpeedDevice, FullSpeedEndpoint,
+    FullSpeedHost, FullSpeedPacketBus, HandshakePid, HostTransactionResponse, LineState,
+    SetupPacket, SetupPacketError, TokenPid, UsbPacket,
 };
 use std::collections::VecDeque;
 use std::error::Error;
@@ -97,6 +97,14 @@ fn configuration_descriptor() -> Vec<u8> {
         9, 2, 32, 0, 1, 1, 0, 0x80, 50, 9, 4, 0, 0, 1, 0xff, 0, 0, 0, 7, 0x24, 1, 0, 0, 0, 0, 7, 5,
         0x81, 2, 64, 0, 1,
     ]
+}
+
+fn configuration_with_descriptors(interface_count: u8, descriptors: &[u8]) -> Vec<u8> {
+    let total_length = u16::try_from(9 + descriptors.len()).expect("configuration length fits");
+    let mut configuration = vec![9, 2, 0, 0, interface_count, 1, 0, 0x80, 50];
+    configuration[2..4].copy_from_slice(&total_length.to_le_bytes());
+    configuration.extend_from_slice(descriptors);
+    configuration
 }
 
 fn enumerable_device() -> FullSpeedDevice {
@@ -725,6 +733,49 @@ fn control_setup_retries_are_bounded_by_the_attempt_count() {
 }
 
 #[test]
+fn host_enumerates_and_parses_interface_alternate_settings_and_endpoints() {
+    let configuration = configuration_with_descriptors(
+        1,
+        &[
+            9, 4, 0, 0, 1, 0xff, 0, 0, 0, 7, 5, 0x81, 2, 64, 0, 0, 9, 4, 0, 1, 1, 0xff, 0, 0, 0, 7,
+            5, 0x81, 3, 8, 0, 10, 9, 4, 0, 2, 1, 0xff, 0, 0, 0, 7, 5, 0x82, 1, 0xff, 0x03, 16,
+        ],
+    );
+    let mut device = enumerable_device();
+    device
+        .configure_descriptors(device_descriptor(), configuration)
+        .expect("alternate settings can reuse an endpoint address");
+    let mut host = FullSpeedHost::new();
+    let enumerated = host
+        .enumerate(&mut device, Address::new(5).expect("assigned address fits"))
+        .expect("the host should parse every alternate setting");
+    let interfaces = enumerated
+        .interfaces(0)
+        .expect("configuration interface descriptors should be available");
+
+    assert_eq!(interfaces.len(), 3);
+    assert_eq!(interfaces[0].number(), 0);
+    assert_eq!(interfaces[0].alternate_setting(), 0);
+    assert_eq!(
+        interfaces[0].endpoints()[0].transfer_type(),
+        EndpointTransferType::Bulk
+    );
+    assert_eq!(interfaces[1].number(), 0);
+    assert_eq!(interfaces[1].alternate_setting(), 1);
+    assert_eq!(
+        interfaces[1].endpoints()[0].transfer_type(),
+        EndpointTransferType::Interrupt
+    );
+    assert_eq!(interfaces[1].endpoints()[0].maximum_packet_size(), 8);
+    assert_eq!(interfaces[2].alternate_setting(), 2);
+    assert_eq!(
+        interfaces[2].endpoints()[0].transfer_type(),
+        EndpointTransferType::Isochronous
+    );
+    assert_eq!(interfaces[2].endpoints()[0].maximum_packet_size(), 1023);
+}
+
+#[test]
 fn packet_level_host_enumerates_single_configuration_device() {
     let mut device = enumerable_device();
     let mut host = FullSpeedHost::new();
@@ -738,6 +789,28 @@ fn packet_level_host_enumerates_single_configuration_device() {
         enumerated.configuration_descriptor(),
         configuration_descriptor()
     );
+    let interfaces = enumerated
+        .interfaces(0)
+        .expect("the first configuration has parsed interfaces");
+    assert_eq!(interfaces.len(), 1);
+    let interface = interfaces.first().expect("configuration has one interface");
+    assert_eq!(interface.number(), 0);
+    assert_eq!(interface.alternate_setting(), 0);
+    assert_eq!(interface.class_code(), 0xff);
+    assert_eq!(interface.subclass_code(), 0);
+    assert_eq!(interface.protocol_code(), 0);
+    assert_eq!(interface.string_index(), 0);
+    let endpoints = interface.endpoints();
+    assert_eq!(endpoints.len(), 1);
+    let endpoint = endpoints.first().expect("interface declares one endpoint");
+    assert_eq!(
+        endpoint.endpoint(),
+        Endpoint::new(1).expect("endpoint fits")
+    );
+    assert_eq!(endpoint.direction(), EndpointDirection::In);
+    assert_eq!(endpoint.transfer_type(), EndpointTransferType::Bulk);
+    assert_eq!(endpoint.maximum_packet_size(), 64);
+    assert_eq!(endpoint.interval(), 1);
     assert_eq!(device.address(), address);
 }
 
@@ -891,8 +964,63 @@ fn packet_bus_host_enumerates_descriptors_and_suppresses_duplicate_in_data() {
 }
 
 #[test]
+fn device_and_host_reject_malformed_interface_and_endpoint_topology() {
+    let malformed_configurations = [
+        configuration_with_descriptors(1, &[9, 4, 0, 0, 1, 0, 0, 0, 0]),
+        configuration_with_descriptors(1, &[7, 5, 0x81, 2, 64, 0, 0]),
+        configuration_with_descriptors(1, &[9, 4, 0, 1, 0, 0, 0, 0, 0]),
+        configuration_with_descriptors(1, &[9, 4, 1, 0, 0, 0, 0, 0, 0]),
+        configuration_with_descriptors(
+            1,
+            &[
+                9, 4, 0, 0, 1, 0, 0, 0, 0, 7, 5, 0x81, 2, 64, 0, 0, 9, 4, 0, 0, 0, 0, 0, 0, 0,
+            ],
+        ),
+        configuration_with_descriptors(
+            2,
+            &[
+                9, 4, 0, 0, 1, 0, 0, 0, 0, 7, 5, 0x81, 2, 64, 0, 0, 9, 4, 1, 0, 1, 0, 0, 0, 0, 7,
+                5, 0x81, 2, 64, 0, 0,
+            ],
+        ),
+        configuration_with_descriptors(1, &[9, 4, 0, 0, 1, 0, 0, 0, 0, 7, 5, 0x00, 2, 64, 0, 0]),
+        configuration_with_descriptors(1, &[9, 4, 0, 0, 1, 0, 0, 0, 0, 7, 5, 0x81, 0, 64, 0, 0]),
+        configuration_with_descriptors(1, &[9, 4, 0, 0, 1, 0, 0, 0, 0, 7, 5, 0x81, 2, 65, 0, 0]),
+        configuration_with_descriptors(1, &[9, 4, 0, 0, 1, 0, 0, 0, 0, 7, 5, 0x81, 0x82, 64, 0, 0]),
+        configuration_with_descriptors(1, &[9, 4, 0, 0, 1, 0, 0, 0, 0, 7, 5, 0x81, 1, 1, 0, 0]),
+        configuration_with_descriptors(1, &[9, 4, 0, 0, 1, 0, 0, 0, 0, 7, 5, 0x81, 0x31, 1, 0, 1]),
+        configuration_with_descriptors(1, &[9, 4, 0, 0, 1, 0, 0, 0, 0, 8, 5, 0x81, 2, 64, 0, 0, 0]),
+        configuration_with_descriptors(1, &[10, 4, 0, 0, 0, 0, 0, 0, 0, 0]),
+    ];
+
+    for configuration in malformed_configurations {
+        let mut device = enumerable_device();
+        assert_eq!(
+            device.configure_descriptors(device_descriptor(), configuration.clone()),
+            Err(DeviceError::InvalidConfigurationDescriptor),
+            "device configuration must reject malformed interface or endpoint topology"
+        );
+
+        let mut bus = ScriptedBus::default();
+        bus.complete_enumeration_for(configuration);
+        let mut host = FullSpeedHost::new();
+        assert_eq!(
+            host.enumerate(&mut bus, Address::new(5).expect("assigned address fits")),
+            Err(EnumerationError::InvalidConfigurationDescriptor(0)),
+            "host enumeration must reject malformed interface or endpoint topology"
+        );
+    }
+}
+
+#[test]
 fn packet_bus_host_accepts_a_configuration_descriptor_without_interfaces() {
     let configuration = vec![9, 2, 9, 0, 0, 1, 0, 0x80, 50];
+    let mut device = enumerable_device();
+    assert_eq!(
+        device.configure_descriptors(device_descriptor(), configuration.clone()),
+        Ok(()),
+        "device configuration should accept a descriptor with no interfaces"
+    );
     let mut bus = ScriptedBus::default();
     bus.complete_enumeration_for(configuration.clone());
     let mut host = FullSpeedHost::new();
@@ -903,6 +1031,11 @@ fn packet_bus_host_accepts_a_configuration_descriptor_without_interfaces() {
         .expect("nine-byte configuration completes enumeration");
 
     assert_eq!(enumerated.configuration_descriptor(), configuration);
+    assert_eq!(
+        enumerated.interfaces(0),
+        Some([].as_slice()),
+        "enumeration should return an empty interface list"
+    );
     assert!(bus.responses.is_empty());
 }
 
