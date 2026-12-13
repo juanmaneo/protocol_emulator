@@ -25,7 +25,9 @@ import math
 import os
 import re
 import sys
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -54,22 +56,25 @@ RTL = (
 )
 
 
-def load_plan(path=HERE / "plan.json"):
-    return json.loads(Path(path).read_text())
+def load_plan(path: Path = HERE / "plan.json") -> dict[str, Any]:
+    plan: dict[str, Any] = json.loads(Path(path).read_text())
+    return plan
 
 
-def overlaps(a, b):
+def overlaps(a: Sequence[float], b: Sequence[float]) -> bool:
     return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
 
 
-def contains(outer, inner):
+def contains(outer: Sequence[float], inner: Sequence[float]) -> bool:
     return (
         outer[0] <= inner[0] < inner[2] <= outer[2]
         and outer[1] <= inner[1] < inner[3] <= outer[3]
     )
 
 
-def stage_regions(plan, stage):
+def stage_regions(
+    plan: dict[str, Any], stage: str
+) -> dict[str, dict[str, Any]]:
     if stage not in STAGES:
         raise ValueError(
             f"unknown stage {stage!r}; choose {', '.join(STAGES)}"
@@ -115,7 +120,7 @@ def stage_regions(plan, stage):
     return result
 
 
-def tcl_atom(text):
+def tcl_atom(text: object) -> str:
     # Braced values preserve square brackets in generated instance names.
     text = str(text)
     if any(c in text for c in "{}\\\n\r"):
@@ -123,7 +128,7 @@ def tcl_atom(text):
     return "{" + text + "}"
 
 
-def lef_size(path):
+def lef_size(path: Path) -> list[float]:
     match = re.search(
         r"\bSIZE\s+([0-9.]+)\s+BY\s+([0-9.]+)\s*;", path.read_text()
     )
@@ -132,7 +137,7 @@ def lef_size(path):
     return [float(match[1]), float(match[2])]
 
 
-def macro_inventory(root):
+def macro_inventory(root: Path) -> list[dict[str, Any]]:
     """Read actual hardened outputs when present; never require CPU/eTPU macros."""
     result = []
     for lef in sorted((root / "target/librelane/macros").glob("*/*.lef")):
@@ -156,7 +161,13 @@ def macro_inventory(root):
     return result
 
 
-def make_config(root, pdk_root, stage, plan, output):
+def make_config(
+    root: Path,
+    pdk_root: Path,
+    stage: str,
+    plan: dict[str, Any],
+    output: Path,
+) -> tuple[dict[str, Any], dict[str, dict[str, Any]]]:
     root, pdk_root, output = map(
         lambda p: Path(p).resolve(), (root, pdk_root, output)
     )
@@ -247,7 +258,7 @@ def make_config(root, pdk_root, stage, plan, output):
     return config, regions
 
 
-def configured_input_files(config):
+def configured_input_files(config: dict[str, Any]) -> list[Path]:
     paths = list(config["VERILOG_FILES"])
     paths += [
         config[k]
@@ -262,7 +273,7 @@ def configured_input_files(config):
     return list(map(Path, paths))
 
 
-def check_input_paths(config):
+def check_input_paths(config: dict[str, Any]) -> None:
     paths = configured_input_files(config) + list(
         map(Path, config["VERILOG_INCLUDE_DIRS"])
     )
@@ -271,7 +282,11 @@ def check_input_paths(config):
         raise ValueError("missing stage inputs:\n  " + "\n  ".join(missing))
 
 
-def source_fingerprints(config, pdk_root, extra_files=()):
+def source_fingerprints(
+    config: dict[str, Any],
+    pdk_root: Path,
+    extra_files: Sequence[Path] = (),
+) -> dict[str, str]:
     pdk = (Path(pdk_root) / config["PDK"]).resolve(strict=True)
     # PDK defaults select these inputs outside the generated design config.
     # Hash installed library/technology trees rather than reimplementing Tcl
@@ -324,7 +339,11 @@ def source_fingerprints(config, pdk_root, extra_files=()):
     }
 
 
-def region_data(plan, stage, regions):
+def region_data(
+    plan: dict[str, Any],
+    stage: str,
+    regions: dict[str, dict[str, Any]],
+) -> str:
     lines = [
         f"set ::staged_stage {tcl_atom(stage)}",
         f"set ::staged_max_util {plan['max_region_utilization']}",
@@ -342,11 +361,18 @@ def region_data(plan, stage, regions):
     return "\n".join(lines) + "\n"
 
 
-def generate(stage, pdk_root=None, root=ROOT, plan=None):
+def generate(
+    stage: str,
+    pdk_root: Path | None = None,
+    root: Path = ROOT,
+    plan: dict[str, Any] | None = None,
+) -> Path:
     root = Path(root).resolve()
     plan = load_plan() if plan is None else plan
-    pdk_root = Path(
-        pdk_root or os.environ.get("PDK_ROOT", root / "target/pdk")
+    pdk_root = (
+        Path(pdk_root)
+        if pdk_root is not None
+        else Path(os.environ.get("PDK_ROOT", root / "target/pdk"))
     ).resolve(strict=True)
     # Check every stage, including full, even when generating CPU only.
     for name in STAGES:
@@ -395,7 +421,7 @@ def generate(stage, pdk_root=None, root=ROOT, plan=None):
     return output / "config.json"
 
 
-def staged_flow_class():
+def staged_flow_class() -> type:
     """Lazy import: generation needs only stdlib; launcher may import this API."""
     from librelane.flows import Flow
     from librelane.steps.openroad import Floorplan
@@ -412,8 +438,8 @@ def staged_flow_class():
     }
 
     class MacroLegalizer:
-        def get_script_path(self):
-            original = super().get_script_path()
+        def get_script_path(self) -> str:
+            original: str = super().get_script_path()
             if not self.config.get("MACROS"):
                 return original
             # 26Q4's negotiation legalizer strands fenced cells in cut-row
@@ -440,7 +466,7 @@ def staged_flow_class():
 
     class StagedFloorplan(Floorplan):
         # Retain the Classic ID so --to and ordinal step checks remain valid.
-        def get_script_path(self):
+        def get_script_path(self) -> str:
             return str(
                 Path(self.config["DESIGN_DIR"]) / "floorplan-wrapper.tcl"
             )
@@ -459,7 +485,7 @@ def staged_flow_class():
     return StagedClassic
 
 
-def main(argv=None):
+def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
