@@ -37,6 +37,19 @@ fn every_eleven_bit_data_symbol_round_trips() {
 }
 
 #[test]
+fn every_eleven_bit_control_symbol_round_trips() {
+    for symbol in 0_u16..=0x07ff {
+        let control_trits =
+            binary_to_ternary(symbol, SymbolKind::Control).expect("symbol is eleven bits");
+        assert_eq!(
+            ternary_to_binary(control_trits, SymbolKind::Control),
+            Ok(symbol),
+            "control symbol {symbol:03X}"
+        );
+    }
+}
+
+#[test]
 fn control_marker_replaces_and_restores_the_reserved_ternary_prefix() {
     let symbol = 0x04c0;
     assert_eq!(
