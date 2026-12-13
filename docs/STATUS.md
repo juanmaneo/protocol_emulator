@@ -58,6 +58,4 @@ Rules are in [coding_rules](../coding_rules/). These do not follow them yet:
 - C++: the committed `systemc/include/pe/efpga.h` uses `.at()`, which can throw `std::out_of_range`.
   Other headers use `.at()` with indices from constant bounds (`brick.h`, `bridge.h`, `datapath.h`,
   `etpu.h`, `machine.h`); prove those accesses are in range or remove the exception paths.
-- SystemVerilog: several `systemverilog/testbench/rtl/tb_*.sv` benches report failures with `$display`
-  and exit normally instead of failing immediately with `$fatal(1, ...)`.
-- Python: `ruff check` reports 918 findings; `mypy` is unavailable on the host and runs only in the dev image.
+- Python: `ruff check` reports 815 findings; `mypy` is unavailable on the host and runs only in the dev image.
