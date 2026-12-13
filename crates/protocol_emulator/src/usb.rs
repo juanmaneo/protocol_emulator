@@ -1055,8 +1055,8 @@ pub enum DeviceError {
     /// More string descriptors were supplied than can be addressed by an 8-bit descriptor index.
     #[error("{count} USB string descriptors supplied; maximum is 255")]
     TooManyStringDescriptors { count: usize },
-    /// A class/vendor control response must be an IN request with a nonzero requested length.
-    #[error("USB class/vendor control response requires an IN request with nonzero length")]
+    /// A class/vendor control request has the wrong direction for its configured transfer.
+    #[error("USB class/vendor control request has an invalid direction or request type")]
     InvalidClassControlRequest,
     /// A setup-request payload could not be decoded.
     #[error(transparent)]
@@ -1081,6 +1081,11 @@ struct ConfiguredClassControlIn {
     response: Vec<u8>,
 }
 
+struct ConfiguredClassControlOut {
+    request: SetupPacket,
+    received: Vec<Vec<u8>>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ConfigurationParseError {
     DescriptorLength,
@@ -1100,6 +1105,7 @@ enum PendingOut {
 enum ControlTransferState {
     Idle,
     DataIn { packets_remaining: usize },
+    DataOut { bytes_received: usize },
     StatusOut,
     StatusIn(Option<ControlStatusAction>),
 }
@@ -1120,6 +1126,7 @@ enum ControlStatusAction {
         endpoint: Endpoint,
         direction: EndpointDirection,
     },
+    ClassControlOut(SetupPacket),
     SetRemoteWakeup(bool),
 }
 
@@ -1157,6 +1164,11 @@ const REQUEST_TYPE_STANDARD_INTERFACE_OUT: u8 = 0x01;
 const fn is_class_or_vendor_control_in(request: SetupPacket) -> bool {
     let request_type = request.request_type();
     request_type & 0x80 != 0 && matches!(request_type & 0x60, 0x20 | 0x40)
+}
+
+const fn is_class_or_vendor_control_out(request: SetupPacket) -> bool {
+    let request_type = request.request_type();
+    request_type & 0x80 == 0 && matches!(request_type & 0x60, 0x20 | 0x40)
 }
 
 fn has_configuration_descriptor_header(descriptor: &[u8]) -> bool {
@@ -1399,6 +1411,8 @@ pub struct FullSpeedDevice {
     configuration_interfaces: Vec<Vec<UsbInterfaceDescriptor>>,
     string_descriptors: Option<Vec<StringDescriptorSet>>,
     class_control_in: Vec<ConfiguredClassControlIn>,
+    class_control_out: Vec<ConfiguredClassControlOut>,
+    pending_class_control_out: Option<(SetupPacket, Vec<u8>)>,
     configuration: u8,
     interface_alternates: Vec<(u8, u8)>,
     remote_wakeup_enabled: bool,
@@ -1418,6 +1432,8 @@ impl FullSpeedDevice {
             configuration_interfaces: Vec::new(),
             string_descriptors: None,
             class_control_in: Vec::new(),
+            class_control_out: Vec::new(),
+            pending_class_control_out: None,
             configuration: 0,
             interface_alternates: Vec::new(),
             remote_wakeup_enabled: false,
@@ -1441,6 +1457,7 @@ impl FullSpeedDevice {
         self.remote_wakeup_enabled = false;
         self.pending_out = None;
         self.pending_in = None;
+        self.pending_class_control_out = None;
         self.control_transfer = ControlTransferState::Idle;
         for configured in &mut self.endpoints {
             if configured.number == CONTROL_ENDPOINT {
@@ -1634,6 +1651,41 @@ impl FullSpeedDevice {
                 .push(ConfiguredClassControlIn { request, response });
         }
         Ok(())
+    }
+
+    /// Configures one exact class/vendor host-to-device control request.
+    ///
+    /// The request's type bits must identify a class or vendor request. Data-bearing requests are
+    /// accepted in packets until `wLength` bytes arrive; a zero-length request proceeds directly to
+    /// its status stage. Completed payloads can be read with
+    /// [`Self::received_class_control_out_payloads`]. Configuring the same request again keeps its
+    /// completed-payload history.
+    ///
+    /// # Errors
+    /// Returns [`DeviceError::InvalidClassControlRequest`] for a standard or IN request.
+    pub fn configure_class_control_out(&mut self, request: SetupPacket) -> Result<(), DeviceError> {
+        if !is_class_or_vendor_control_out(request) {
+            return Err(DeviceError::InvalidClassControlRequest);
+        }
+        if !self
+            .class_control_out
+            .iter()
+            .any(|configured| configured.request == request)
+        {
+            self.class_control_out.push(ConfiguredClassControlOut {
+                request,
+                received: Vec::new(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Returns completed data payloads for a configured class/vendor OUT request.
+    pub fn received_class_control_out_payloads(&self, request: SetupPacket) -> Option<&[Vec<u8>]> {
+        self.class_control_out
+            .iter()
+            .find(|configured| configured.request == request)
+            .map(|configured| configured.received.as_slice())
     }
 
     /// Adds one endpoint with its direction and full-speed maximum packet size.
@@ -1887,6 +1939,36 @@ impl FullSpeedDevice {
         }
         if number == CONTROL_ENDPOINT {
             match self.control_transfer {
+                ControlTransferState::DataOut { bytes_received } => {
+                    return self
+                        .handle_class_control_out_data(pid, payload, bytes_received)
+                        .map(Some);
+                }
+                ControlTransferState::StatusIn(Some(ControlStatusAction::ClassControlOut(
+                    request,
+                ))) => {
+                    let duplicate_final_packet = request.length() != 0
+                        && self.pending_class_control_out.as_ref().is_some_and(
+                            |(pending_request, bytes)| {
+                                *pending_request == request
+                                    && bytes.len() == usize::from(request.length())
+                            },
+                        )
+                        && self
+                            .endpoint(CONTROL_ENDPOINT, EndpointDirection::Out)
+                            .is_some_and(|endpoint| pid != endpoint.next_data_pid());
+                    if duplicate_final_packet {
+                        let response = self
+                            .endpoint_mut(CONTROL_ENDPOINT, EndpointDirection::Out)
+                            .ok_or(DeviceError::EndpointNotConfigured {
+                                endpoint: CONTROL_ENDPOINT,
+                                direction: EndpointDirection::Out,
+                            })?
+                            .receive_out_data(pid, payload)?;
+                        return Ok(Some(response));
+                    }
+                    return Ok(Some(HandshakePid::Stall));
+                }
                 ControlTransferState::StatusOut => {
                     if pid != DataPid::Data1 {
                         return Err(DeviceError::InvalidControlStatusPid(pid));
@@ -1909,6 +1991,71 @@ impl FullSpeedDevice {
             self.control_transfer = ControlTransferState::Idle;
         }
         Ok(Some(response))
+    }
+
+    fn handle_class_control_out_data(
+        &mut self,
+        pid: DataPid,
+        payload: &[u8],
+        bytes_received: usize,
+    ) -> Result<HandshakePid, DeviceError> {
+        let (pending_request, _) = self
+            .pending_class_control_out
+            .as_ref()
+            .ok_or(DeviceError::UnexpectedPacketSequence)?;
+        let request = *pending_request;
+        let endpoint = self
+            .endpoint(CONTROL_ENDPOINT, EndpointDirection::Out)
+            .ok_or(DeviceError::EndpointNotConfigured {
+                endpoint: CONTROL_ENDPOINT,
+                direction: EndpointDirection::Out,
+            })?;
+        let expected_pid = endpoint.next_data_pid();
+        if pid != expected_pid {
+            return self
+                .endpoint_mut(CONTROL_ENDPOINT, EndpointDirection::Out)
+                .ok_or(DeviceError::EndpointNotConfigured {
+                    endpoint: CONTROL_ENDPOINT,
+                    direction: EndpointDirection::Out,
+                })?
+                .receive_out_data(pid, payload)
+                .map_err(DeviceError::from);
+        }
+
+        let expected_length = usize::from(request.length());
+        let expected_packet_length = expected_length
+            .saturating_sub(bytes_received)
+            .min(endpoint.maximum_packet_size());
+        if payload.len() != expected_packet_length {
+            self.stall_control_endpoints();
+            return Ok(HandshakePid::Stall);
+        }
+        let response = self
+            .endpoint_mut(CONTROL_ENDPOINT, EndpointDirection::Out)
+            .ok_or(DeviceError::EndpointNotConfigured {
+                endpoint: CONTROL_ENDPOINT,
+                direction: EndpointDirection::Out,
+            })?
+            .receive_out_data(pid, payload)?;
+        if response != HandshakePid::Ack {
+            return Ok(response);
+        }
+        let actual_length = bytes_received + payload.len();
+        let Some((pending_request, collected)) = self.pending_class_control_out.as_mut() else {
+            return Err(DeviceError::UnexpectedPacketSequence);
+        };
+        if *pending_request != request {
+            return Err(DeviceError::UnexpectedPacketSequence);
+        }
+        collected.extend_from_slice(payload);
+        if actual_length == expected_length {
+            self.queue_control_status_in(Some(ControlStatusAction::ClassControlOut(request)))?;
+        } else {
+            self.control_transfer = ControlTransferState::DataOut {
+                bytes_received: actual_length,
+            };
+        }
+        Ok(response)
     }
 
     fn handle_host_handshake(&mut self, handshake: HandshakePid) -> Result<(), DeviceError> {
@@ -1936,6 +2083,7 @@ impl FullSpeedDevice {
         }
         self.control_transfer = ControlTransferState::Idle;
         self.pending_in = None;
+        self.pending_class_control_out = None;
     }
 
     fn is_self_powered(&self) -> bool {
@@ -2225,6 +2373,26 @@ impl FullSpeedDevice {
                     Ok(())
                 }
             }
+            _ if is_class_or_vendor_control_out(request) => {
+                if !self
+                    .class_control_out
+                    .iter()
+                    .any(|configured| configured.request == request)
+                {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                }
+                self.pending_class_control_out =
+                    Some((request, Vec::with_capacity(usize::from(request.length()))));
+                if request.length() == 0 {
+                    self.queue_control_status_in(Some(ControlStatusAction::ClassControlOut(
+                        request,
+                    )))
+                } else {
+                    self.control_transfer = ControlTransferState::DataOut { bytes_received: 0 };
+                    Ok(())
+                }
+            }
             _ => {
                 self.stall_control_endpoints();
                 Ok(())
@@ -2285,6 +2453,7 @@ impl FullSpeedDevice {
                 configured.endpoint.set_halted(true);
             }
         }
+        self.pending_class_control_out = None;
         self.control_transfer = ControlTransferState::Idle;
     }
 
@@ -2350,6 +2519,24 @@ impl FullSpeedDevice {
                             direction,
                         })?
                         .clear_halt(),
+                    Some(ControlStatusAction::ClassControlOut(request)) => {
+                        let Some((pending_request, payload)) =
+                            self.pending_class_control_out.take()
+                        else {
+                            return Err(DeviceError::UnexpectedPacketSequence);
+                        };
+                        if pending_request != request {
+                            return Err(DeviceError::UnexpectedPacketSequence);
+                        }
+                        let Some(configured) = self
+                            .class_control_out
+                            .iter_mut()
+                            .find(|configured| configured.request == request)
+                        else {
+                            return Err(DeviceError::UnexpectedPacketSequence);
+                        };
+                        configured.received.push(payload);
+                    }
                     Some(ControlStatusAction::SetRemoteWakeup(enabled)) => {
                         self.remote_wakeup_enabled = enabled;
                     }
@@ -2357,7 +2544,9 @@ impl FullSpeedDevice {
                 }
                 self.control_transfer = ControlTransferState::Idle;
             }
-            ControlTransferState::Idle | ControlTransferState::StatusOut => {}
+            ControlTransferState::DataOut { .. }
+            | ControlTransferState::Idle
+            | ControlTransferState::StatusOut => {}
         }
         Ok(())
     }
@@ -2491,12 +2680,12 @@ pub enum StartOfFrameError<E: std::error::Error + 'static> {
     Bus(#[from] E),
 }
 
-/// Reports a failed full-speed class/vendor control IN request.
+/// Reports a failed full-speed class/vendor control request.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
 pub enum ControlRequestError<E: std::error::Error + 'static> {
-    /// The setup request is not a nonzero-length class/vendor device-to-host request.
-    #[error("USB control request must be a nonzero-length class/vendor IN request")]
+    /// The setup request's type or direction is not supported by the selected control method.
+    #[error("USB control request has an unsupported type or direction")]
     InvalidRequest,
     /// The control endpoint maximum packet size is not valid for full-speed USB.
     #[error("USB full-speed control endpoint maximum packet size {0} is invalid")]
@@ -2504,6 +2693,9 @@ pub enum ControlRequestError<E: std::error::Error + 'static> {
     /// The device did not return the response expected for a control-transfer stage.
     #[error("USB control request received an unexpected response: {0:?}")]
     UnexpectedResponse(HostTransactionResponse),
+    /// An OUT payload length did not match `wLength`.
+    #[error("USB control request expected {requested} OUT bytes but received {actual}")]
+    PayloadLengthMismatch { requested: usize, actual: usize },
     /// A received data stage exceeded the requested length or endpoint packet size.
     #[error("USB control request expected at most {expected} bytes but received {actual}")]
     ResponseTooLong { expected: usize, actual: usize },
@@ -3486,6 +3678,60 @@ impl FullSpeedHost {
         let status_response = self.send_out(bus, address, CONTROL_ENDPOINT, Vec::new())?;
         Self::expect_control_acknowledgement(status_response)?;
         Ok(response)
+    }
+
+    /// Sends a class/vendor host-to-device control request and completes its status stage.
+    ///
+    /// `payload.len()` must equal `wLength`; data is packetized using the supplied endpoint-zero
+    /// maximum packet size. A zero-length request skips the data stage. The device's status stage
+    /// must return an empty DATA packet.
+    ///
+    /// # Errors
+    /// Returns [`ControlRequestError::InvalidRequest`] for a standard or IN request,
+    /// [`ControlRequestError::PayloadLengthMismatch`] when the payload differs from `wLength`,
+    /// [`ControlRequestError::InvalidMaximumPacketSize`] for an invalid endpoint-zero size,
+    /// [`ControlRequestError::UnexpectedResponse`] for an incomplete or stalled stage,
+    /// [`ControlRequestError::ResponseTooLong`] for a non-empty status packet, or
+    /// [`ControlRequestError::Bus`] if the packet transport fails.
+    pub fn class_control_out<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        request: SetupPacket,
+        payload: &[u8],
+        maximum_packet_size: usize,
+    ) -> Result<(), ControlRequestError<B::Error>> {
+        if !is_class_or_vendor_control_out(request) {
+            return Err(ControlRequestError::InvalidRequest);
+        }
+        if payload.len() != usize::from(request.length()) {
+            return Err(ControlRequestError::PayloadLengthMismatch {
+                requested: usize::from(request.length()),
+                actual: payload.len(),
+            });
+        }
+        if !matches!(maximum_packet_size, 8 | 16 | 32 | 64) {
+            return Err(ControlRequestError::InvalidMaximumPacketSize(
+                maximum_packet_size,
+            ));
+        }
+
+        let setup_response = self.send_setup(bus, address, request)?;
+        Self::expect_control_acknowledgement(setup_response)?;
+        for packet_payload in payload.chunks(maximum_packet_size) {
+            let response =
+                self.send_out(bus, address, CONTROL_ENDPOINT, packet_payload.to_vec())?;
+            Self::expect_control_acknowledgement(response)?;
+        }
+
+        match self.receive_in(bus, address, CONTROL_ENDPOINT)? {
+            HostTransactionResponse::Data(status) if status.is_empty() => Ok(()),
+            HostTransactionResponse::Data(status) => Err(ControlRequestError::ResponseTooLong {
+                expected: 0,
+                actual: status.len(),
+            }),
+            response => Err(ControlRequestError::UnexpectedResponse(response)),
+        }
     }
 
     /// Sends an OUT token followed by the endpoint's next DATA packet.

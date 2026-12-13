@@ -3038,6 +3038,32 @@ fn class_control_in_rejects_invalid_requests_and_propagates_bus_errors() {
         host.class_control_in(&mut bus, address, request, 8),
         Err(ControlRequestError::Bus(ScriptedBusError))
     );
+
+    let mut failed_data_bus = ScriptedBus::default();
+    failed_data_bus.setup_acknowledged();
+    failed_data_bus.fail();
+    assert_eq!(
+        host.class_control_in(&mut failed_data_bus, address, request, 8),
+        Err(ControlRequestError::Bus(ScriptedBusError))
+    );
+
+    let mut failed_ack_bus = ScriptedBus::default();
+    failed_ack_bus.setup_acknowledged();
+    failed_ack_bus.respond(Some(UsbPacket::data(DataPid::Data1, vec![1])));
+    failed_ack_bus.fail();
+    assert_eq!(
+        host.class_control_in(&mut failed_ack_bus, address, request, 8),
+        Err(ControlRequestError::Bus(ScriptedBusError))
+    );
+
+    let mut failed_status_bus = ScriptedBus::default();
+    failed_status_bus.setup_acknowledged();
+    failed_status_bus.in_data_acknowledged(DataPid::Data1, vec![1]);
+    failed_status_bus.fail();
+    assert_eq!(
+        host.class_control_in(&mut failed_status_bus, address, request, 8),
+        Err(ControlRequestError::Bus(ScriptedBusError))
+    );
 }
 
 #[test]
@@ -3077,6 +3103,233 @@ fn class_control_in_rejects_oversized_data_and_incomplete_status_stages() {
         Err(ControlRequestError::UnexpectedResponse(
             HostTransactionResponse::Nak
         ))
+    );
+}
+
+#[test]
+fn class_vendor_control_out_packetizes_data_and_commits_after_status_ack() {
+    let mut device = enumerable_device();
+    let request = SetupPacket::new(0x21, 0x09, 0x0200, 3, 20);
+    let payload: Vec<u8> = (0..20).collect();
+    device
+        .configure_class_control_out(request)
+        .expect("class OUT request is valid");
+    let mut host = FullSpeedHost::new();
+    assert_eq!(
+        host.class_control_out(
+            &mut device,
+            Address::new(0).expect("default address fits"),
+            request,
+            &payload,
+            8
+        ),
+        Ok(())
+    );
+    let expected_payloads = vec![payload];
+    assert_eq!(
+        device.received_class_control_out_payloads(request),
+        Some(expected_payloads.as_slice())
+    );
+}
+
+#[test]
+fn class_vendor_control_out_deduplicates_retries_and_accepts_zero_length_requests() {
+    let mut device = enumerable_device();
+    let request = SetupPacket::new(0x40, 0x31, 0, 0, 16);
+    device
+        .configure_class_control_out(request)
+        .expect("vendor OUT request is valid");
+    assert_eq!(
+        send_setup(&mut device, 0, request),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+
+    let out = UsbPacket::token(TokenPid::Out, 0, 0).expect("OUT token fields fit");
+    let first = UsbPacket::data(DataPid::Data1, vec![1; 8]);
+    let second = UsbPacket::data(DataPid::Data0, vec![2; 8]);
+    for packet in [&first, &first] {
+        assert_eq!(device.handle_packet(&out), Ok(None));
+        assert_eq!(
+            device.handle_packet(packet),
+            Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+        );
+    }
+    assert_eq!(device.handle_packet(&out), Ok(None));
+    assert_eq!(
+        device.handle_packet(&second),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    assert_eq!(device.handle_packet(&out), Ok(None));
+    assert_eq!(
+        device.handle_packet(&second),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    let no_completed_payloads = Vec::new();
+    assert_eq!(
+        device.received_class_control_out_payloads(request),
+        Some(no_completed_payloads.as_slice())
+    );
+
+    let input = UsbPacket::token(TokenPid::In, 0, 0).expect("IN token fields fit");
+    assert_eq!(
+        device.handle_packet(&input),
+        Ok(Some(UsbPacket::data(DataPid::Data1, Vec::new())))
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None)
+    );
+    let expected_data: Vec<u8> = vec![1; 8].into_iter().chain(vec![2; 8]).collect();
+    let expected_payloads = vec![expected_data];
+    assert_eq!(
+        device.received_class_control_out_payloads(request),
+        Some(expected_payloads.as_slice())
+    );
+
+    let empty_request = SetupPacket::new(0x40, 0x32, 0, 0, 0);
+    device
+        .configure_class_control_out(empty_request)
+        .expect("zero-length class OUT request is valid");
+    let mut host = FullSpeedHost::new();
+    assert_eq!(
+        host.class_control_out(
+            &mut device,
+            Address::new(0).expect("default address fits"),
+            empty_request,
+            &[],
+            8
+        ),
+        Ok(())
+    );
+    let expected_empty_payloads = vec![Vec::new()];
+    assert_eq!(
+        device.received_class_control_out_payloads(empty_request),
+        Some(expected_empty_payloads.as_slice())
+    );
+}
+
+#[test]
+fn class_control_out_rejects_short_data_packets() {
+    let mut device = enumerable_device();
+    let request = SetupPacket::new(0x21, 1, 0, 0, 12);
+    device
+        .configure_class_control_out(request)
+        .expect("class OUT request is valid");
+    assert_eq!(
+        send_setup(&mut device, 0, request),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::token(TokenPid::Out, 0, 0).expect("OUT token fits")),
+        Ok(None)
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data1, vec![1; 7])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall)))
+    );
+    let no_completed_payloads = Vec::new();
+    assert_eq!(
+        device.received_class_control_out_payloads(request),
+        Some(no_completed_payloads.as_slice())
+    );
+}
+
+#[test]
+fn class_control_out_rejects_bad_requests_and_payload_lengths() {
+    let address = Address::new(0).expect("default address fits");
+    let request = SetupPacket::new(0x21, 1, 0, 0, 4);
+    let mut host = FullSpeedHost::new();
+    let mut bus = ScriptedBus::default();
+    assert_eq!(
+        host.class_control_out(
+            &mut bus,
+            address,
+            SetupPacket::new(0xA1, 1, 0, 0, 4),
+            &[1; 4],
+            8
+        ),
+        Err(ControlRequestError::InvalidRequest)
+    );
+    assert_eq!(
+        host.class_control_out(&mut bus, address, request, &[1; 3], 8),
+        Err(ControlRequestError::PayloadLengthMismatch {
+            requested: 4,
+            actual: 3
+        })
+    );
+    assert_eq!(
+        host.class_control_out(&mut bus, address, request, &[1; 4], 7),
+        Err(ControlRequestError::InvalidMaximumPacketSize(7))
+    );
+    assert!(bus.packets.is_empty());
+
+    bus.fail();
+    assert_eq!(
+        host.class_control_out(&mut bus, address, request, &[1; 4], 8),
+        Err(ControlRequestError::Bus(ScriptedBusError))
+    );
+    let mut failed_out_data_bus = ScriptedBus::default();
+    failed_out_data_bus.setup_acknowledged();
+    failed_out_data_bus.respond(None);
+    failed_out_data_bus.fail();
+    assert_eq!(
+        host.class_control_out(&mut failed_out_data_bus, address, request, &[1; 4], 8),
+        Err(ControlRequestError::Bus(ScriptedBusError))
+    );
+    let mut failed_status_bus = ScriptedBus::default();
+    failed_status_bus.setup_acknowledged();
+    failed_status_bus.respond(None);
+    failed_status_bus.respond(Some(UsbPacket::handshake(HandshakePid::Ack)));
+    failed_status_bus.fail();
+    assert_eq!(
+        host.class_control_out(&mut failed_status_bus, address, request, &[1; 4], 8),
+        Err(ControlRequestError::Bus(ScriptedBusError))
+    );
+    let mut stalled_data_bus = ScriptedBus::default();
+    stalled_data_bus.setup_acknowledged();
+    stalled_data_bus.respond(None);
+    stalled_data_bus.respond(Some(UsbPacket::handshake(HandshakePid::Nak)));
+    assert_eq!(
+        host.class_control_out(&mut stalled_data_bus, address, request, &[1; 4], 8),
+        Err(ControlRequestError::UnexpectedResponse(
+            HostTransactionResponse::Nak
+        ))
+    );
+
+    let mut device = enumerable_device();
+    assert_eq!(
+        device.configure_class_control_out(SetupPacket::new(0x80, 1, 0, 0, 4)),
+        Err(DeviceError::InvalidClassControlRequest)
+    );
+    device
+        .configure_class_control_out(request)
+        .expect("class OUT request is valid");
+    assert_eq!(
+        send_setup(&mut device, 0, request),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::token(TokenPid::Out, 0, 0).expect("OUT token fits")),
+        Ok(None)
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data1, vec![1; 8])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall)))
+    );
+
+    let mut unconfigured_device = enumerable_device();
+    assert_eq!(
+        send_setup(
+            &mut unconfigured_device,
+            0,
+            SetupPacket::new(0x21, 2, 0, 0, 4)
+        ),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    assert_eq!(
+        unconfigured_device
+            .handle_packet(&UsbPacket::token(TokenPid::In, 0, 0).expect("IN token fields fit")),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall)))
     );
 }
 
