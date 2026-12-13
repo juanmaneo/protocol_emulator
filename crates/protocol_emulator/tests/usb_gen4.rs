@@ -3,7 +3,8 @@
 //! Checks USB4 Gen 4 symbol conversion and RS-FEC through the public API.
 
 use protocol_emulator::usb::superspeed::gen4::{
-    Gen4Error, SymbolKind, binary_to_ternary, correct_rs_fec, encode_rs_fec, ternary_to_binary,
+    Gen4BinarySymbol, Gen4Error, Gen4TernarySymbol, SymbolKind, binary_to_ternary, correct_rs_fec,
+    decode_gen4_data_block, encode_gen4_data_block, encode_rs_fec, ternary_to_binary,
     verify_rs_fec,
 };
 
@@ -49,6 +50,92 @@ fn control_marker_replaces_and_restores_the_reserved_ternary_prefix() {
         ternary_to_binary(control_trits, SymbolKind::Control),
         Ok(symbol)
     );
+}
+
+#[test]
+fn gen4_block_encodes_data_control_markers_and_redundancy() {
+    let payload: [Gen4BinarySymbol; 480] = std::array::from_fn(|index| {
+        if index == 0 {
+            Gen4BinarySymbol::Control(0x04c0)
+        } else {
+            Gen4BinarySymbol::Data(u16::try_from(index).expect("index fits eleven bits"))
+        }
+    });
+    let encoded = encode_gen4_data_block(&payload).expect("payload symbols fit");
+    assert_eq!(encoded[0].kind(), SymbolKind::Control);
+    assert_eq!(encoded[0].trits(), [1, 1, 1, 0, 0, 0, 0]);
+    assert_eq!(encoded[0].binary_value(), 0x04c0);
+    assert_eq!(encoded[1].kind(), SymbolKind::Data);
+    assert_eq!(encoded[1].binary_value(), 1);
+    assert!(
+        encoded[480..]
+            .iter()
+            .all(|symbol| symbol.kind() == SymbolKind::Data)
+    );
+
+    let decoded = decode_gen4_data_block(&encoded).expect("valid block decodes");
+    let values: [u16; 480] = payload.map(|symbol| match symbol {
+        Gen4BinarySymbol::Data(value) | Gen4BinarySymbol::Control(value) => value,
+    });
+    assert_eq!(
+        decoded,
+        encode_rs_fec(&values).expect("payload symbols fit")
+    );
+}
+
+#[test]
+fn gen4_block_decoder_corrects_a_ternary_symbol_error() {
+    let payload = [Gen4BinarySymbol::Data(0); 480];
+    let mut encoded = encode_gen4_data_block(&payload).expect("payload symbols fit");
+    let replacement = binary_to_ternary(0x0123, SymbolKind::Data).expect("replacement symbol fits");
+    encoded[73] = Gen4TernarySymbol::new(replacement, SymbolKind::Data)
+        .expect("replacement ternary symbol is defined");
+    let expected = encode_rs_fec(&[0; 480]).expect("zero symbols fit");
+    assert_eq!(decode_gen4_data_block(&encoded), Ok(expected));
+}
+
+#[test]
+fn gen4_block_encoder_rejects_an_oversized_payload_symbol() {
+    let mut payload = [Gen4BinarySymbol::Data(0); 480];
+    payload[9] = Gen4BinarySymbol::Control(0x0800);
+    assert_eq!(
+        encode_gen4_data_block(&payload),
+        Err(Gen4Error::BinarySymbolOutOfRange(0x0800))
+    );
+}
+
+#[test]
+fn gen4_block_decoder_rejects_a_block_beyond_the_fec_limit() {
+    let mut corrupted = encode_rs_fec(&[0; 480]).expect("zero symbols fit");
+    for index in 0..13 {
+        corrupted[index * 17] ^= u16::try_from((index + 1) * 7).expect("error magnitude fits");
+    }
+    let mut encoded = [Gen4TernarySymbol::new([0, 0, 0, 0, 0, 0, 0], SymbolKind::Data)
+        .expect("zero symbol has a ternary representation"); 504];
+    for (output, value) in encoded.iter_mut().zip(corrupted) {
+        let trits = binary_to_ternary(value, SymbolKind::Data).expect("symbol fits");
+        *output = Gen4TernarySymbol::new(trits, SymbolKind::Data).expect("trits are valid");
+    }
+    assert_eq!(
+        decode_gen4_data_block(&encoded),
+        Err(Gen4Error::RsUncorrectable)
+    );
+}
+
+#[test]
+fn ternary_symbol_constructor_rejects_an_undefined_pattern() {
+    let pattern = [0, 0, 0, 1, 1, 1, 1];
+    assert_eq!(
+        ternary_to_binary(pattern, SymbolKind::Data),
+        Err(Gen4Error::UndefinedTernarySymbol)
+    );
+    assert_eq!(
+        Gen4TernarySymbol::new(pattern, SymbolKind::Data),
+        Err(Gen4Error::UndefinedTernarySymbol)
+    );
+    let symbol = Gen4TernarySymbol::new([1, 1, 1, 0, 0, 0, 0], SymbolKind::Control)
+        .expect("control symbol has a ternary representation");
+    assert_eq!(symbol.binary_value(), 0x04c0);
 }
 
 #[test]

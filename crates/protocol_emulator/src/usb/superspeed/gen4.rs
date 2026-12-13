@@ -14,6 +14,54 @@ pub enum SymbolKind {
     Control,
 }
 
+/// Holds one 11-bit binary symbol and whether it represents data or control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gen4BinarySymbol {
+    /// A Transport Layer data symbol.
+    Data(u16),
+    /// An Ordered Set control symbol.
+    Control(u16),
+}
+
+/// Holds a validated seven-trit Gen 4 symbol and its software-side control marker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Gen4TernarySymbol {
+    trits: [u8; 7],
+    kind: SymbolKind,
+    binary: u16,
+}
+
+impl Gen4TernarySymbol {
+    /// Creates a ternary symbol after checking that its trits decode for the given symbol kind.
+    ///
+    /// # Errors
+    /// Returns [`Gen4Error::InvalidTrit`] or [`Gen4Error::UndefinedTernarySymbol`] when the trits do
+    /// not represent a binary symbol of `kind`.
+    pub fn new(trits: [u8; 7], kind: SymbolKind) -> Result<Self, Gen4Error> {
+        let binary = ternary_to_binary(trits, kind)?;
+        Ok(Self {
+            trits,
+            kind,
+            binary,
+        })
+    }
+
+    /// Returns the seven trits in transmission order.
+    pub const fn trits(self) -> [u8; 7] {
+        self.trits
+    }
+
+    /// Returns the software-side data/control marker.
+    pub const fn kind(self) -> SymbolKind {
+        self.kind
+    }
+
+    /// Returns the validated 11-bit binary symbol represented by these trits and marker.
+    pub const fn binary_value(self) -> u16 {
+        self.binary
+    }
+}
+
 /// Reports invalid USB4 Gen 4 binary symbols, ternary symbols or RS-FEC blocks.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum Gen4Error {
@@ -127,15 +175,75 @@ pub fn verify_rs_fec(block: &[u16; 504]) -> Result<(), Gen4Error> {
     Ok(())
 }
 
+/// Encodes a 480-symbol Gen 4 payload into ternary symbols with the 24-symbol RS-FEC suffix.
+///
+/// The software-side `SymbolKind` marker preserves whether each payload symbol is data or control.
+/// The 24 redundancy symbols are marked as data symbols.
+///
+/// # Errors
+/// Returns [`Gen4Error::BinarySymbolOutOfRange`] if a payload value exceeds eleven bits.
+pub fn encode_gen4_data_block(
+    payload: &[Gen4BinarySymbol; 480],
+) -> Result<[Gen4TernarySymbol; 504], Gen4Error> {
+    let mut binary = [0_u16; 480];
+    for (index, symbol) in payload.iter().copied().enumerate() {
+        let value = match symbol {
+            Gen4BinarySymbol::Data(value) | Gen4BinarySymbol::Control(value) => value,
+        };
+        if value > 0x07ff {
+            return Err(Gen4Error::BinarySymbolOutOfRange(value));
+        }
+        binary[index] = value;
+    }
+
+    let remainder = rs_redundancy(&binary);
+    let mut encoded = [Gen4TernarySymbol {
+        trits: [0; 7],
+        kind: SymbolKind::Data,
+        binary: 0,
+    }; 504];
+    for ((output, source), value) in encoded
+        .iter_mut()
+        .zip(payload.iter().copied())
+        .zip(binary.iter().copied())
+    {
+        let kind = match source {
+            Gen4BinarySymbol::Data(_) => SymbolKind::Data,
+            Gen4BinarySymbol::Control(_) => SymbolKind::Control,
+        };
+        output.trits = encode_symbol(value, kind);
+        output.kind = kind;
+        output.binary = value;
+    }
+    for (output, value) in encoded.iter_mut().skip(480).zip(remainder) {
+        output.trits = encode_symbol(value, SymbolKind::Data);
+        output.binary = value;
+    }
+    Ok(encoded)
+}
+
+/// Decodes a 504-symbol Gen 4 data block and corrects up to twelve RS-FEC symbol errors.
+///
+/// # Errors
+/// Returns a ternary conversion, symbol-width or RS-FEC error if the block is malformed or outside
+/// the correction capability.
+pub fn decode_gen4_data_block(encoded: &[Gen4TernarySymbol; 504]) -> Result<[u16; 504], Gen4Error> {
+    let mut binary = [0_u16; 504];
+    for (output, symbol) in binary.iter_mut().zip(encoded) {
+        *output = symbol.binary;
+    }
+    correct_rs_fec(&mut binary)?;
+    Ok(binary)
+}
+
 /// Corrects up to twelve erroneous symbols in a complete RS(504,480) block.
 ///
-/// Returns the number of symbols corrected. As with bounded-distance RS decoders, inputs beyond the
-/// correction limit are not guaranteed to be detected and can decode to another valid codeword. This
-/// operation does not convert binary symbols to ternary wire levels.
+/// Returns the number of symbols corrected. Inputs beyond the correction limit are not guaranteed
+/// to be detected and can decode to another valid codeword.
 ///
 /// # Errors
 /// Returns [`Gen4Error::RsSymbolOutOfRange`] if a symbol exceeds eleven bits, or
-/// [`Gen4Error::RsUncorrectable`] if the block cannot be corrected within the code's limit.
+/// [`Gen4Error::RsUncorrectable`] if the block's error locator cannot be solved within the limit.
 pub fn correct_rs_fec(block: &mut [u16; 504]) -> Result<usize, Gen4Error> {
     for (index, value) in block.iter().copied().enumerate() {
         if value > 0x07ff {
