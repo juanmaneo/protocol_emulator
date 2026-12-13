@@ -36,7 +36,8 @@ for how to run the flow.
 
 ## Models and HDL
 
-- Hardcaml is not validated against the full-brick topology.
+- Hardcaml is not validated against the full-brick topology. `hardcaml/test/test_hw` fails 44 checks: the serial client never gets a grant at some delays, and the loaded configuration words are read as zero.
+- OCaml: the `mem_rw` event test expects a store of `C3` to out-of-range address 69 that the model does not emit.
 - Arty A7: the board demo does not validate the target brick on hardware.
 - Spade: full CPU and brick translation are not implemented. Only the ALU and two memory leaves exist.
 
@@ -58,4 +59,4 @@ Rules are in [coding_rules](../coding_rules/). These do not follow them yet:
 - C++: the committed `systemc/include/pe/efpga.h` uses `.at()`, which can throw `std::out_of_range`.
   Other headers use `.at()` with indices from constant bounds (`brick.h`, `bridge.h`, `datapath.h`,
   `etpu.h`, `machine.h`); prove those accesses are in range or remove the exception paths.
-- Python: `ruff check` reports 815 findings; `mypy` is unavailable on the host and runs only in the dev image.
+- Python: `ruff check --statistics .` reports 815 findings. `mypy --explicit-package-bases --exclude '^(target|third_party)/' .` reports 329 errors in 11 files, mostly missing annotations and missing stubs for `cocotb` and `librelane`.
