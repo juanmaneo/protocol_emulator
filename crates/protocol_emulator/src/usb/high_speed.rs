@@ -1761,4 +1761,105 @@ impl HighSpeedHost {
             super::DescriptorSpeed::High,
         )
     }
+
+    /// Reads the device's two-byte status over endpoint zero.
+    ///
+    /// # Errors
+    /// Returns the standard-request response or packet-bus error from
+    /// [`super::StandardRequestError`].
+    pub fn get_device_status<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+    ) -> Result<u16, super::StandardRequestError<B::Error>> {
+        self.host.get_device_status(bus, address)
+    }
+
+    /// Reads the device's selected configuration value over endpoint zero.
+    ///
+    /// # Errors
+    /// Returns the standard-request response or packet-bus error from
+    /// [`super::StandardRequestError`].
+    pub fn get_configuration<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+    ) -> Result<u8, super::StandardRequestError<B::Error>> {
+        self.host.get_configuration(bus, address)
+    }
+
+    /// Selects a configuration value, or zero to unconfigure the device.
+    ///
+    /// # Errors
+    /// Returns the standard-request response or packet-bus error from
+    /// [`super::StandardRequestError`].
+    pub fn set_configuration<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        configuration: u8,
+    ) -> Result<(), super::StandardRequestError<B::Error>> {
+        self.host.set_configuration(bus, address, configuration)
+    }
+
+    /// Reads an interface's two-byte status over endpoint zero.
+    ///
+    /// # Errors
+    /// Returns the standard-request response or packet-bus error from
+    /// [`super::StandardRequestError`].
+    pub fn get_interface_status<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        interface_number: u8,
+    ) -> Result<u16, super::StandardRequestError<B::Error>> {
+        self.host
+            .get_interface_status(bus, address, interface_number)
+    }
+
+    /// Enables or disables the configured device's remote-wakeup feature.
+    ///
+    /// This models Chapter 9 feature state; it does not generate electrical wakeup signaling.
+    ///
+    /// # Errors
+    /// Returns the standard-request response or packet-bus error from
+    /// [`super::StandardRequestError`].
+    pub fn set_remote_wakeup<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        enabled: bool,
+    ) -> Result<(), super::StandardRequestError<B::Error>> {
+        self.host.set_remote_wakeup(bus, address, enabled)
+    }
+
+    /// Reads an interface's current alternate setting over endpoint zero.
+    ///
+    /// # Errors
+    /// Returns the standard-request response or packet-bus error from
+    /// [`super::StandardRequestError`].
+    pub fn get_interface<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        interface_number: u8,
+    ) -> Result<u8, super::StandardRequestError<B::Error>> {
+        self.host.get_interface(bus, address, interface_number)
+    }
+
+    /// Selects an alternate setting for an interface over endpoint zero.
+    ///
+    /// # Errors
+    /// Returns the standard-request response or packet-bus error from
+    /// [`super::StandardRequestError`].
+    pub fn set_interface<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        interface_number: u8,
+        alternate_setting: u8,
+    ) -> Result<(), super::StandardRequestError<B::Error>> {
+        self.host
+            .set_interface(bus, address, interface_number, alternate_setting)
+    }
 }

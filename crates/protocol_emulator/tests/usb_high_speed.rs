@@ -1579,6 +1579,45 @@ fn high_speed_host_enumerates_and_parses_high_speed_bulk_endpoints() {
 }
 
 #[test]
+fn high_speed_host_runs_standard_configuration_and_interface_requests() {
+    let mut configuration = high_speed_bulk_configuration();
+    configuration[7] |= 0x20;
+    let mut device = HighSpeedControlDevice::new(0).expect("default address is valid");
+    device
+        .configure_descriptors(high_speed_device_descriptor(), configuration)
+        .expect("valid High-Speed descriptors");
+    let mut host = HighSpeedHost::new();
+    let address = Address::new(7).expect("assigned address fits");
+    host.enumerate(&mut device, address)
+        .expect("High-Speed device enumerates");
+
+    assert_eq!(host.get_configuration(&mut device, address), Ok(1));
+    assert_eq!(host.get_device_status(&mut device, address), Ok(0));
+    assert_eq!(host.get_interface_status(&mut device, address, 0), Ok(0));
+    assert_eq!(host.get_interface(&mut device, address, 0), Ok(0));
+
+    host.set_remote_wakeup(&mut device, address, true)
+        .expect("remote wakeup is advertised");
+    assert_eq!(host.get_device_status(&mut device, address), Ok(2));
+    host.set_remote_wakeup(&mut device, address, false)
+        .expect("remote wakeup can be disabled");
+
+    host.set_interface(&mut device, address, 0, 1)
+        .expect("alternate setting one is declared");
+    assert_eq!(host.get_interface(&mut device, address, 0), Ok(1));
+    host.set_interface(&mut device, address, 0, 0)
+        .expect("alternate setting zero is declared");
+    assert_eq!(host.get_interface(&mut device, address, 0), Ok(0));
+
+    host.set_configuration(&mut device, address, 0)
+        .expect("configuration zero unconfigures the device");
+    assert_eq!(host.get_configuration(&mut device, address), Ok(0));
+    host.set_configuration(&mut device, address, 1)
+        .expect("the first configuration can be selected again");
+    assert_eq!(host.get_configuration(&mut device, address), Ok(1));
+}
+
+#[test]
 fn high_speed_enumeration_rejects_invalid_device_setup_before_bus_traffic() {
     assert_eq!(
         HighSpeedControlDevice::new(128).err(),
