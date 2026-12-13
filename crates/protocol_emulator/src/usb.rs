@@ -5,6 +5,7 @@
 //! bus reset, timing schedules or link negotiation.
 
 use std::collections::{HashMap, VecDeque};
+use std::num::NonZeroUsize;
 
 /// USB 3.2 SuperSpeed symbol coding and link primitives.
 pub mod superspeed;
@@ -1678,8 +1679,9 @@ impl Default for HostEndpointToggles {
 
 /// Runs packet-level full-speed host transactions over a [`FullSpeedPacketBus`].
 ///
-/// It maintains DATA toggles, ACKs received IN packets, suppresses duplicates, and can enumerate a
-/// single-configuration device. It does not model bus timing, retries, polling schedules or class requests.
+/// It maintains DATA toggles, ACKs received IN packets, suppresses duplicates, supports bounded
+/// retries after no response, and can enumerate one configuration. It does not model bus timing,
+/// polling schedules or class requests.
 #[derive(Default)]
 pub struct FullSpeedHost {
     toggles: HashMap<(Address, Endpoint), HostEndpointToggles>,
@@ -1884,6 +1886,26 @@ impl FullSpeedHost {
         Ok(self.accept_out_packet_response(address, endpoint, bus.exchange(&data)?))
     }
 
+    /// Performs at most `attempts` OUT transactions when the device does not respond.
+    ///
+    /// A NAK, STALL, unexpected packet or transport error is returned immediately. Retried DATA
+    /// packets keep the same PID until ACK, so a lost handshake does not duplicate accepted data.
+    ///
+    /// # Errors
+    /// Returns the packet-bus error if an exchange fails.
+    pub fn send_out_with_retries<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        endpoint: Endpoint,
+        payload: Vec<u8>,
+        attempts: NonZeroUsize,
+    ) -> Result<HostTransactionResponse, B::Error> {
+        Self::retry_no_response(attempts, || {
+            self.send_out(bus, address, endpoint, payload.clone())
+        })
+    }
+
     /// Sends an IN token, accepts a new data packet, and returns NAK/STALL/no-response outcomes.
     ///
     /// A duplicate DATA PID is acknowledged but reported as [`HostTransactionResponse::DuplicateData`]
@@ -1912,6 +1934,36 @@ impl FullSpeedHost {
             }
         }
         Ok(outcome)
+    }
+
+    fn retry_no_response<E>(
+        attempts: NonZeroUsize,
+        mut transact: impl FnMut() -> Result<HostTransactionResponse, E>,
+    ) -> Result<HostTransactionResponse, E> {
+        for _ in 0..attempts.get() {
+            let response = transact()?;
+            if response != HostTransactionResponse::NoResponse {
+                return Ok(response);
+            }
+        }
+        Ok(HostTransactionResponse::NoResponse)
+    }
+
+    /// Performs at most `attempts` IN transactions when the device does not respond.
+    ///
+    /// A NAK, STALL, unexpected packet or transport error is returned immediately. A response that
+    /// was lost before reaching the host is requested again with the same DATA toggle.
+    ///
+    /// # Errors
+    /// Returns the packet-bus error if an exchange fails.
+    pub fn receive_in_with_retries<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        endpoint: Endpoint,
+        attempts: NonZeroUsize,
+    ) -> Result<HostTransactionResponse, B::Error> {
+        Self::retry_no_response(attempts, || self.receive_in(bus, address, endpoint))
     }
 
     fn accept_out_packet_response(

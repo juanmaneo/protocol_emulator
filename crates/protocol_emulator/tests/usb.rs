@@ -14,6 +14,7 @@ use protocol_emulator::usb::{
 use std::collections::VecDeque;
 use std::error::Error;
 use std::fmt::{Display, Formatter};
+use std::num::NonZeroUsize;
 
 /// Decodes a generated line-state trace to the bytes sent after SYNC, while independently checking
 /// NRZI transitions and removal of stuffed bits.
@@ -200,6 +201,27 @@ impl FullSpeedPacketBus for ScriptedBus {
         match self.responses.pop_front() {
             Some(response) => response,
             None => Err(ScriptedBusError),
+        }
+    }
+}
+
+struct DroppingResponseBus {
+    device: FullSpeedDevice,
+    responses_to_drop: usize,
+    exchanges: usize,
+}
+
+impl FullSpeedPacketBus for DroppingResponseBus {
+    type Error = DeviceError;
+
+    fn exchange(&mut self, packet: &UsbPacket) -> Result<Option<UsbPacket>, Self::Error> {
+        self.exchanges += 1;
+        let response = self.device.handle_packet(packet)?;
+        if response.is_some() && self.responses_to_drop > 0 {
+            self.responses_to_drop -= 1;
+            Ok(None)
+        } else {
+            Ok(response)
         }
     }
 }
@@ -502,6 +524,132 @@ fn packet_level_host_classifies_out_of_speed_responses() {
     assert_eq!(
         host.accept_in_response(address, endpoint, UsbPacket::sof(0).expect("frame fits")),
         HostTransactionResponse::Unexpected(UsbPacket::sof(0).expect("frame fits"))
+    );
+}
+
+#[test]
+fn host_retries_out_after_missing_ack_without_delivering_duplicate_data() {
+    let address = Address::new(7).expect("address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut device = FullSpeedDevice::new(address);
+    device
+        .configure_endpoint(endpoint, EndpointDirection::Out, 64)
+        .expect("OUT endpoint is valid");
+    let mut bus = DroppingResponseBus {
+        device,
+        responses_to_drop: 2,
+        exchanges: 0,
+    };
+    let mut host = FullSpeedHost::new();
+    let attempts = NonZeroUsize::new(2).expect("retry attempts must be nonzero");
+
+    assert_eq!(
+        host.send_out_with_retries(&mut bus, address, endpoint, vec![0x31], attempts),
+        Ok(HostTransactionResponse::NoResponse),
+        "bounded retries should report no response when every ACK is lost"
+    );
+    assert_eq!(
+        bus.exchanges, 4,
+        "two OUT attempts should send four packets"
+    );
+    assert_eq!(
+        bus.device.received_out_payloads(endpoint),
+        Some(&[vec![0x31]][..]),
+        "repeated DATA0 must not deliver the OUT payload more than once"
+    );
+
+    assert_eq!(
+        host.send_out_with_retries(&mut bus, address, endpoint, vec![0x31], attempts),
+        Ok(HostTransactionResponse::Acknowledged),
+        "the same OUT payload should complete after the next ACK is received"
+    );
+    assert_eq!(
+        host.send_out(&mut bus, address, endpoint, vec![0x32]),
+        Ok(HostTransactionResponse::Acknowledged),
+        "the host should advance to DATA1 only after observing ACK"
+    );
+    assert_eq!(
+        bus.device.received_out_payloads(endpoint),
+        Some(&[vec![0x31], vec![0x32]][..]),
+        "OUT retries should preserve packet order without duplicate delivery"
+    );
+}
+
+#[test]
+fn host_retries_in_after_missing_data_but_returns_nak_without_polling() {
+    let address = Address::new(7).expect("address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut device = FullSpeedDevice::new(address);
+    device
+        .configure_endpoint(endpoint, EndpointDirection::In, 64)
+        .expect("IN endpoint is valid");
+    device
+        .queue_in_payload(endpoint, vec![0x41])
+        .expect("IN payload fits endpoint");
+    let mut bus = DroppingResponseBus {
+        device,
+        responses_to_drop: 2,
+        exchanges: 0,
+    };
+    let mut host = FullSpeedHost::new();
+    let attempts = NonZeroUsize::new(2).expect("retry attempts must be nonzero");
+
+    assert_eq!(
+        host.receive_in_with_retries(&mut bus, address, endpoint, attempts),
+        Ok(HostTransactionResponse::NoResponse),
+        "bounded retries should report no response when DATA is repeatedly lost"
+    );
+    assert_eq!(
+        bus.exchanges, 2,
+        "each unanswered IN attempt should send one token"
+    );
+    assert_eq!(
+        host.receive_in_with_retries(&mut bus, address, endpoint, attempts),
+        Ok(HostTransactionResponse::Data(vec![0x41])),
+        "the device should retransmit its pending DATA packet until ACK"
+    );
+    bus.device
+        .queue_in_payload(endpoint, vec![0x42])
+        .expect("second IN payload fits endpoint");
+    assert_eq!(
+        host.receive_in_with_retries(&mut bus, address, endpoint, attempts),
+        Ok(HostTransactionResponse::Data(vec![0x42])),
+        "a delivered IN packet should advance the host toggle once"
+    );
+
+    let exchanges_before_nak = bus.exchanges;
+    assert_eq!(
+        host.receive_in_with_retries(&mut bus, address, endpoint, attempts),
+        Ok(HostTransactionResponse::Nak),
+        "NAK should be returned for the caller's polling schedule"
+    );
+    assert_eq!(
+        bus.exchanges,
+        exchanges_before_nak + 1,
+        "NAK should not trigger an immediate retry"
+    );
+}
+
+#[test]
+fn host_retry_methods_propagate_transport_errors_without_retrying() {
+    let address = Address::new(7).expect("address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut bus = ScriptedBus::default();
+    bus.respond(None);
+    bus.fail();
+    bus.respond(Some(UsbPacket::handshake(HandshakePid::Ack)));
+    let mut host = FullSpeedHost::new();
+    let attempts = NonZeroUsize::new(3).expect("retry attempts must be nonzero");
+
+    assert_eq!(
+        host.send_out_with_retries(&mut bus, address, endpoint, vec![0x55], attempts),
+        Err(ScriptedBusError),
+        "transport errors should be returned rather than retried"
+    );
+    assert_eq!(
+        bus.responses.len(),
+        1,
+        "retry should stop after a transport error"
     );
 }
 

@@ -42,7 +42,7 @@ for how to run the flow.
 
 ## Protocols
 
-- Full-speed device enumeration is limited to one configuration and standard descriptors/requests. String descriptors, multiple configurations, class requests, interface/endpoint discovery, transfer retries, polling schedules, timeouts and bus reset are not implemented.
+- Full-speed device enumeration is limited to one configuration and standard descriptors/requests. Bounded OUT/IN transaction retries are available only after no response; timed polling, control-transfer retries and timeouts are not implemented. String descriptors, multiple configurations, class requests, interface/endpoint discovery and bus reset remain open.
 - The full-speed CPU examples still send fixed one-byte DATA0/DATA1 packets only. Variable-length firmware streaming and packet reception in CPU firmware are not implemented.
 - USB 3.2 Gen 1 symbol/scrambler codecs and Gen 2 data/control-block codecs exist. Gen 2 training/SYNC/SDS scrambling and raw 192-bit SKP framing are modeled, but SKP payload validation, ordered-set sequencing, insertion policy, link training and link state are open. Gen 4 encodes/decodes one 480-symbol block with RS(504,480), binary/ternary conversion and up to 12-symbol correction; transmitter distribution, ternary PHY, link state, USB4 routing and protocol tunneling are open. USB 2.0 High-Speed timing and PHY behavior are also unimplemented. None run at line rate on the 96 MHz CPU ([protocols](protocols.md)).
 - ULPI/eFPGA feasibility and the brick's clock/floorplan targets need to be re-evaluated against the current architecture.
