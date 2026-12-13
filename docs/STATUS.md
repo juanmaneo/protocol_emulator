@@ -42,7 +42,7 @@ for how to run the flow.
 
 ## Protocols
 
-- `FullSpeedDevice` routes decoded host packets and handles OUT/IN/SETUP endpoint transactions, duplicate OUTs, toggles, device/configuration descriptors, SET_ADDRESS and GET/SET_CONFIGURATION. String/class requests, complete enumeration, host scheduling, timeouts and bus reset remain unimplemented.
+- `FullSpeedDevice` and `FullSpeedHost` model packet-level full-speed OUT/IN/SETUP transactions, DATA toggles, duplicate suppression and ACKs. The device serves one device/configuration descriptor and implements SET_ADDRESS plus GET/SET_CONFIGURATION. Strings, class requests, complete enumeration, polling schedules, timeouts and bus reset remain unimplemented.
 - The full-speed CPU examples still send fixed one-byte DATA0/DATA1 packets only. Variable-length firmware streaming and packet reception in CPU firmware are not implemented.
 - USB 3.2 Gen 1 symbol/scrambler codecs and Gen 2 data/control-block codecs exist. Gen 2 training/SYNC/SDS scrambling and raw 192-bit SKP framing are modeled, but SKP payload validation, ordered-set sequencing, insertion policy, link training and link state are open. Gen 4 encodes/decodes one 480-symbol block with RS(504,480), binary/ternary conversion and up to 12-symbol correction; transmitter distribution, ternary PHY, link state, USB4 routing and protocol tunneling are open. USB 2.0 High-Speed timing and PHY behavior are also unimplemented. None run at line rate on the 96 MHz CPU ([protocols](protocols.md)).
 - ULPI/eFPGA feasibility and the brick's clock/floorplan targets need to be re-evaluated against the current architecture.

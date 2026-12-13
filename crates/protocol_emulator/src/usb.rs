@@ -1,10 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! Builds USB 1.x and USB 2.0 packet waveforms and models full-speed device endpoint transactions.
+//! Builds USB 1.x and USB 2.0 packet waveforms and models full-speed host/device transactions.
 //! This is a packet-level model; it does not model the electrical PHY, receiver sampling tolerance,
-//! bus reset or link negotiation.
+//! bus reset, timing schedules or link negotiation.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 /// USB 3.2 SuperSpeed symbol coding and link primitives.
 pub mod superspeed;
@@ -49,7 +49,7 @@ pub enum HandshakePid {
 }
 
 /// Holds a validated USB device address in the range `0..=127`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Address(u8);
 
 impl Address {
@@ -72,7 +72,7 @@ impl Address {
 }
 
 /// Holds a validated USB endpoint number in the range `0..=15`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Endpoint(u8);
 
 impl Endpoint {
@@ -757,16 +757,27 @@ impl FullSpeedEndpoint {
         let PacketKind::Data { pid, payload } = &packet.kind else {
             return Err(EndpointError::NotDataPacket);
         };
+        self.receive_out_data(*pid, payload)
+    }
+
+    fn receive_out_data(
+        &mut self,
+        pid: DataPid,
+        payload: &[u8],
+    ) -> Result<HandshakePid, EndpointError> {
+        if self.halted {
+            return Ok(HandshakePid::Stall);
+        }
         self.validate_payload(payload)?;
         let received_toggle = match pid {
             DataPid::Data0 => DataToggle::Zero,
             DataPid::Data1 => DataToggle::One,
             DataPid::Data2 | DataPid::Mdata => {
-                return Err(EndpointError::UnsupportedDataPid(*pid));
+                return Err(EndpointError::UnsupportedDataPid(pid));
             }
         };
         if received_toggle == self.next_pid {
-            self.received_out.push(payload.clone());
+            self.received_out.push(payload.to_vec());
             self.next_pid = self.next_pid.next();
         }
         Ok(HandshakePid::Ack)
@@ -1121,8 +1132,10 @@ impl FullSpeedDevice {
                 address,
                 endpoint,
             } => self.handle_token(*pid, *address, *endpoint),
-            PacketKind::Data { pid, payload } => self.handle_out_data(*pid, payload, packet),
-            PacketKind::Handshake(pid) => self.handle_host_handshake(*pid),
+            PacketKind::Data { pid, payload } => self
+                .handle_out_data(*pid, payload)
+                .map(|handshake| Some(UsbPacket::handshake(handshake))),
+            PacketKind::Handshake(pid) => self.handle_host_handshake(*pid).map(|()| None),
             PacketKind::Sof(_) => {
                 self.pending_out = None;
                 self.pending_in = None;
@@ -1137,50 +1150,80 @@ impl FullSpeedDevice {
         address: Address,
         number: Endpoint,
     ) -> Result<Option<UsbPacket>, DeviceError> {
+        match pid {
+            TokenPid::Out => {
+                self.begin_out_transaction(address, number, false);
+                Ok(None)
+            }
+            TokenPid::Setup => {
+                if address != self.address {
+                    self.pending_out = None;
+                    self.pending_in = None;
+                    return Ok(None);
+                }
+                if number != CONTROL_ENDPOINT {
+                    self.pending_out = None;
+                    self.pending_in = None;
+                    return Err(DeviceError::SetupEndpointNotZero(number));
+                }
+                self.begin_out_transaction(address, number, true);
+                Ok(None)
+            }
+            TokenPid::In => self.begin_in_transaction(address, number),
+            TokenPid::Ping => {
+                self.pending_out = None;
+                self.pending_in = None;
+                Ok(None)
+            }
+        }
+    }
+
+    fn begin_out_transaction(&mut self, address: Address, number: Endpoint, setup: bool) -> bool {
+        self.pending_out = None;
+        self.pending_in = None;
+        if address != self.address {
+            return false;
+        }
+        self.pending_out = Some(if setup {
+            PendingOut::Setup(number)
+        } else {
+            PendingOut::Data(number)
+        });
+        true
+    }
+
+    fn begin_in_transaction(
+        &mut self,
+        address: Address,
+        number: Endpoint,
+    ) -> Result<Option<UsbPacket>, DeviceError> {
         self.pending_out = None;
         self.pending_in = None;
         if address != self.address {
             return Ok(None);
         }
-        match pid {
-            TokenPid::Out => {
-                self.pending_out = Some(PendingOut::Data(number));
-                Ok(None)
-            }
-            TokenPid::Setup => {
-                if number.get() != 0 {
-                    return Err(DeviceError::SetupEndpointNotZero(number));
-                }
-                self.pending_out = Some(PendingOut::Setup(number));
-                Ok(None)
-            }
-            TokenPid::In => {
-                let Some(endpoint) = self.endpoint_mut(number, EndpointDirection::In) else {
-                    return Ok(Some(UsbPacket::handshake(HandshakePid::Stall)));
-                };
-                let response = endpoint.next_in_packet()?;
-                if matches!(&response.kind, PacketKind::Data { .. }) {
-                    self.pending_in = Some(number);
-                }
-                Ok(Some(response))
-            }
-            TokenPid::Ping => Ok(None),
+        let Some(endpoint) = self.endpoint_mut(number, EndpointDirection::In) else {
+            return Ok(Some(UsbPacket::handshake(HandshakePid::Stall)));
+        };
+        let response = endpoint.next_in_packet()?;
+        if matches!(&response.kind, PacketKind::Data { .. }) {
+            self.pending_in = Some(number);
         }
+        Ok(Some(response))
     }
 
     fn handle_out_data(
         &mut self,
         pid: DataPid,
         payload: &[u8],
-        packet: &UsbPacket,
-    ) -> Result<Option<UsbPacket>, DeviceError> {
+    ) -> Result<HandshakePid, DeviceError> {
         let pending = self
             .pending_out
             .take()
             .ok_or(DeviceError::UnexpectedPacketSequence)?;
         match pending {
-            PendingOut::Setup(number) => self.handle_setup_data(number, pid, payload, packet),
-            PendingOut::Data(number) => self.handle_regular_out_data(number, pid, payload, packet),
+            PendingOut::Setup(number) => self.handle_setup_data(number, pid, payload),
+            PendingOut::Data(number) => self.handle_regular_out_data(number, pid, payload),
         }
     }
 
@@ -1189,8 +1232,7 @@ impl FullSpeedDevice {
         number: Endpoint,
         pid: DataPid,
         payload: &[u8],
-        packet: &UsbPacket,
-    ) -> Result<Option<UsbPacket>, DeviceError> {
+    ) -> Result<HandshakePid, DeviceError> {
         if pid != DataPid::Data0 {
             return Err(DeviceError::InvalidSetupDataPid(pid));
         }
@@ -1198,7 +1240,7 @@ impl FullSpeedDevice {
         let response = match self.endpoint_mut(number, EndpointDirection::Out) {
             Some(endpoint) => {
                 endpoint.set_halted(false);
-                endpoint.receive_out_packet(packet)?
+                endpoint.receive_out_data(pid, payload)?
             }
             None => HandshakePid::Stall,
         };
@@ -1206,7 +1248,7 @@ impl FullSpeedDevice {
             self.reset_control_endpoints();
             self.start_control_request(request)?;
         }
-        Ok(Some(UsbPacket::handshake(response)))
+        Ok(response)
     }
 
     fn handle_regular_out_data(
@@ -1214,8 +1256,7 @@ impl FullSpeedDevice {
         number: Endpoint,
         pid: DataPid,
         payload: &[u8],
-        packet: &UsbPacket,
-    ) -> Result<Option<UsbPacket>, DeviceError> {
+    ) -> Result<HandshakePid, DeviceError> {
         if number == CONTROL_ENDPOINT {
             match self.control_transfer {
                 ControlTransferState::StatusOut => {
@@ -1226,11 +1267,11 @@ impl FullSpeedDevice {
                         return Err(DeviceError::InvalidControlStatusLength(payload.len()));
                     }
                 }
-                _ => return Ok(Some(UsbPacket::handshake(HandshakePid::Stall))),
+                _ => return Ok(HandshakePid::Stall),
             }
         }
         let response = match self.endpoint_mut(number, EndpointDirection::Out) {
-            Some(endpoint) => endpoint.receive_out_packet(packet)?,
+            Some(endpoint) => endpoint.receive_out_data(pid, payload)?,
             None => HandshakePid::Stall,
         };
         if number == CONTROL_ENDPOINT
@@ -1239,13 +1280,10 @@ impl FullSpeedDevice {
         {
             self.control_transfer = ControlTransferState::Idle;
         }
-        Ok(Some(UsbPacket::handshake(response)))
+        Ok(response)
     }
 
-    fn handle_host_handshake(
-        &mut self,
-        handshake: HandshakePid,
-    ) -> Result<Option<UsbPacket>, DeviceError> {
+    fn handle_host_handshake(&mut self, handshake: HandshakePid) -> Result<(), DeviceError> {
         let number = self
             .pending_in
             .take()
@@ -1259,7 +1297,7 @@ impl FullSpeedDevice {
         if number == CONTROL_ENDPOINT {
             self.finish_control_in_acknowledgement();
         }
-        Ok(None)
+        Ok(())
     }
 
     fn reset_control_endpoints(&mut self) {
@@ -1426,5 +1464,189 @@ impl FullSpeedDevice {
                 configured.number == number && configured.endpoint.direction == direction
             })
             .map(|configured| &mut configured.endpoint)
+    }
+}
+
+/// Reports the outcome of one packet-level full-speed host transaction.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HostTransactionResponse {
+    /// The device acknowledged an OUT or SETUP data packet.
+    Acknowledged,
+    /// The host accepted a new IN data packet and acknowledged it.
+    Data(Vec<u8>),
+    /// The host acknowledged an IN retry but suppressed its duplicate payload.
+    DuplicateData,
+    /// The device returned NAK for an IN token.
+    Nak,
+    /// The device returned STALL.
+    Stall,
+    /// The device did not respond to the addressed token.
+    NoResponse,
+    /// The device produced a packet not valid for this full-speed transaction stage.
+    Unexpected(UsbPacket),
+}
+
+#[derive(Clone, Copy)]
+struct HostEndpointToggles {
+    next_out: DataToggle,
+    expected_in: DataToggle,
+}
+
+impl Default for HostEndpointToggles {
+    fn default() -> Self {
+        Self {
+            next_out: DataToggle::Zero,
+            expected_in: DataToggle::Zero,
+        }
+    }
+}
+
+/// Runs packet-level full-speed host transactions against one [`FullSpeedDevice`].
+///
+/// It maintains DATA toggles, ACKs received IN packets and pairs OUT/SETUP tokens with data. It does
+/// not model bus timing, retries, polling schedules or transfer-level error recovery.
+#[derive(Default)]
+pub struct FullSpeedHost {
+    toggles: HashMap<(Address, Endpoint), HostEndpointToggles>,
+}
+
+impl FullSpeedHost {
+    /// Creates a host with DATA0 as the initial toggle for every endpoint.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sends a SETUP token and its eight-byte DATA0 request to endpoint zero.
+    ///
+    /// An ACK resets the host's endpoint-zero DATA toggles to DATA1 for the control transfer.
+    ///
+    /// # Errors
+    /// Returns [`DeviceError`] if the device model rejects the packet sequence.
+    pub fn send_setup(
+        &mut self,
+        device: &mut FullSpeedDevice,
+        address: Address,
+        request: SetupPacket,
+    ) -> Result<HostTransactionResponse, DeviceError> {
+        if !device.begin_out_transaction(address, CONTROL_ENDPOINT, true) {
+            return Ok(HostTransactionResponse::NoResponse);
+        }
+        let setup_bytes = request.to_bytes();
+        let response = device.handle_out_data(DataPid::Data0, &setup_bytes)?;
+        let result = self.accept_out_response(address, CONTROL_ENDPOINT, response);
+        if result == HostTransactionResponse::Acknowledged {
+            let toggles = self.toggles.entry((address, CONTROL_ENDPOINT)).or_default();
+            toggles.next_out = DataToggle::One;
+            toggles.expected_in = DataToggle::One;
+        }
+        Ok(result)
+    }
+
+    /// Sends an OUT token followed by the endpoint's next DATA packet.
+    ///
+    /// The host advances its DATA toggle only after ACK; NAK, STALL and no response retain it.
+    ///
+    /// # Errors
+    /// Returns [`DeviceError`] if the device model rejects the packet sequence or payload.
+    pub fn send_out(
+        &mut self,
+        device: &mut FullSpeedDevice,
+        address: Address,
+        endpoint: Endpoint,
+        payload: Vec<u8>,
+    ) -> Result<HostTransactionResponse, DeviceError> {
+        if !device.begin_out_transaction(address, endpoint, false) {
+            return Ok(HostTransactionResponse::NoResponse);
+        }
+        let key = (address, endpoint);
+        let pid = self.toggles.entry(key).or_default().next_out.pid();
+        let handshake = device.handle_out_data(pid, &payload)?;
+        Ok(self.accept_out_response(address, endpoint, handshake))
+    }
+
+    /// Sends an IN token, accepts a new data packet, and returns NAK/STALL/no-response outcomes.
+    ///
+    /// A duplicate DATA PID is acknowledged but reported as [`HostTransactionResponse::DuplicateData`]
+    /// and not delivered to the caller.
+    ///
+    /// # Errors
+    /// Returns [`DeviceError`] if the device model rejects the packet sequence.
+    pub fn receive_in(
+        &mut self,
+        device: &mut FullSpeedDevice,
+        address: Address,
+        endpoint: Endpoint,
+    ) -> Result<HostTransactionResponse, DeviceError> {
+        let Some(response) = device.begin_in_transaction(address, endpoint)? else {
+            return Ok(HostTransactionResponse::NoResponse);
+        };
+        let outcome = self.accept_in_response(address, endpoint, response);
+        if matches!(
+            &outcome,
+            HostTransactionResponse::Data(_) | HostTransactionResponse::DuplicateData
+        ) {
+            device.handle_host_handshake(HandshakePid::Ack)?;
+        }
+        Ok(outcome)
+    }
+
+    /// Processes an OUT-stage handshake received from the bus.
+    ///
+    /// An ACK advances the host's DATA toggle; NAK, STALL and NYET leave it unchanged.
+    pub fn accept_out_response(
+        &mut self,
+        address: Address,
+        endpoint: Endpoint,
+        handshake: HandshakePid,
+    ) -> HostTransactionResponse {
+        match handshake {
+            HandshakePid::Ack => {
+                let toggles = self.toggles.entry((address, endpoint)).or_default();
+                toggles.next_out = toggles.next_out.next();
+                HostTransactionResponse::Acknowledged
+            }
+            HandshakePid::Nak => HostTransactionResponse::Nak,
+            HandshakePid::Stall => HostTransactionResponse::Stall,
+            HandshakePid::Nyet => {
+                HostTransactionResponse::Unexpected(UsbPacket::handshake(HandshakePid::Nyet))
+            }
+        }
+    }
+
+    /// Processes a decoded IN response from the bus and updates the expected DATA toggle.
+    ///
+    /// The caller must send an ACK after `Data` or `DuplicateData`; [`Self::receive_in`] does that
+    /// automatically when used with the in-process device model.
+    pub fn accept_in_response(
+        &mut self,
+        address: Address,
+        endpoint: Endpoint,
+        response: UsbPacket,
+    ) -> HostTransactionResponse {
+        match response.kind {
+            PacketKind::Data { pid, payload } => {
+                let received_toggle = match pid {
+                    DataPid::Data0 => DataToggle::Zero,
+                    DataPid::Data1 => DataToggle::One,
+                    DataPid::Data2 | DataPid::Mdata => {
+                        return HostTransactionResponse::Unexpected(UsbPacket {
+                            kind: PacketKind::Data { pid, payload },
+                        });
+                    }
+                };
+                let key = (address, endpoint);
+                let expected_toggle = self.toggles.entry(key).or_default().expected_in;
+                if received_toggle == expected_toggle {
+                    self.toggles.entry(key).or_default().expected_in = expected_toggle.next();
+                    HostTransactionResponse::Data(payload)
+                } else {
+                    HostTransactionResponse::DuplicateData
+                }
+            }
+            PacketKind::Handshake(HandshakePid::Nak) => HostTransactionResponse::Nak,
+            PacketKind::Handshake(HandshakePid::Stall) => HostTransactionResponse::Stall,
+            kind => HostTransactionResponse::Unexpected(UsbPacket { kind }),
+        }
     }
 }

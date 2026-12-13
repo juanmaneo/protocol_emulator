@@ -7,8 +7,8 @@
 
 use protocol_emulator::usb::{
     Address, DataPid, DeviceError, Endpoint, EndpointDirection, EndpointError, FrameNumber,
-    FullSpeedDevice, FullSpeedEndpoint, HandshakePid, LineState, SetupPacket, SetupPacketError,
-    TokenPid, UsbPacket,
+    FullSpeedDevice, FullSpeedEndpoint, FullSpeedHost, HandshakePid, HostTransactionResponse,
+    LineState, SetupPacket, SetupPacketError, TokenPid, UsbPacket,
 };
 
 /// Decodes a generated line-state trace to the bytes sent after SYNC, while independently checking
@@ -173,6 +173,212 @@ fn setup_packet_round_trips_all_fields_in_little_endian_order() {
     assert_eq!(
         SetupPacket::from_bytes(&[0x80, 6]),
         Err(SetupPacketError::InvalidLength(2))
+    );
+}
+
+#[test]
+fn packet_level_host_reads_descriptors_and_completes_standard_enumeration_requests() {
+    let mut device = enumerable_device();
+    let mut host = FullSpeedHost::new();
+    let address_zero = Address::new(0).expect("default address fits");
+    let control_endpoint = Endpoint::new(0).expect("control endpoint fits");
+    assert_eq!(
+        host.send_setup(
+            &mut device,
+            address_zero,
+            SetupPacket::new(0x80, 6, 0x0100, 0, 18),
+        ),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    for bytes in device_descriptor().chunks(8) {
+        assert_eq!(
+            host.receive_in(&mut device, address_zero, control_endpoint),
+            Ok(HostTransactionResponse::Data(bytes.to_vec()))
+        );
+    }
+    assert_eq!(
+        host.send_out(&mut device, address_zero, control_endpoint, Vec::new()),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+
+    assert_eq!(
+        host.send_setup(&mut device, address_zero, SetupPacket::new(0, 5, 5, 0, 0),),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        host.receive_in(&mut device, address_zero, control_endpoint),
+        Ok(HostTransactionResponse::Data(Vec::new()))
+    );
+    let address = Address::new(5).expect("assigned address fits");
+    assert_eq!(device.address(), address);
+
+    assert_eq!(
+        host.send_setup(&mut device, address, SetupPacket::new(0, 9, 1, 0, 0),),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        host.receive_in(&mut device, address, control_endpoint),
+        Ok(HostTransactionResponse::Data(Vec::new()))
+    );
+    assert_eq!(
+        host.send_setup(&mut device, address, SetupPacket::new(0x80, 8, 0, 0, 1),),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        host.receive_in(&mut device, address, control_endpoint),
+        Ok(HostTransactionResponse::Data(vec![1]))
+    );
+    assert_eq!(
+        host.send_out(&mut device, address, control_endpoint, Vec::new()),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+}
+
+#[test]
+fn packet_level_host_tracks_out_toggles_and_device_handshakes() {
+    let address = Address::new(7).expect("address fits");
+    let endpoint = Endpoint::new(2).expect("endpoint fits");
+    let mut device = FullSpeedDevice::new(address);
+    let mut host = FullSpeedHost::new();
+    device
+        .configure_endpoint(endpoint, EndpointDirection::Out, 64)
+        .expect("endpoint configuration is valid");
+    device
+        .set_endpoint_halted(endpoint, EndpointDirection::Out, true)
+        .expect("OUT endpoint is configured");
+    assert_eq!(
+        host.send_out(&mut device, address, endpoint, vec![0x12]),
+        Ok(HostTransactionResponse::Stall)
+    );
+    device
+        .set_endpoint_halted(endpoint, EndpointDirection::Out, false)
+        .expect("OUT endpoint is configured");
+    assert_eq!(
+        host.send_out(&mut device, address, endpoint, vec![0x12]),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        host.send_out(&mut device, address, endpoint, vec![0x34]),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        device.received_out_payloads(endpoint),
+        Some(&[vec![0x12], vec![0x34]][..])
+    );
+}
+
+#[test]
+fn packet_level_host_acknowledges_and_suppresses_duplicate_in_data() {
+    let address = Address::new(7).expect("address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut device = FullSpeedDevice::new(address);
+    let mut host = FullSpeedHost::new();
+    device
+        .configure_endpoint(endpoint, EndpointDirection::In, 64)
+        .expect("endpoint configuration is valid");
+    device
+        .queue_in_payload(endpoint, vec![0x11])
+        .expect("payload fits endpoint");
+    let token = UsbPacket::token(TokenPid::In, 7, 1).expect("token fields fit");
+    assert_eq!(
+        device.handle_packet(&token),
+        Ok(Some(UsbPacket::data(DataPid::Data0, vec![0x11])))
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None)
+    );
+    device
+        .queue_in_payload(endpoint, vec![0x22])
+        .expect("payload fits endpoint");
+    assert_eq!(
+        host.receive_in(&mut device, address, endpoint),
+        Ok(HostTransactionResponse::DuplicateData)
+    );
+    assert_eq!(
+        host.receive_in(&mut device, address, endpoint),
+        Ok(HostTransactionResponse::Nak)
+    );
+}
+
+#[test]
+fn packet_level_host_classifies_out_of_speed_responses() {
+    let address = Address::new(7).expect("address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut host = FullSpeedHost::new();
+    assert_eq!(
+        host.accept_out_response(address, endpoint, HandshakePid::Nak),
+        HostTransactionResponse::Nak
+    );
+    assert_eq!(
+        host.accept_out_response(address, endpoint, HandshakePid::Stall),
+        HostTransactionResponse::Stall
+    );
+    assert_eq!(
+        host.accept_out_response(address, endpoint, HandshakePid::Nyet),
+        HostTransactionResponse::Unexpected(UsbPacket::handshake(HandshakePid::Nyet))
+    );
+    assert_eq!(
+        host.accept_in_response(
+            address,
+            endpoint,
+            UsbPacket::data(DataPid::Data2, vec![0x55])
+        ),
+        HostTransactionResponse::Unexpected(UsbPacket::data(DataPid::Data2, vec![0x55]))
+    );
+    assert_eq!(
+        host.accept_in_response(address, endpoint, UsbPacket::handshake(HandshakePid::Ack)),
+        HostTransactionResponse::Unexpected(UsbPacket::handshake(HandshakePid::Ack))
+    );
+    assert_eq!(
+        host.accept_in_response(address, endpoint, UsbPacket::handshake(HandshakePid::Nak)),
+        HostTransactionResponse::Nak
+    );
+    assert_eq!(
+        host.accept_in_response(address, endpoint, UsbPacket::handshake(HandshakePid::Stall)),
+        HostTransactionResponse::Stall
+    );
+    assert_eq!(
+        host.accept_in_response(address, endpoint, UsbPacket::sof(0).expect("frame fits")),
+        HostTransactionResponse::Unexpected(UsbPacket::sof(0).expect("frame fits"))
+    );
+}
+
+#[test]
+fn packet_level_host_reports_setup_stall_without_resetting_endpoint_toggles() {
+    let mut device = FullSpeedDevice::new(Address::new(0).expect("default address fits"));
+    let mut host = FullSpeedHost::new();
+    assert_eq!(
+        host.send_setup(
+            &mut device,
+            Address::new(0).expect("default address fits"),
+            SetupPacket::new(0x80, 6, 0x0100, 0, 18)
+        ),
+        Ok(HostTransactionResponse::Stall)
+    );
+}
+
+#[test]
+fn packet_level_host_returns_no_response_for_other_addresses() {
+    let mut device = enumerable_device();
+    let mut host = FullSpeedHost::new();
+    let address = Address::new(9).expect("address fits");
+    let endpoint = Endpoint::new(0).expect("control endpoint fits");
+    assert_eq!(
+        host.send_setup(
+            &mut device,
+            address,
+            SetupPacket::new(0x80, 6, 0x0100, 0, 18)
+        ),
+        Ok(HostTransactionResponse::NoResponse)
+    );
+    assert_eq!(
+        host.send_out(&mut device, address, endpoint, Vec::new()),
+        Ok(HostTransactionResponse::NoResponse)
+    );
+    assert_eq!(
+        host.receive_in(&mut device, address, endpoint),
+        Ok(HostTransactionResponse::NoResponse)
     );
 }
 
@@ -774,9 +980,11 @@ fn descriptor_configuration_rejects_missing_endpoint_zero_and_malformed_bytes() 
 fn device_ignores_other_addresses_ping_and_start_of_frame() {
     let mut device = FullSpeedDevice::new(Address::new(7).expect("address fits"));
     let other_address = UsbPacket::token(TokenPid::Out, 8, 0).expect("token fields fit");
+    let other_setup = UsbPacket::token(TokenPid::Setup, 8, 1).expect("token fields fit");
     let ping = UsbPacket::token(TokenPid::Ping, 7, 0).expect("PING fields fit");
     let sof = UsbPacket::sof(4).expect("frame number fits");
     assert_eq!(device.handle_packet(&other_address), Ok(None));
+    assert_eq!(device.handle_packet(&other_setup), Ok(None));
     assert_eq!(device.handle_packet(&ping), Ok(None));
     assert_eq!(device.handle_packet(&sof), Ok(None));
     assert_eq!(device.address().get(), 7);
