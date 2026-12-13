@@ -190,7 +190,7 @@ fn fpga_test_pads_imem_and_rejects_warnings_missing_pass_and_errors() {
     tool(
         &root,
         "cargo",
-        "test \"$*\" = 'test -p xtask fpga::load_program_tests -- --nocapture'",
+        "test \"$*\" = 'test -p xtask --test fpga_load -- --nocapture'",
     );
     tool(
         &root,

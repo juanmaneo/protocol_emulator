@@ -59,6 +59,7 @@ pub const USAGE: &str = "usage: cargo xtask <command>
   fpga-synth           lint and synthesize the Arty A7 top with Yosys
   fpga-vivado          build the Arty A7 bitstream with Vivado
   fpga-program         program the Arty A7 with Vivado
+  fpga-load [options] <program> load an IMEM image over the Arty USB-UART
   benchmark [cycles]   benchmark the Rust and OCaml models (default 5000000 cycles)
   librelane [--dry-run] <config-name> <run-tag> [LibreLane options...]
   lint-stubs           generate lint-only PDK stubs under target/lint_stubs
@@ -105,6 +106,8 @@ pub enum Task {
     FpgaSynth,
     FpgaVivado,
     FpgaProgram,
+    /// Sends an IMEM image and optional eFPGA configurations to the Arty over USB-UART.
+    FpgaLoad(Vec<String>),
     /// Benchmarks the Rust and OCaml software models and writes the markdown report.
     Benchmark(String),
     /// Launches or previews a containerized LibreLane run.
@@ -151,6 +154,9 @@ impl Task {
             Some((task, [])) if task == "fpga-synth" => Some(Self::FpgaSynth),
             Some((task, [])) if task == "fpga-vivado" => Some(Self::FpgaVivado),
             Some((task, [])) if task == "fpga-program" => Some(Self::FpgaProgram),
+            Some((task, arguments)) if task == "fpga-load" => {
+                Some(Self::FpgaLoad(arguments.to_vec()))
+            }
             Some((task, [])) if task == "benchmark" => {
                 Some(Self::Benchmark(benchmark::default_cycles().to_owned()))
             }
@@ -217,6 +223,7 @@ impl Task {
             Self::FpgaSynth => fpga::synth(root),
             Self::FpgaVivado => fpga::vivado(root, false),
             Self::FpgaProgram => fpga::vivado(root, true),
+            Self::FpgaLoad(arguments) => fpga::load_program::run(arguments),
             Self::Benchmark(cycles) => benchmark::run_benchmark(root, cycles),
             Self::LibreLane(options) => librelane_bot::Request::parse(options)?.run(root),
             Self::LintStubs => lint_stubs::generate(root),

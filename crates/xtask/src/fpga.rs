@@ -14,8 +14,7 @@ use crate::{FPGA_OUT_DIR, IMEM_WORDS};
 const TOP: &str = "arty_a7_top";
 const WARNINGS: &[&str] = &["warning", "sorry"];
 
-#[cfg(all(test, unix))]
-mod load_program_tests;
+pub(crate) mod load_program;
 
 const SOURCES: &[&str] = &[
     "systemverilog/rtl/pe_pkg.sv",
@@ -71,7 +70,8 @@ pub(crate) fn test(root: &Path) -> Result<()> {
             "test",
             "-p",
             "xtask",
-            "fpga::load_program_tests",
+            "--test",
+            "fpga_load",
             "--",
             "--nocapture",
         ]),

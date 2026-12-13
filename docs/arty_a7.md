@@ -78,7 +78,7 @@ the trapping word's address.
 3. Send the program from a host:
 
    ```sh
-   python3 fpga/load_program.py --port /dev/ttyUSB1 fpga/spi_master_brick.hex
+   cargo xtask fpga-load --port /dev/ttyUSB1 fpga/spi_master_brick.hex
    ```
 
    The tool sends a 64-word IMEM image. It pads a short listing with NOPs (`0xE000`), the reference
@@ -146,7 +146,7 @@ window and draws CS#, SCK, MOSI and MISO as waveforms.
 ## Build and test
 
 ```sh
-cargo xtask fpga-test   # host-tool unit tests, then the Icarus bench of the top; must print PASS
+cargo xtask fpga-test   # host-loader integration tests, then the Icarus bench; must print PASS
 cargo xtask fpga-synth  # Verilator -Wall lint, Yosys synth_xilinx, and the netlist for Vivado
 ```
 

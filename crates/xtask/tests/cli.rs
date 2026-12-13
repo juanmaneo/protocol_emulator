@@ -45,6 +45,10 @@ fn each_command_name_selects_its_task() {
         Some(Task::FpgaProgram)
     );
     assert_eq!(
+        Task::parse(&words(&["fpga-load", "--view", "6", "program.hex"])),
+        Some(Task::FpgaLoad(words(&["--view", "6", "program.hex"])))
+    );
+    assert_eq!(
         Task::parse(&words(&["examples"])),
         Some(Task::Examples(Vec::new()))
     );
@@ -186,6 +190,7 @@ fn usage_lists_every_command() {
         "fpga-synth",
         "fpga-vivado",
         "fpga-program",
+        "fpga-load [options] <program>",
         "benchmark [cycles]",
         "lint-stubs",
         "hdl-check",
