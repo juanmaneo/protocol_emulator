@@ -31,6 +31,8 @@ const PID_OUT: u8 = 0b0001;
 const PID_SETUP: u8 = 0b1101;
 const PID_IN: u8 = 0b1001;
 const PID_ACK: u8 = 0b0010;
+const PID_NAK: u8 = 0b1010;
+const PID_STALL: u8 = 0b1110;
 // The token that examples/usb_fs_token.asm sends.
 const TOKEN_ADDRESS: u8 = 7;
 const TOKEN_ENDPOINT: u8 = 0;
@@ -184,6 +186,18 @@ fn token_waveform_matches_the_encoder() {
 fn in_waveform_matches_the_encoder() {
     let slots = packet_slots(&token_bits(PID_IN, TOKEN_ADDRESS, TOKEN_ENDPOINT));
     assert_waveform(&pins_trace("usb_fs_in"), &expected_trace(&slots));
+}
+
+#[test]
+fn nak_waveform_matches_the_encoder() {
+    let slots = packet_slots(&lsb_first(pid_byte(PID_NAK), 8));
+    assert_waveform(&pins_trace("usb_fs_nak"), &expected_trace(&slots));
+}
+
+#[test]
+fn stall_waveform_matches_the_encoder() {
+    let slots = packet_slots(&lsb_first(pid_byte(PID_STALL), 8));
+    assert_waveform(&pins_trace("usb_fs_stall"), &expected_trace(&slots));
 }
 
 #[test]
