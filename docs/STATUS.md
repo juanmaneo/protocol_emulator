@@ -42,7 +42,7 @@ for how to run the flow.
 
 ## Protocols
 
-- The Rust packet codec now handles USB 2.0 token, SOF, DATA0/DATA1 and handshake packets, including packet decoding. A USB host/device controller, enumeration and transaction state machines are not implemented.
+- The Rust packet and endpoint models handle token, SOF, DATA0/DATA1 and handshake packets, CRCs, packet decoding, DATA toggles, duplicate OUT packets and IN retransmission until ACK. A complete USB host/device controller, enumeration and bus transaction sequencing are not implemented.
 - The full-speed CPU examples send fixed one-byte DATA0/DATA1 packets only. Variable-length payload streaming and packet reception in CPU firmware are not implemented; there is no host/device transaction controller.
 - USB 2.0 High Speed, USB 3.x and USB4 software protocol models are not implemented. None can run at line rate on this 96 MHz bit-banging CPU ([protocols](protocols.md)).
 - ULPI/eFPGA feasibility and the brick's clock/floorplan targets need to be re-evaluated against the current architecture.

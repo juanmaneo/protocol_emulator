@@ -6,7 +6,8 @@
 #![allow(clippy::expect_used, clippy::panic)]
 
 use protocol_emulator::usb::{
-    Address, DataPid, Endpoint, FrameNumber, HandshakePid, LineState, TokenPid, UsbPacket,
+    Address, DataPid, Endpoint, EndpointDirection, EndpointError, FrameNumber, FullSpeedEndpoint,
+    HandshakePid, LineState, TokenPid, UsbPacket,
 };
 
 /// Decodes a generated line-state trace to the bytes sent after SYNC, while independently checking
@@ -123,6 +124,154 @@ fn stuffed_zero_index(states: &[LineState]) -> Option<usize> {
         }
     }
     None
+}
+
+#[test]
+fn out_endpoint_delivers_expected_data_and_deduplicates_retries() {
+    let mut endpoint =
+        FullSpeedEndpoint::new(EndpointDirection::Out, 64).expect("endpoint size fits");
+    let data0 = UsbPacket::data(DataPid::Data0, vec![0x12, 0x34]);
+    assert_eq!(endpoint.receive_out_packet(&data0), Ok(HandshakePid::Ack));
+    assert_eq!(endpoint.next_data_pid(), DataPid::Data1);
+    assert_eq!(endpoint.receive_out_packet(&data0), Ok(HandshakePid::Ack));
+    assert_eq!(endpoint.received_out_payloads(), &[vec![0x12, 0x34]]);
+    assert_eq!(
+        endpoint.receive_out_packet(&UsbPacket::data(DataPid::Data1, vec![0x56])),
+        Ok(HandshakePid::Ack)
+    );
+    assert_eq!(endpoint.next_data_pid(), DataPid::Data0);
+    assert_eq!(
+        endpoint.received_out_payloads(),
+        &[vec![0x12, 0x34], vec![0x56]]
+    );
+}
+
+#[test]
+fn out_endpoint_rejects_in_requests_and_stalls_when_halted() {
+    let mut endpoint =
+        FullSpeedEndpoint::new(EndpointDirection::Out, 64).expect("endpoint size fits");
+    assert_eq!(
+        endpoint.next_in_packet(),
+        Err(EndpointError::WrongDirection)
+    );
+    endpoint.set_halted(true);
+    assert_eq!(
+        endpoint.receive_out_packet(&UsbPacket::data(DataPid::Data0, Vec::new())),
+        Ok(HandshakePid::Stall)
+    );
+    assert!(endpoint.received_out_payloads().is_empty());
+}
+
+#[test]
+fn out_endpoint_rejects_non_data_and_oversized_packets() {
+    let mut endpoint =
+        FullSpeedEndpoint::new(EndpointDirection::Out, 1).expect("endpoint size fits");
+    assert_eq!(
+        endpoint.receive_out_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Err(EndpointError::NotDataPacket)
+    );
+    assert_eq!(
+        endpoint.receive_out_packet(&UsbPacket::data(DataPid::Data0, vec![1, 2])),
+        Err(EndpointError::PayloadTooLarge {
+            length: 2,
+            maximum: 1,
+        })
+    );
+    assert!(endpoint.received_out_payloads().is_empty());
+}
+
+#[test]
+fn in_endpoint_naks_then_retransmits_until_ack_and_toggles() {
+    let mut endpoint =
+        FullSpeedEndpoint::new(EndpointDirection::In, 64).expect("endpoint size fits");
+    assert_eq!(
+        endpoint.next_in_packet(),
+        Ok(UsbPacket::handshake(HandshakePid::Nak))
+    );
+    endpoint
+        .queue_in_payload(vec![0xA5])
+        .expect("payload fits endpoint");
+    let first = UsbPacket::data(DataPid::Data0, vec![0xA5]);
+    assert_eq!(endpoint.next_in_packet(), Ok(first.clone()));
+    assert_eq!(endpoint.next_in_packet(), Ok(first));
+    assert_eq!(endpoint.next_data_pid(), DataPid::Data0);
+    assert_eq!(
+        endpoint.acknowledge_in_packet(HandshakePid::Nak),
+        Err(EndpointError::UnexpectedHandshake(HandshakePid::Nak))
+    );
+    endpoint
+        .acknowledge_in_packet(HandshakePid::Ack)
+        .expect("host ACKs pending packet");
+    assert_eq!(endpoint.next_data_pid(), DataPid::Data1);
+    assert_eq!(
+        endpoint.next_in_packet(),
+        Ok(UsbPacket::handshake(HandshakePid::Nak))
+    );
+    endpoint
+        .queue_in_payload(vec![0x5A])
+        .expect("payload fits endpoint");
+    assert_eq!(
+        endpoint.next_in_packet(),
+        Ok(UsbPacket::data(DataPid::Data1, vec![0x5A]))
+    );
+}
+
+#[test]
+fn in_endpoint_rejects_wrong_direction_oversize_and_unexpected_ack() {
+    let mut out_endpoint =
+        FullSpeedEndpoint::new(EndpointDirection::Out, 64).expect("endpoint size fits");
+    assert_eq!(
+        out_endpoint.queue_in_payload(vec![1]),
+        Err(EndpointError::WrongDirection)
+    );
+    assert_eq!(
+        out_endpoint.acknowledge_in_packet(HandshakePid::Ack),
+        Err(EndpointError::WrongDirection)
+    );
+    let mut in_endpoint =
+        FullSpeedEndpoint::new(EndpointDirection::In, 1).expect("endpoint size fits");
+    assert_eq!(
+        in_endpoint.receive_out_packet(&UsbPacket::data(DataPid::Data0, vec![1])),
+        Err(EndpointError::WrongDirection)
+    );
+    assert_eq!(
+        in_endpoint.queue_in_payload(vec![1, 2]),
+        Err(EndpointError::PayloadTooLarge {
+            length: 2,
+            maximum: 1,
+        })
+    );
+    assert_eq!(
+        in_endpoint.acknowledge_in_packet(HandshakePid::Ack),
+        Err(EndpointError::NoPendingInPacket)
+    );
+}
+
+#[test]
+fn halted_in_endpoint_returns_stall_without_sending_queued_data() {
+    let mut endpoint =
+        FullSpeedEndpoint::new(EndpointDirection::In, 64).expect("endpoint size fits");
+    endpoint
+        .queue_in_payload(vec![0xA5])
+        .expect("payload fits endpoint");
+    endpoint.set_halted(true);
+    assert_eq!(
+        endpoint.next_in_packet(),
+        Ok(UsbPacket::handshake(HandshakePid::Stall))
+    );
+    assert_eq!(endpoint.next_data_pid(), DataPid::Data0);
+}
+
+#[test]
+fn endpoint_rejects_zero_or_excessive_maximum_packet_sizes() {
+    assert!(matches!(
+        FullSpeedEndpoint::new(EndpointDirection::Out, 0),
+        Err(EndpointError::InvalidMaximumPacketSize(0))
+    ));
+    assert!(matches!(
+        FullSpeedEndpoint::new(EndpointDirection::In, 1024),
+        Err(EndpointError::InvalidMaximumPacketSize(1024))
+    ));
 }
 
 #[test]

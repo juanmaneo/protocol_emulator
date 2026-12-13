@@ -4,8 +4,10 @@ Software model of the protocol emulator CPU, written in Rust. It runs an assembl
 prints one line per cycle, so you can check a protocol without hardware. The instruction set and
 trace format are specified in `docs/isa.md`.
 
-The crate has the bit-sliced datapath, the pipeline, the 32-bit brick model and the assembler. The
-`protocol_emulator` binary is the command-line front end.
+The crate has the bit-sliced datapath, the pipeline, the 32-bit brick model and the assembler. Its
+`usb` module encodes and decodes USB 2.0 packets and models full-speed endpoint DATA toggles and
+ACK/NAK/STALL behavior; it is not a complete host/device controller. The `protocol_emulator` binary
+is the command-line front end.
 
 ## Run
 

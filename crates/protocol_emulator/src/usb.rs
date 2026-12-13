@@ -3,6 +3,8 @@
 //! Builds USB 1.x and USB 2.0 packet waveforms in software. This is a packet-level model; it does
 //! not model the electrical PHY, receiver sampling tolerance, bus reset or link negotiation.
 
+use std::collections::VecDeque;
+
 /// Names the PID for a USB token packet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenPid {
@@ -513,4 +515,193 @@ fn crc16(payload: &[u8]) -> u16 {
             }
         })
     }) ^ 0xffff
+}
+
+/// Names the direction of a USB endpoint relative to the device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EndpointDirection {
+    /// Host sends DATA packets to the device.
+    Out,
+    /// Device sends DATA packets to the host.
+    In,
+}
+
+/// Reports invalid endpoint operations in the packet-level transfer model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EndpointError {
+    /// The maximum packet size is outside the supported full-speed range.
+    #[error("full-speed endpoint maximum packet size {0} is outside 1..=1023")]
+    InvalidMaximumPacketSize(usize),
+    /// The operation does not match the endpoint's configured direction.
+    #[error("operation is invalid for this endpoint direction")]
+    WrongDirection,
+    /// The received packet is not a DATA0 or DATA1 packet.
+    #[error("endpoint expected a DATA0 or DATA1 packet")]
+    NotDataPacket,
+    /// A packet's payload exceeds the endpoint's configured maximum.
+    #[error("payload length {length} exceeds endpoint maximum {maximum}")]
+    PayloadTooLarge { length: usize, maximum: usize },
+    /// An IN endpoint had no packet awaiting host acknowledgement.
+    #[error("there is no pending IN packet to acknowledge")]
+    NoPendingInPacket,
+    /// A handshake other than ACK cannot retire a pending IN packet.
+    #[error("expected ACK, received {0:?}")]
+    UnexpectedHandshake(HandshakePid),
+}
+
+/// Models one full-speed endpoint's DATA toggle and packet acknowledgement state.
+///
+/// It does not implement tokens, addresses, enumeration, timeouts, retries or bus reset. Callers
+/// supply packet-level DATA and handshake values and connect this model to a host/device controller.
+pub struct FullSpeedEndpoint {
+    direction: EndpointDirection,
+    maximum_packet_size: usize,
+    next_pid: DataPid,
+    halted: bool,
+    transmit_queue: VecDeque<Vec<u8>>,
+    pending_in: Option<Vec<u8>>,
+    received_out: Vec<Vec<u8>>,
+}
+
+impl FullSpeedEndpoint {
+    /// Creates an endpoint with DATA0 as the first packet and the given full-speed maximum.
+    ///
+    /// # Errors
+    /// Returns [`EndpointError::InvalidMaximumPacketSize`] unless `maximum_packet_size` is 1..=1023.
+    pub fn new(
+        direction: EndpointDirection,
+        maximum_packet_size: usize,
+    ) -> Result<Self, EndpointError> {
+        if !(1..=1023).contains(&maximum_packet_size) {
+            return Err(EndpointError::InvalidMaximumPacketSize(maximum_packet_size));
+        }
+        Ok(Self {
+            direction,
+            maximum_packet_size,
+            next_pid: DataPid::Data0,
+            halted: false,
+            transmit_queue: VecDeque::new(),
+            pending_in: None,
+            received_out: Vec::new(),
+        })
+    }
+
+    /// Queues a payload for a host's next IN token.
+    ///
+    /// # Errors
+    /// Returns [`EndpointError::WrongDirection`] for an OUT endpoint or
+    /// [`EndpointError::PayloadTooLarge`] if the payload exceeds the configured maximum.
+    pub fn queue_in_payload(&mut self, payload: Vec<u8>) -> Result<(), EndpointError> {
+        if self.direction != EndpointDirection::In {
+            return Err(EndpointError::WrongDirection);
+        }
+        self.validate_payload(&payload)?;
+        self.transmit_queue.push_back(payload);
+        Ok(())
+    }
+
+    /// Handles a DATA packet delivered to an OUT endpoint, returning the handshake response.
+    ///
+    /// A duplicate packet with the previous DATA PID is ACKed but not delivered twice. A matching
+    /// DATA PID is delivered once and toggles the endpoint's expected PID.
+    ///
+    /// # Errors
+    /// Returns [`EndpointError::WrongDirection`] for an IN endpoint,
+    /// [`EndpointError::NotDataPacket`] for any non-data packet, or
+    /// [`EndpointError::PayloadTooLarge`] if the payload exceeds the configured maximum.
+    pub fn receive_out_packet(
+        &mut self,
+        packet: &UsbPacket,
+    ) -> Result<HandshakePid, EndpointError> {
+        if self.direction != EndpointDirection::Out {
+            return Err(EndpointError::WrongDirection);
+        }
+        if self.halted {
+            return Ok(HandshakePid::Stall);
+        }
+        let PacketKind::Data { pid, payload } = &packet.kind else {
+            return Err(EndpointError::NotDataPacket);
+        };
+        self.validate_payload(payload)?;
+        if *pid == self.next_pid {
+            self.received_out.push(payload.clone());
+            self.next_pid = opposite_data_pid(self.next_pid);
+        }
+        Ok(HandshakePid::Ack)
+    }
+
+    /// Returns the next DATA packet for an IN token, or the appropriate NAK/STALL handshake.
+    ///
+    /// Until [`Self::acknowledge_in_packet`] receives ACK, the same packet and DATA PID are returned
+    /// again, so a lost ACK does not consume the queued payload.
+    ///
+    /// # Errors
+    /// Returns [`EndpointError::WrongDirection`] for an OUT endpoint.
+    pub fn next_in_packet(&mut self) -> Result<UsbPacket, EndpointError> {
+        if self.direction != EndpointDirection::In {
+            return Err(EndpointError::WrongDirection);
+        }
+        if self.halted {
+            return Ok(UsbPacket::handshake(HandshakePid::Stall));
+        }
+        if self.pending_in.is_none() {
+            self.pending_in = self.transmit_queue.pop_front();
+        }
+        match &self.pending_in {
+            Some(payload) => Ok(UsbPacket::data(self.next_pid, payload.clone())),
+            None => Ok(UsbPacket::handshake(HandshakePid::Nak)),
+        }
+    }
+
+    /// Retires the pending IN packet after the host acknowledges it.
+    ///
+    /// # Errors
+    /// Returns [`EndpointError::WrongDirection`] for an OUT endpoint,
+    /// [`EndpointError::UnexpectedHandshake`] unless `handshake` is ACK, or
+    /// [`EndpointError::NoPendingInPacket`] if no packet awaits acknowledgement.
+    pub fn acknowledge_in_packet(&mut self, handshake: HandshakePid) -> Result<(), EndpointError> {
+        if self.direction != EndpointDirection::In {
+            return Err(EndpointError::WrongDirection);
+        }
+        if handshake != HandshakePid::Ack {
+            return Err(EndpointError::UnexpectedHandshake(handshake));
+        }
+        if self.pending_in.take().is_none() {
+            return Err(EndpointError::NoPendingInPacket);
+        }
+        self.next_pid = opposite_data_pid(self.next_pid);
+        Ok(())
+    }
+
+    /// Sets whether the endpoint responds with STALL instead of accepting DATA/IN requests.
+    pub const fn set_halted(&mut self, halted: bool) {
+        self.halted = halted;
+    }
+
+    /// Returns the next DATA PID expected for OUT or sent for IN.
+    pub const fn next_data_pid(&self) -> DataPid {
+        self.next_pid
+    }
+
+    /// Returns accepted OUT payloads in arrival order.
+    pub fn received_out_payloads(&self) -> &[Vec<u8>] {
+        &self.received_out
+    }
+
+    const fn validate_payload(&self, payload: &[u8]) -> Result<(), EndpointError> {
+        if payload.len() > self.maximum_packet_size {
+            return Err(EndpointError::PayloadTooLarge {
+                length: payload.len(),
+                maximum: self.maximum_packet_size,
+            });
+        }
+        Ok(())
+    }
+}
+
+const fn opposite_data_pid(pid: DataPid) -> DataPid {
+    match pid {
+        DataPid::Data0 => DataPid::Data1,
+        DataPid::Data1 => DataPid::Data0,
+    }
 }
