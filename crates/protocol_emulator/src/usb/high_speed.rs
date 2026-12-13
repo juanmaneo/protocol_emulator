@@ -18,6 +18,14 @@ use super::{
 /// Maximum packet size for a USB 2.0 High-Speed bulk endpoint, in bytes.
 pub const HIGH_SPEED_BULK_MAX_PACKET_SIZE: usize = 512;
 
+fn endpoint_request_index(endpoint: Endpoint, direction: EndpointDirection) -> u16 {
+    let direction_bit = match direction {
+        EndpointDirection::Out => 0,
+        EndpointDirection::In => 0x80,
+    };
+    u16::from(endpoint.get()) | direction_bit
+}
+
 /// Reports invalid packets or endpoint configuration in the High-Speed bulk OUT model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum HighSpeedBulkOutError {
@@ -1766,6 +1774,28 @@ impl HighSpeedControlDevice {
     ) -> Result<Option<UsbPacket>, super::DeviceError> {
         self.device.handle_packet(packet)
     }
+
+    fn endpoint_halted(
+        &self,
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    ) -> Result<bool, super::DeviceError> {
+        self.device.endpoint_halted(endpoint, direction).ok_or(
+            super::DeviceError::EndpointNotConfigured {
+                endpoint,
+                direction,
+            },
+        )
+    }
+
+    fn set_endpoint_halted(
+        &mut self,
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+        halted: bool,
+    ) -> Result<(), super::DeviceError> {
+        self.device.set_endpoint_halted(endpoint, direction, halted)
+    }
 }
 
 impl super::UsbPacketBus for HighSpeedControlDevice {
@@ -1931,9 +1961,11 @@ impl HighSpeedDevice {
         direction: EndpointDirection,
         halted: bool,
     ) -> Result<(), HighSpeedDeviceError> {
-        self.bulk
-            .set_halted(endpoint_number, direction, halted)
-            .map_err(Into::into)
+        let endpoint = Endpoint::new(endpoint_number).map_err(HighSpeedBulkDeviceError::from)?;
+        self.bulk.set_halted(endpoint_number, direction, halted)?;
+        self.control
+            .set_endpoint_halted(endpoint, direction, halted)?;
+        Ok(())
     }
 
     /// Asserts a packet-level bus reset and clears the active configuration.
@@ -1966,6 +1998,7 @@ impl HighSpeedDevice {
                     self.pending_transaction = Some(PendingHighSpeedDeviceTransaction::Control);
                     let response = self.control.handle_packet(packet)?;
                     self.refresh_active_bulk_endpoints()?;
+                    self.sync_bulk_endpoint_halts()?;
                     Ok(response)
                 } else {
                     self.pending_transaction = Some(PendingHighSpeedDeviceTransaction::Bulk);
@@ -1980,6 +2013,7 @@ impl HighSpeedDevice {
                     PendingHighSpeedDeviceTransaction::Control => {
                         let response = self.control.handle_packet(packet)?;
                         self.refresh_active_bulk_endpoints()?;
+                        self.sync_bulk_endpoint_halts()?;
                         Ok(response)
                     }
                     PendingHighSpeedDeviceTransaction::Bulk => {
@@ -1992,6 +2026,27 @@ impl HighSpeedDevice {
                 Ok(None)
             }
         }
+    }
+
+    fn sync_bulk_endpoint_halts(&mut self) -> Result<(), HighSpeedDeviceError> {
+        let endpoints: Vec<(Endpoint, EndpointDirection)> = self
+            .bulk
+            .endpoints
+            .iter()
+            .map(|configured| match configured {
+                ConfiguredHighSpeedBulkEndpoint::Out { number, .. } => {
+                    (*number, EndpointDirection::Out)
+                }
+                ConfiguredHighSpeedBulkEndpoint::In { number, .. } => {
+                    (*number, EndpointDirection::In)
+                }
+            })
+            .collect();
+        for (endpoint, direction) in endpoints {
+            let halted = self.control.endpoint_halted(endpoint, direction)?;
+            self.bulk.set_halted(endpoint.get(), direction, halted)?;
+        }
+        Ok(())
     }
 
     fn refresh_active_bulk_endpoints(&mut self) -> Result<(), HighSpeedDeviceError> {
@@ -2133,6 +2188,84 @@ impl HighSpeedHost {
     ) -> Result<u16, super::StandardRequestError<B::Error>> {
         self.host
             .get_interface_status(bus, address, interface_number)
+    }
+
+    /// Reads the two-byte status of an endpoint over endpoint zero.
+    ///
+    /// # Errors
+    /// Returns the standard-request response or packet-bus error from
+    /// [`super::StandardRequestError`].
+    pub fn get_endpoint_status<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    ) -> Result<u16, super::StandardRequestError<B::Error>> {
+        self.host.read_standard_word(
+            bus,
+            address,
+            super::SetupPacket::new(
+                super::REQUEST_TYPE_STANDARD_ENDPOINT_IN,
+                super::REQUEST_GET_STATUS,
+                0,
+                endpoint_request_index(endpoint, direction),
+                2,
+            ),
+        )
+    }
+
+    /// Sets the endpoint halt feature over endpoint zero.
+    ///
+    /// # Errors
+    /// Returns the standard-request response or packet-bus error from
+    /// [`super::StandardRequestError`].
+    pub fn set_endpoint_halt<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    ) -> Result<(), super::StandardRequestError<B::Error>> {
+        self.host.send_standard_status_request(
+            bus,
+            address,
+            super::SetupPacket::new(
+                super::REQUEST_TYPE_STANDARD_ENDPOINT_OUT,
+                super::REQUEST_SET_FEATURE,
+                super::FEATURE_ENDPOINT_HALT,
+                endpoint_request_index(endpoint, direction),
+                0,
+            ),
+        )
+    }
+
+    /// Clears the endpoint halt feature and restarts its data toggle at DATA0.
+    ///
+    /// # Errors
+    /// Returns the standard-request response or packet-bus error from
+    /// [`super::StandardRequestError`].
+    pub fn clear_endpoint_halt<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    ) -> Result<(), super::StandardRequestError<B::Error>> {
+        self.host.send_standard_status_request(
+            bus,
+            address,
+            super::SetupPacket::new(
+                super::REQUEST_TYPE_STANDARD_ENDPOINT_OUT,
+                super::REQUEST_CLEAR_FEATURE,
+                super::FEATURE_ENDPOINT_HALT,
+                endpoint_request_index(endpoint, direction),
+                0,
+            ),
+        )?;
+        self.host
+            .reset_endpoint_toggles(address, &[(endpoint, direction)]);
+        Ok(())
     }
 
     /// Enables or disables the configured device's remote-wakeup feature.

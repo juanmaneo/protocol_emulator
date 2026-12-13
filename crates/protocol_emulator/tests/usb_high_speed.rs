@@ -17,8 +17,8 @@ use protocol_emulator::usb::high_speed::{
     HighSpeedControlDeviceError, HighSpeedDevice, HighSpeedDeviceError, HighSpeedHost,
 };
 use protocol_emulator::usb::{
-    Address, DataPid, EndpointDirection, EndpointTransferType, EnumerationError, HandshakePid,
-    TokenPid, UsbPacket,
+    Address, DataPid, Endpoint, EndpointDirection, EndpointTransferType, EnumerationError,
+    HandshakePid, TokenPid, UsbPacket,
 };
 
 fn token(pid: TokenPid, address: u8, endpoint: u8) -> UsbPacket {
@@ -1733,6 +1733,101 @@ fn high_speed_control_state_activates_and_deactivates_bulk_endpoints() {
         device.endpoint_count(),
         2,
         "reconfiguration activates alternate zero"
+    );
+}
+
+#[test]
+fn high_speed_control_halt_requests_update_bulk_runtime_and_status() {
+    let mut device = HighSpeedDevice::new(0, 2).expect("valid address and queue capacity");
+    device
+        .configure_descriptors(
+            high_speed_device_descriptor(),
+            high_speed_bulk_configuration(),
+        )
+        .expect("valid High-Speed descriptors");
+    let mut host = HighSpeedHost::new();
+    let address = Address::new(7).expect("assigned address fits");
+    host.enumerate(&mut device, address)
+        .expect("High-Speed device enumerates");
+    let endpoint = Endpoint::new(1).expect("endpoint number fits");
+
+    assert_eq!(
+        host.get_endpoint_status(&mut device, address, endpoint, EndpointDirection::In),
+        Ok(0),
+        "a configured IN endpoint starts unhalted"
+    );
+    device
+        .enqueue_in_payload(1, &[0xA1])
+        .expect("queue an IN payload");
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(data(DataPid::Data0, vec![0xA1]))),
+        "the initial IN transaction uses DATA0"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "the host acknowledges the first IN packet"
+    );
+
+    host.set_endpoint_halt(&mut device, address, endpoint, EndpointDirection::In)
+        .expect("the host can halt the configured IN endpoint");
+    assert_eq!(
+        host.get_endpoint_status(&mut device, address, endpoint, EndpointDirection::In),
+        Ok(1),
+        "GET_STATUS reports the control-requested IN halt"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall))),
+        "the bulk runtime stalls after SET_FEATURE is acknowledged"
+    );
+    host.clear_endpoint_halt(&mut device, address, endpoint, EndpointDirection::In)
+        .expect("the host can clear the IN endpoint halt");
+    assert_eq!(
+        host.get_endpoint_status(&mut device, address, endpoint, EndpointDirection::In),
+        Ok(0),
+        "GET_STATUS reports the cleared IN halt"
+    );
+    device
+        .enqueue_in_payload(1, &[0xA2])
+        .expect("queue a second IN payload");
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(data(DataPid::Data0, vec![0xA2]))),
+        "clearing halt restarts the IN data toggle at DATA0"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "the restarted IN packet is acknowledged"
+    );
+
+    host.set_endpoint_halt(&mut device, address, endpoint, EndpointDirection::Out)
+        .expect("the host can halt the configured OUT endpoint");
+    assert_eq!(
+        host.get_endpoint_status(&mut device, address, endpoint, EndpointDirection::Out),
+        Ok(1),
+        "GET_STATUS reports the control-requested OUT halt"
+    );
+    assert_eq!(device.handle_packet(&token(TokenPid::Out, 7, 1)), Ok(None));
+    assert_eq!(
+        device.handle_packet(&data(DataPid::Data0, vec![0xB1])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall))),
+        "the bulk runtime stalls OUT data after SET_FEATURE is acknowledged"
+    );
+    host.clear_endpoint_halt(&mut device, address, endpoint, EndpointDirection::Out)
+        .expect("the host can clear the OUT endpoint halt");
+    assert_eq!(
+        host.get_endpoint_status(&mut device, address, endpoint, EndpointDirection::Out),
+        Ok(0),
+        "GET_STATUS reports the cleared OUT halt"
+    );
+    assert_eq!(device.handle_packet(&token(TokenPid::Out, 7, 1)), Ok(None));
+    assert_eq!(
+        device.handle_packet(&data(DataPid::Data0, vec![0xB2])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "clearing halt restarts the OUT data toggle and accepts DATA0"
     );
 }
 

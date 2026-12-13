@@ -1236,6 +1236,12 @@ struct ConfiguredEndpoint {
     endpoint: FullSpeedEndpoint,
 }
 
+struct ConfiguredEndpointStatus {
+    number: Endpoint,
+    direction: EndpointDirection,
+    halted: bool,
+}
+
 struct StringDescriptorSet {
     language_id: u16,
     descriptors: Vec<Vec<u8>>,
@@ -1603,6 +1609,7 @@ const fn endpoint_address(index: u16) -> Option<(Endpoint, EndpointDirection)> {
 pub struct FullSpeedDevice {
     address: Address,
     endpoints: Vec<ConfiguredEndpoint>,
+    descriptor_endpoint_status: Vec<ConfiguredEndpointStatus>,
     pending_out: Option<PendingOut>,
     pending_in: Option<Endpoint>,
     device_descriptor: Option<[u8; 18]>,
@@ -1624,6 +1631,7 @@ impl FullSpeedDevice {
         Self {
             address,
             endpoints: Vec::new(),
+            descriptor_endpoint_status: Vec::new(),
             pending_out: None,
             pending_in: None,
             device_descriptor: None,
@@ -1665,6 +1673,9 @@ impl FullSpeedDevice {
             } else {
                 configured.endpoint.reset_bus_state();
             }
+        }
+        for configured in &mut self.descriptor_endpoint_status {
+            configured.halted = false;
         }
     }
 
@@ -1724,7 +1735,36 @@ impl FullSpeedDevice {
             device_descriptor,
             configuration_descriptors,
             DescriptorSpeed::High,
-        )
+        )?;
+        let mut endpoint_statuses = Vec::new();
+        for endpoint in self
+            .configuration_interfaces
+            .iter()
+            .flatten()
+            .flat_map(UsbInterfaceDescriptor::endpoints)
+        {
+            if endpoint.endpoint() == CONTROL_ENDPOINT
+                || endpoint.transfer_type() == EndpointTransferType::Isochronous
+            {
+                continue;
+            }
+            if endpoint_statuses
+                .iter()
+                .any(|configured: &ConfiguredEndpointStatus| {
+                    configured.number == endpoint.endpoint()
+                        && configured.direction == endpoint.direction()
+                })
+            {
+                continue;
+            }
+            endpoint_statuses.push(ConfiguredEndpointStatus {
+                number: endpoint.endpoint(),
+                direction: endpoint.direction(),
+                halted: false,
+            });
+        }
+        self.descriptor_endpoint_status = endpoint_statuses;
+        Ok(())
     }
 
     fn configure_configuration_descriptors_at_speed(
@@ -1971,12 +2011,16 @@ impl FullSpeedDevice {
         {
             return Err(DeviceError::IsochronousEndpointCannotHalt);
         }
-        self.endpoint_mut(number, direction)
-            .ok_or(DeviceError::EndpointNotConfigured {
+        if let Some(endpoint) = self.endpoint_mut(number, direction) {
+            endpoint.set_halted(halted);
+        } else if let Some(status) = self.endpoint_status_mut(number, direction) {
+            status.halted = halted;
+        } else {
+            return Err(DeviceError::EndpointNotConfigured {
                 endpoint: number,
                 direction,
-            })?
-            .set_halted(halted);
+            });
+        }
         Ok(())
     }
 
@@ -2355,6 +2399,9 @@ impl FullSpeedDevice {
                 configured.endpoint.reset_bus_state();
             }
         }
+        for configured in &mut self.descriptor_endpoint_status {
+            configured.halted = false;
+        }
     }
 
     fn reset_interface_endpoint_state(&mut self, interface_number: u8, next_setting: u8) {
@@ -2383,6 +2430,11 @@ impl FullSpeedDevice {
         for configured in &mut self.endpoints {
             if affected_endpoints.contains(&(configured.number, configured.endpoint.direction)) {
                 configured.endpoint.reset_bus_state();
+            }
+        }
+        for configured in &mut self.descriptor_endpoint_status {
+            if affected_endpoints.contains(&(configured.number, configured.direction)) {
+                configured.halted = false;
             }
         }
     }
@@ -2475,8 +2527,8 @@ impl FullSpeedDevice {
                 } else if !self.endpoint_is_active(endpoint, direction) {
                     self.stall_control_endpoints();
                     return Ok(());
-                } else if let Some(configured) = self.endpoint(endpoint, direction) {
-                    configured.halted
+                } else if let Some(configured) = self.endpoint_halted(endpoint, direction) {
+                    configured
                 } else {
                     self.stall_control_endpoints();
                     return Ok(());
@@ -2494,7 +2546,7 @@ impl FullSpeedDevice {
                 }
                 if endpoint == CONTROL_ENDPOINT
                     || !self.endpoint_is_active(endpoint, direction)
-                    || self.endpoint(endpoint, direction).is_none()
+                    || self.endpoint_halted(endpoint, direction).is_none()
                     || self.active_endpoint_transfer_type(endpoint, direction)
                         == Some(EndpointTransferType::Isochronous)
                 {
@@ -2731,13 +2783,7 @@ impl FullSpeedDevice {
                     Some(ControlStatusAction::ClearEndpointHalt {
                         endpoint,
                         direction,
-                    }) => self
-                        .endpoint_mut(endpoint, direction)
-                        .ok_or(DeviceError::EndpointNotConfigured {
-                            endpoint,
-                            direction,
-                        })?
-                        .clear_halt(),
+                    }) => self.clear_endpoint_halt(endpoint, direction)?,
                     Some(ControlStatusAction::ClassControlOut(request)) => {
                         let Some((pending_request, payload)) =
                             self.pending_class_control_out.take()
@@ -2816,6 +2862,47 @@ impl FullSpeedDevice {
                 configured.number == number && configured.endpoint.direction == direction
             })
             .map(|configured| &mut configured.endpoint)
+    }
+
+    fn endpoint_status_mut(
+        &mut self,
+        number: Endpoint,
+        direction: EndpointDirection,
+    ) -> Option<&mut ConfiguredEndpointStatus> {
+        self.descriptor_endpoint_status
+            .iter_mut()
+            .find(|configured| configured.number == number && configured.direction == direction)
+    }
+
+    fn endpoint_halted(&self, number: Endpoint, direction: EndpointDirection) -> Option<bool> {
+        self.endpoint(number, direction)
+            .map(|endpoint| endpoint.halted)
+            .or_else(|| {
+                self.descriptor_endpoint_status
+                    .iter()
+                    .find(|configured| {
+                        configured.number == number && configured.direction == direction
+                    })
+                    .map(|configured| configured.halted)
+            })
+    }
+
+    fn clear_endpoint_halt(
+        &mut self,
+        number: Endpoint,
+        direction: EndpointDirection,
+    ) -> Result<(), DeviceError> {
+        if let Some(endpoint) = self.endpoint_mut(number, direction) {
+            endpoint.clear_halt();
+        } else if let Some(status) = self.endpoint_status_mut(number, direction) {
+            status.halted = false;
+        } else {
+            return Err(DeviceError::EndpointNotConfigured {
+                endpoint: number,
+                direction,
+            });
+        }
+        Ok(())
     }
 }
 
