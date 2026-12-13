@@ -110,6 +110,16 @@ See [docs/STATUS.md](docs/STATUS.md). In short: the software models and the Syst
 the single-brick topology, and the Veryl translation is checked against the SystemVerilog. Spade
 covers only the ALU and two memories. The physical design has no fit, routing or signoff result yet.
 
+## AI usage
+
+I used AI, mainly through OpenRouter and my own tool
+[ai-router-rs](https://github.com/juanmaneo/ai-router-rs), because I work alone and cannot do
+all of this myself. Most SystemC C++23 code was written by hand and then completed with autocomplete.
+All Rust and OCaml code is AI-generated and checked against the coding rules I wrote. The HDL was
+produced with this repository's transpiler and refined with AI. Verification and VLSI work for Tiny
+Tapeout were bootstrapped using Alliance and Coriolis from LIP6 together with Tiny Tapeout tooling.
+For cost reasons, I used inexpensive models such as Luna and Haiku.
+
 ## License
 
 Apache License 2.0 ([LICENSE](LICENSE)). Keep the attribution in [NOTICE](NOTICE) in any copy or
