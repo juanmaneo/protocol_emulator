@@ -5,14 +5,14 @@
 //! The endpoint and device models cover bulk IN/OUT DATA toggles, finite buffering and transaction
 //! handshakes. The host models segment OUT transfers and receive IN transfers, including NAK, NYET
 //! and PING flow control. Hosts can opt into a retry limit. These models do not implement
-//! enumeration, endpoint descriptors, packet timing, or the High-Speed PHY.
+//! enumeration, packet timing, or the High-Speed PHY.
 
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
 
 use super::{
-    Address, DataPid, Endpoint, EndpointDirection, HandshakePid, PacketError, PacketKind, TokenPid,
-    UsbPacket,
+    Address, DataPid, Endpoint, EndpointDirection, EndpointTransferType, HandshakePid, PacketError,
+    PacketKind, TokenPid, UsbPacket,
 };
 
 /// Maximum packet size for a USB 2.0 High-Speed bulk endpoint, in bytes.
@@ -1175,6 +1175,12 @@ pub enum HighSpeedBulkDeviceError {
     /// Endpoint zero is reserved for control transfers.
     #[error("endpoint zero cannot be configured as a bulk endpoint")]
     EndpointZero,
+    /// The supplied configuration descriptor is malformed or has invalid endpoint topology.
+    #[error("USB High-Speed configuration descriptor is invalid")]
+    InvalidConfigurationDescriptor,
+    /// Each configured endpoint requires at least one packet buffer slot.
+    #[error("High-Speed bulk endpoint buffer capacity must be nonzero")]
+    InvalidBufferCapacity,
     /// An endpoint with this number and direction already exists.
     #[error("High-Speed bulk endpoint {endpoint} {direction:?} is already configured")]
     EndpointAlreadyConfigured {
@@ -1225,8 +1231,9 @@ enum PendingBulkDeviceTransaction {
 
 /// Routes packet-level High-Speed bulk traffic for a device with multiple IN and OUT endpoints.
 ///
-/// Each endpoint owns its queue and DATA toggle. Endpoint descriptors and enumeration are supplied
-/// outside this model; only bulk endpoints can be configured here.
+/// Each endpoint owns its queue and DATA toggle. Endpoints can be configured directly or selected
+/// from the default alternate settings of a High-Speed configuration descriptor. Enumeration and
+/// control transfers are outside this model.
 #[derive(Debug)]
 pub struct HighSpeedBulkDevice {
     address: Address,
@@ -1245,6 +1252,64 @@ impl HighSpeedBulkDevice {
             endpoints: Vec::new(),
             pending_transaction: PendingBulkDeviceTransaction::Idle,
         })
+    }
+
+    /// Configures bulk endpoints declared by a selected High-Speed configuration descriptor.
+    ///
+    /// Only alternate setting zero is active after configuration. Non-bulk endpoints are validated
+    /// but not modeled. Every declared bulk endpoint must have a 512-byte maximum packet size. This
+    /// replaces all currently configured endpoints and resets their queues, toggles and halt states.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkDeviceError::InvalidConfigurationDescriptor`] for a malformed
+    /// descriptor, [`HighSpeedBulkDeviceError::InvalidBufferCapacity`] when `buffer_capacity` is
+    /// zero, or an endpoint construction error if the endpoint setup cannot be represented.
+    pub fn configure_from_configuration_descriptor(
+        &mut self,
+        descriptor: &[u8],
+        buffer_capacity: usize,
+    ) -> Result<(), HighSpeedBulkDeviceError> {
+        if buffer_capacity == 0 {
+            return Err(HighSpeedBulkDeviceError::InvalidBufferCapacity);
+        }
+        let interfaces =
+            super::parse_configuration_interfaces(descriptor, super::DescriptorSpeed::High)
+                .map_err(|_| HighSpeedBulkDeviceError::InvalidConfigurationDescriptor)?;
+        let mut endpoints = Vec::new();
+        for interface in interfaces
+            .iter()
+            .filter(|interface| interface.alternate_setting() == 0)
+        {
+            for endpoint in interface
+                .endpoints()
+                .iter()
+                .filter(|endpoint| endpoint.transfer_type() == EndpointTransferType::Bulk)
+            {
+                let number = endpoint.endpoint();
+                let configured = match endpoint.direction() {
+                    EndpointDirection::Out => ConfiguredHighSpeedBulkEndpoint::Out {
+                        number,
+                        device: HighSpeedBulkOutDevice::new(
+                            self.address.get(),
+                            number.get(),
+                            buffer_capacity,
+                        )?,
+                    },
+                    EndpointDirection::In => ConfiguredHighSpeedBulkEndpoint::In {
+                        number,
+                        device: HighSpeedBulkInDevice::new(
+                            self.address.get(),
+                            number.get(),
+                            buffer_capacity,
+                        )?,
+                    },
+                };
+                endpoints.push(configured);
+            }
+        }
+        self.endpoints = endpoints;
+        self.pending_transaction = PendingBulkDeviceTransaction::Idle;
+        Ok(())
     }
 
     /// Adds a bounded bulk OUT endpoint.

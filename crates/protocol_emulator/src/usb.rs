@@ -802,7 +802,7 @@ pub enum EndpointDirection {
     In,
 }
 
-/// Identifies the transfer type advertised by a full-speed endpoint descriptor.
+/// Identifies the transfer type advertised by an endpoint descriptor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EndpointTransferType {
     /// Periodic, bandwidth-reserved transfer.
@@ -1260,6 +1260,12 @@ enum ConfigurationParseError {
 }
 
 #[derive(Clone, Copy)]
+enum DescriptorSpeed {
+    Full,
+    High,
+}
+
+#[derive(Clone, Copy)]
 enum PendingOut {
     Data(Endpoint),
     Setup(Endpoint),
@@ -1364,6 +1370,7 @@ fn finish_interface(
 
 fn parse_configuration_interfaces(
     descriptor: &[u8],
+    speed: DescriptorSpeed,
 ) -> Result<Vec<UsbInterfaceDescriptor>, ConfigurationParseError> {
     if !is_complete_configuration_descriptor(descriptor) {
         return Err(ConfigurationParseError::DescriptorLength);
@@ -1450,24 +1457,51 @@ fn parse_configuration_interfaces(
                     _ => return Err(ConfigurationParseError::EndpointDescriptor),
                 };
                 let maximum_packet_size = u16::from_le_bytes([item[4], item[5]]);
-                let supported_endpoint = maximum_packet_size & !0x07ff == 0
-                    && match transfer_type {
-                        EndpointTransferType::Isochronous => {
-                            attributes & 0xc0 == 0
-                                && attributes & 0x30 != 0x30
-                                && (1..=1023).contains(&maximum_packet_size)
-                                && (1..=16).contains(&item[6])
-                        }
-                        EndpointTransferType::Bulk => {
-                            attributes & 0xfc == 0
-                                && matches!(maximum_packet_size, 8 | 16 | 32 | 64)
-                        }
-                        EndpointTransferType::Interrupt => {
-                            attributes & 0xfc == 0
-                                && (1..=64).contains(&maximum_packet_size)
-                                && item[6] != 0
-                        }
-                    };
+                let supported_endpoint = match speed {
+                    DescriptorSpeed::Full => {
+                        maximum_packet_size & !0x07ff == 0
+                            && match transfer_type {
+                                EndpointTransferType::Isochronous => {
+                                    attributes & 0xc0 == 0
+                                        && attributes & 0x30 != 0x30
+                                        && (1..=1023).contains(&maximum_packet_size)
+                                        && (1..=16).contains(&item[6])
+                                }
+                                EndpointTransferType::Bulk => {
+                                    attributes & 0xfc == 0
+                                        && matches!(maximum_packet_size, 8 | 16 | 32 | 64)
+                                }
+                                EndpointTransferType::Interrupt => {
+                                    attributes & 0xfc == 0
+                                        && (1..=64).contains(&maximum_packet_size)
+                                        && item[6] != 0
+                                }
+                            }
+                    }
+                    DescriptorSpeed::High => {
+                        let payload_size = maximum_packet_size & 0x07ff;
+                        let transactions = (maximum_packet_size >> 11) & 0x03;
+                        maximum_packet_size & 0xe000 == 0
+                            && match transfer_type {
+                                EndpointTransferType::Isochronous => {
+                                    attributes & 0xc0 == 0
+                                        && attributes & 0x30 != 0x30
+                                        && (1..=1024).contains(&payload_size)
+                                        && transactions != 0x03
+                                        && (1..=16).contains(&item[6])
+                                }
+                                EndpointTransferType::Bulk => {
+                                    attributes & 0xfc == 0 && maximum_packet_size == 512
+                                }
+                                EndpointTransferType::Interrupt => {
+                                    attributes & 0xfc == 0
+                                        && (1..=1024).contains(&payload_size)
+                                        && transactions != 0x03
+                                        && (1..=16).contains(&item[6])
+                                }
+                            }
+                    }
+                };
                 if !supported_endpoint {
                     return Err(ConfigurationParseError::EndpointDescriptor);
                 }
@@ -1706,7 +1740,7 @@ impl FullSpeedDevice {
             if !is_complete_configuration_descriptor(descriptor) {
                 return Err(DeviceError::InvalidConfigurationDescriptor);
             }
-            let interfaces = parse_configuration_interfaces(descriptor)
+            let interfaces = parse_configuration_interfaces(descriptor, DescriptorSpeed::Full)
                 .map_err(|_| DeviceError::InvalidConfigurationDescriptor)?;
             if !configuration_values.insert(descriptor[5]) {
                 return Err(DeviceError::InvalidConfigurationDescriptor);
@@ -3869,8 +3903,11 @@ impl FullSpeedHost {
                         attempts,
                     )?
                 };
-            let interfaces = parse_configuration_interfaces(&configuration_descriptor)
-                .map_err(|_| EnumerationError::InvalidConfigurationDescriptor(descriptor_index))?;
+            let interfaces =
+                parse_configuration_interfaces(&configuration_descriptor, DescriptorSpeed::Full)
+                    .map_err(|_| {
+                        EnumerationError::InvalidConfigurationDescriptor(descriptor_index)
+                    })?;
             if !configuration_values.insert(configuration_descriptor[5]) {
                 return Err(EnumerationError::InvalidConfigurationDescriptor(
                     descriptor_index,

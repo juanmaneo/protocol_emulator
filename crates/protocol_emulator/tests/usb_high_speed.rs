@@ -33,6 +33,24 @@ const fn transfer_length(length: usize) -> NonZeroUsize {
     NonZeroUsize::new(length).expect("transfer lengths are nonzero")
 }
 
+fn configuration_with_descriptors(interface_count: u8, descriptors: &[u8]) -> Vec<u8> {
+    let total_length = u16::try_from(9 + descriptors.len()).expect("descriptor length fits u16");
+    let mut configuration = vec![9, 2, 0, 0, interface_count, 1, 0, 0x80, 50];
+    configuration[2..4].copy_from_slice(&total_length.to_le_bytes());
+    configuration.extend_from_slice(descriptors);
+    configuration
+}
+
+fn high_speed_bulk_configuration() -> Vec<u8> {
+    configuration_with_descriptors(
+        1,
+        &[
+            9, 4, 0, 0, 2, 0xff, 0, 0, 0, 7, 5, 0x01, 2, 0, 2, 0, 7, 5, 0x81, 2, 0, 2, 0, 9, 4, 0,
+            1, 1, 0xff, 0, 0, 0, 7, 5, 0x82, 2, 0, 2, 0,
+        ],
+    )
+}
+
 #[test]
 fn endpoint_requires_at_least_one_receive_buffer_slot() {
     assert_eq!(
@@ -1434,5 +1452,79 @@ fn composite_bulk_device_clears_pending_ack_when_an_endpoint_is_halted() {
         device.handle_packet(&token(TokenPid::In, 7, 1)),
         Ok(Some(data(DataPid::Data0, vec![0x22]))),
         "the retained payload is retransmitted from DATA0"
+    );
+}
+
+#[test]
+fn composite_device_configures_default_bulk_endpoints_from_high_speed_descriptors() {
+    let mut device = HighSpeedBulkDevice::new(7).expect("valid device address");
+    device
+        .configure_from_configuration_descriptor(&high_speed_bulk_configuration(), 1)
+        .expect("valid High-Speed bulk descriptors");
+    assert_eq!(
+        device.endpoint_count(),
+        2,
+        "alternate setting zero is active"
+    );
+
+    device
+        .enqueue_in_payload(1, &[0xA1])
+        .expect("the descriptor declared bulk IN endpoint 1");
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(data(DataPid::Data0, vec![0xA1]))),
+        "the configured endpoint can transmit"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 2)),
+        Ok(None),
+        "the endpoint declared only by alternate setting one remains inactive"
+    );
+
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::Out, 7, 1)),
+        Ok(None),
+        "the descriptor declared bulk OUT endpoint 1"
+    );
+    assert_eq!(
+        device.handle_packet(&data(DataPid::Data0, vec![0xB1])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Nyet))),
+        "the configured OUT endpoint accepts the packet"
+    );
+    assert_eq!(
+        device.pop_received_payload(1),
+        Ok(Some(vec![0xB1])),
+        "the configured OUT endpoint exposes its received data"
+    );
+}
+
+#[test]
+fn composite_device_rejects_invalid_high_speed_descriptor_configuration_atomically() {
+    let mut device = HighSpeedBulkDevice::new(7).expect("valid device address");
+    device
+        .configure_bulk_in_endpoint(3, 1)
+        .expect("initial endpoint configuration");
+    assert_eq!(
+        device.configure_from_configuration_descriptor(&high_speed_bulk_configuration(), 0),
+        Err(HighSpeedBulkDeviceError::InvalidBufferCapacity),
+        "every parsed endpoint needs at least one queue slot"
+    );
+
+    let invalid_bulk_size =
+        configuration_with_descriptors(1, &[9, 4, 0, 0, 1, 0xff, 0, 0, 0, 7, 5, 0x81, 2, 64, 0, 0]);
+    assert_eq!(
+        device.configure_from_configuration_descriptor(&invalid_bulk_size, 1),
+        Err(HighSpeedBulkDeviceError::InvalidConfigurationDescriptor),
+        "High-Speed bulk endpoints must advertise 512-byte packets"
+    );
+    assert_eq!(
+        device.endpoint_count(),
+        1,
+        "a rejected descriptor does not partially replace endpoint state"
+    );
+    assert_eq!(
+        device.enqueue_in_payload(3, &[0x33]),
+        Ok(()),
+        "the old endpoint remains usable after a rejected reconfiguration"
     );
 }
