@@ -29,8 +29,10 @@ files, kept with the code and changed only on request.
    must never be computed at run time.
 2. Define constants as `inline constexpr` at namespace scope in a header, so one definition serves every
    translation unit. Define class constants as `static constexpr`.
-3. Name constants with a leading `k` and CamelCase, for example `kSliceBits`. The clang-tidy configuration
-   enforces the spelling.
+3. Name constants with a lowercase `k` followed by UpperCamelCase, for example `kSliceBits`.
+   The prefix distinguishes named constants from ordinary `lower_case` variables at a glance.
+   Use it for namespace and class constants and local `constexpr` variables, not for ordinary
+   `const` locals initialized at runtime. The clang-tidy configuration enforces the spelling.
 4. Derive a value from other constants rather than repeating a number.
 5. Mark pure functions of constants `constexpr`, and mark their results `[[nodiscard]]`. Check compile-time
    facts with `static_assert`.
@@ -43,6 +45,14 @@ files, kept with the code and changed only on request.
 2. Private data members end with `_`. Macros are UPPER_CASE. Prefer a `constexpr` value or a function
    to a macro; a macro is the last resort.
 3. Namespaces are lower_case.
+
+### Equality comparisons (Yoda style)
+
+When exactly one operand of `==` is a literal, an enumerator, or a named compile-time constant,
+put it on the left: write `Phase::Idle == phase` or `kSliceBits == width`. This makes a mistaken
+`=` an error because the left operand cannot be assigned to. When neither operand is such a
+constant, keep the natural reading order. This convention does not apply to ordering comparisons
+such as `<` or `>=`.
 
 ## 5. Errors
 1. A function that can fail returns a result type (for example a `Result<T, E>` built on `std::expected`).
