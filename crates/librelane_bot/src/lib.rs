@@ -5,17 +5,107 @@
 use std::env;
 use std::ffi::OsString;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
+use std::num::ParseIntError;
 use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-
-use anyhow::{Context, Result, bail, ensure};
+use std::process::{Command, ExitStatus};
+use std::str::Utf8Error;
 
 pub const USAGE: &str = "librelane [--dry-run] <config-name> <run-tag> [LibreLane options...]";
 const IMAGE: &str = "ghcr.io/librelane/librelane:3.1.0.dev8";
 const PDK: &str = "ihp-sg13cmos5l";
 const RUNS_LINK: &str = "../../target/librelane/runs";
+
+/// Errors returned while validating or launching a LibreLane run.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("usage: {USAGE}")]
+    Usage,
+    #[error("invalid {field}: {value:?}")]
+    InvalidName { field: &'static str, value: String },
+    #[error("option {option:?} conflicts with runner-managed settings")]
+    ManagedOption { option: String },
+    #[error("resolve repository root")]
+    ResolveRoot(#[source] io::Error),
+    #[error("missing LibreLane config: {0}")]
+    MissingConfig(PathBuf),
+    #[error("resolve target/pdk")]
+    ResolvePdkRoot(#[source] io::Error),
+    #[error("missing {PDK} under {0}")]
+    MissingPdk(PathBuf),
+    #[error("{0} already exists; choose a new run tag")]
+    RunTagExists(PathBuf),
+    #[error("stat {path}")]
+    StatRunDirectory {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("create directory {path}")]
+    CreateDirectory {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("create {path}")]
+    CreateRunsLink {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("{link} must be a symlink to {runs}")]
+    InvalidRunsLink { link: PathBuf, runs: PathBuf },
+    #[error("resolve {path}")]
+    ResolveRunsLink {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("reserve {path}")]
+    ReserveRunTag {
+        path: PathBuf,
+        #[source]
+        source: io::Error,
+    },
+    #[error("launch {command}")]
+    LaunchContainer {
+        command: String,
+        #[source]
+        source: io::Error,
+    },
+    #[error("LibreLane exited with {status}; see {run_dir}")]
+    LibreLaneFailed {
+        status: ExitStatus,
+        run_dir: PathBuf,
+    },
+    #[error("query container user ID with `id {flag}`")]
+    QueryUserId {
+        flag: &'static str,
+        #[source]
+        source: io::Error,
+    },
+    #[error("`id {flag}` failed with {status}")]
+    UserIdCommandFailed {
+        flag: &'static str,
+        status: ExitStatus,
+    },
+    #[error("`id {flag}` output is not UTF-8")]
+    UserIdOutputUtf8 {
+        flag: &'static str,
+        #[source]
+        source: Utf8Error,
+    },
+    #[error("`id {flag}` output is not an unsigned integer")]
+    UserIdOutputNumber {
+        flag: &'static str,
+        #[source]
+        source: ParseIntError,
+    },
+}
+
+/// The result type for LibreLane request operations.
+pub type Result<T> = std::result::Result<T, Error>;
 
 #[derive(Debug)]
 pub struct Request<'a> {
@@ -32,40 +122,45 @@ impl<'a> Request<'a> {
             _ => (false, args),
         };
         let [config, tag, options @ ..] = args else {
-            bail!("usage: {USAGE}");
+            return Err(Error::Usage);
         };
         let config = config.strip_suffix(".json").unwrap_or(config);
         for (field, value) in [("config name", config), ("run tag", tag)] {
-            ensure!(
-                value
-                    .as_bytes()
-                    .first()
-                    .is_some_and(u8::is_ascii_alphanumeric)
-                    && value
-                        .bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)),
-                "invalid {field}: {value:?}"
-            );
+            if !value
+                .as_bytes()
+                .first()
+                .is_some_and(u8::is_ascii_alphanumeric)
+                || !value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || b"-_ .".contains(&byte))
+            {
+                return Err(Error::InvalidName {
+                    field,
+                    value: value.to_owned(),
+                });
+            }
         }
         for option in options {
             let key = option.split('=').next().unwrap_or(option);
-            ensure!(
-                !matches!(
-                    key,
-                    "--" | "--overwrite"
-                        | "--last-run"
-                        | "--run-tag"
-                        | "--design-dir"
-                        | "--pdk-root"
-                        | "--pdk"
-                        | "-p"
-                        | "--containerized"
-                        | "--dockerized"
-                        | "--volare-pdk"
-                        | "--ciel-pdk"
-                ) && !option.starts_with("-p"),
-                "option {option:?} conflicts with runner-managed settings"
-            );
+            if matches!(
+                key,
+                "--" | "--overwrite"
+                    | "--last-run"
+                    | "--run-tag"
+                    | "--design-dir"
+                    | "--pdk-root"
+                    | "--pdk"
+                    | "-p"
+                    | "--containerized"
+                    | "--dockerized"
+                    | "--volare-pdk"
+                    | "--ciel-pdk"
+            ) || option.starts_with("-p")
+            {
+                return Err(Error::ManagedOption {
+                    option: option.clone(),
+                });
+            }
         }
         Ok(Self {
             dry_run,
@@ -85,22 +180,34 @@ impl<'a> Request<'a> {
             println!("{command:?}");
             return Ok(());
         }
-        fs::create_dir_all(&plan.scratch)?;
-        fs::create_dir_all(&plan.runs)?;
+        fs::create_dir_all(&plan.scratch).map_err(|source| Error::CreateDirectory {
+            path: plan.scratch.clone(),
+            source,
+        })?;
+        fs::create_dir_all(&plan.runs).map_err(|source| Error::CreateDirectory {
+            path: plan.runs.clone(),
+            source,
+        })?;
         plan.ensure_runs_link()?;
         // Keep the lock outside `runs`: LibreLane must create the run directory itself.
         let lock = plan.scratch.join(format!("run-{}.lock", self.tag));
-        fs::create_dir(&lock).with_context(|| format!("reserve {}", lock.display()))?;
+        fs::create_dir(&lock).map_err(|source| Error::ReserveRunTag {
+            path: lock.clone(),
+            source,
+        })?;
         let _reservation = Reservation(lock);
         plan.check_destination()?;
-        let status = command
-            .status()
-            .with_context(|| format!("launch {command:?}"))?;
-        ensure!(
-            status.success(),
-            "LibreLane exited with {status}; see {}",
-            plan.run_dir.display()
-        );
+        let command_description = format!("{command:?}");
+        let status = command.status().map_err(|source| Error::LaunchContainer {
+            command: command_description,
+            source,
+        })?;
+        if !status.success() {
+            return Err(Error::LibreLaneFailed {
+                status,
+                run_dir: plan.run_dir.clone(),
+            });
+        }
         println!("LibreLane command completed: {}", plan.run_dir.display());
         Ok(())
     }
@@ -110,6 +217,7 @@ struct Reservation(PathBuf);
 
 impl Drop for Reservation {
     fn drop(&mut self) {
+        // Cleanup cannot replace the command's primary error or success result.
         let _ = fs::remove_dir(&self.0);
     }
 }
@@ -126,23 +234,19 @@ struct Plan {
 
 impl Plan {
     fn new(root: &Path, request: &Request<'_>) -> Result<Self> {
-        let root = root.canonicalize().context("resolve repository root")?;
+        let root = root.canonicalize().map_err(Error::ResolveRoot)?;
         let directory = root.join("scripts/librelane");
         let config = directory.join(format!("{}.json", request.config));
-        ensure!(
-            config.is_file(),
-            "missing LibreLane config: {}",
-            config.display()
-        );
+        if !config.is_file() {
+            return Err(Error::MissingConfig(config));
+        }
         let pdk_root = root
             .join("target/pdk")
             .canonicalize()
-            .context("resolve target/pdk")?;
-        ensure!(
-            pdk_root.join(PDK).is_dir(),
-            "missing {PDK} under {}",
-            pdk_root.display()
-        );
+            .map_err(Error::ResolvePdkRoot)?;
+        if !pdk_root.join(PDK).is_dir() {
+            return Err(Error::MissingPdk(pdk_root));
+        }
         let runs = root.join("target/librelane/runs");
         Ok(Self {
             config,
@@ -157,12 +261,12 @@ impl Plan {
 
     fn check_destination(&self) -> Result<()> {
         match fs::symlink_metadata(&self.run_dir) {
-            Ok(_) => bail!(
-                "{} already exists; choose a new run tag",
-                self.run_dir.display()
-            ),
+            Ok(_) => Err(Error::RunTagExists(self.run_dir.clone())),
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(error).with_context(|| format!("stat {}", self.run_dir.display())),
+            Err(source) => Err(Error::StatRunDirectory {
+                path: self.run_dir.clone(),
+                source,
+            }),
         }
     }
 
@@ -170,18 +274,38 @@ impl Plan {
         match symlink(RUNS_LINK, &self.runs_link) {
             Ok(()) => Ok(()),
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {
-                ensure!(
-                    self.runs_link.is_symlink()
-                        && self.runs_link.canonicalize()? == self.runs.canonicalize()?,
-                    "{} must be a symlink to {}",
-                    self.runs_link.display(),
-                    self.runs.display()
-                );
+                if !self.runs_link.is_symlink() {
+                    return Err(Error::InvalidRunsLink {
+                        link: self.runs_link.clone(),
+                        runs: self.runs.clone(),
+                    });
+                }
+                let linked_runs =
+                    self.runs_link
+                        .canonicalize()
+                        .map_err(|source| Error::ResolveRunsLink {
+                            path: self.runs_link.clone(),
+                            source,
+                        })?;
+                let expected_runs =
+                    self.runs
+                        .canonicalize()
+                        .map_err(|source| Error::ResolveRunsLink {
+                            path: self.runs.clone(),
+                            source,
+                        })?;
+                if linked_runs != expected_runs {
+                    return Err(Error::InvalidRunsLink {
+                        link: self.runs_link.clone(),
+                        runs: self.runs.clone(),
+                    });
+                }
                 Ok(())
             }
-            Err(error) => {
-                Err(error).with_context(|| format!("create {}", self.runs_link.display()))
-            }
+            Err(source) => Err(Error::CreateRunsLink {
+                path: self.runs_link.clone(),
+                source,
+            }),
         }
     }
 
@@ -228,15 +352,21 @@ fn mount(command: &mut Command, path: &Path) {
     command.arg("-v").arg(volume);
 }
 
-fn id(flag: &str) -> Result<u32> {
+fn id(flag: &'static str) -> Result<u32> {
     let output = Command::new("id")
         .arg(flag)
         .output()
-        .context("query container user ID")?;
-    ensure!(
-        output.status.success(),
-        "id {flag} failed with {}",
-        output.status
-    );
-    Ok(std::str::from_utf8(&output.stdout)?.trim().parse()?)
+        .map_err(|source| Error::QueryUserId { flag, source })?;
+    if !output.status.success() {
+        return Err(Error::UserIdCommandFailed {
+            flag,
+            status: output.status,
+        });
+    }
+    let value = std::str::from_utf8(&output.stdout)
+        .map_err(|source| Error::UserIdOutputUtf8 { flag, source })?;
+    value
+        .trim()
+        .parse()
+        .map_err(|source| Error::UserIdOutputNumber { flag, source })
 }

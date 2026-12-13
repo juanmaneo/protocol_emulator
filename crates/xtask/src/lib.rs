@@ -225,7 +225,10 @@ impl Task {
             Self::FpgaProgram => fpga::vivado(root, true),
             Self::FpgaLoad(arguments) => fpga::load_program::run(arguments),
             Self::Benchmark(cycles) => benchmark::run_benchmark(root, cycles),
-            Self::LibreLane(options) => librelane_bot::Request::parse(options)?.run(root),
+            Self::LibreLane(options) => librelane_bot::Request::parse(options)
+                .context("invalid LibreLane request")?
+                .run(root)
+                .context("LibreLane run failed"),
             Self::LintStubs => lint_stubs::generate(root),
             Self::HdlCheck => hdl_check::run(root),
             Self::TestSpadeAlu => hdl_tests::spade_alu(root),

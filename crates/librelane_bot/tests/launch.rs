@@ -1,5 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
+// Tests assert with `expect`, which names the step that should have succeeded.
 #![allow(clippy::expect_used)]
 
 use std::fs;
@@ -7,7 +8,7 @@ use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use librelane_bot::Request;
+use librelane_bot::{Error, Request, Result};
 
 struct Fixture(PathBuf);
 
@@ -32,7 +33,7 @@ impl Fixture {
         }
     }
 
-    fn run(&self, args: &[&str]) -> anyhow::Result<()> {
+    fn run(&self, args: &[&str]) -> Result<()> {
         let args = args.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         Request::parse(&args)?.run(&self.0)
     }
@@ -40,6 +41,7 @@ impl Fixture {
 
 impl Drop for Fixture {
     fn drop(&mut self) {
+        // Best-effort cleanup: a leftover temp directory must not hide the test's own result.
         let _ = fs::remove_dir_all(&self.0);
     }
 }
@@ -70,7 +72,10 @@ fn rejects_an_existing_tag_even_if_it_is_a_broken_symlink() {
     let error = fixture
         .run(&["--dry-run", "design", "occupied"])
         .expect_err("duplicate tag");
-    assert!(error.to_string().contains("already exists"));
+    assert!(
+        matches!(error, Error::RunTagExists(_)),
+        "a broken symlink at the tag must count as an existing run, got {error}"
+    );
 }
 
 #[test]
@@ -83,7 +88,14 @@ fn rejects_path_components_and_managed_flags() {
         ["design", "tag", "--design-dir=elsewhere"],
     ] {
         let args = args.map(str::to_owned);
-        assert!(Request::parse(&args).is_err());
+        let error = Request::parse(&args).expect_err("reserved argument must be rejected");
+        assert!(
+            matches!(
+                error,
+                Error::InvalidName { .. } | Error::ManagedOption { .. }
+            ),
+            "{args:?} must fail validation, got {error}"
+        );
     }
 }
 
@@ -94,5 +106,8 @@ fn refuses_to_write_runs_to_a_real_directory_in_the_source_tree() {
     let error = fixture
         .run(&["design", "tag"])
         .expect_err("conflicting run destination");
-    assert!(error.to_string().contains("must be a symlink"));
+    assert!(
+        matches!(error, Error::InvalidRunsLink { .. }),
+        "a real runs directory must be rejected, got {error}"
+    );
 }
