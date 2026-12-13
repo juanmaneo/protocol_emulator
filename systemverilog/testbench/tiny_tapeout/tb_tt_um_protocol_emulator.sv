@@ -240,8 +240,7 @@ module tb_tt_um_protocol_emulator;
     end
 
     if (!$value$plusargs("HEX=%s", hex_path)) begin
-      $display("tb_tt_um_protocol_emulator: missing +HEX=<program>");
-      $finish(0);
+      $fatal(1, "FAIL: missing +HEX=<program>");
     end
     if (!$value$plusargs("CYCLES=%d", cycles)) cycles = 200;
     if (!$value$plusargs("PINS=%h", pins)) pins = 0;
