@@ -120,6 +120,10 @@ produced with this repository's transpiler and refined with AI. Verification and
 Tapeout were bootstrapped using Alliance and Coriolis from LIP6 together with Tiny Tapeout tooling.
 For cost reasons, I used inexpensive models such as Luna and Haiku.
 
+## AI usage
+
+I used AI mainly through OpenRouter and my own tool [ai-router-rs](https://github.com/juanmaneo/ai-router-rs), because I am alone and cannot do all of this by myself. The SystemC C++23 code was written mostly by hand and then autocompleted. Rust and OCaml code is AI-generated and checked against the coding rules I wrote. The HDL was written with the transpiler in this repository and refined with AI. Verification and VLSI work (Tiny Tapeout) was bootstrapped with Alliance and Coriolis from LIP6 and the Tiny Tapeout tooling. For cost reasons the cheapest models were used, such as Luna or Haiku.
+
 ## License
 
 Apache License 2.0 ([LICENSE](LICENSE)). Keep the attribution in [NOTICE](NOTICE) in any copy or
