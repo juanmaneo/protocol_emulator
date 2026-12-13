@@ -166,7 +166,12 @@ impl ScriptedBus {
     }
 
     fn complete_enumeration_for(&mut self, configuration: Vec<u8>) {
-        let descriptor = device_descriptor();
+        self.complete_enumeration_with_configurations(&[configuration]);
+    }
+
+    fn complete_enumeration_with_configurations(&mut self, configurations: &[Vec<u8>]) {
+        let mut descriptor = device_descriptor();
+        descriptor[17] = u8::try_from(configurations.len()).expect("configuration count fits");
         self.setup_acknowledged();
         self.in_data_acknowledged(DataPid::Data1, descriptor[..8].to_vec());
         self.in_data_acknowledged(DataPid::Data1, descriptor[..8].to_vec());
@@ -177,22 +182,24 @@ impl ScriptedBus {
         self.respond(Some(UsbPacket::data(DataPid::Data1, Vec::new())));
         self.respond(None);
 
-        self.setup_acknowledged();
-        self.in_data_acknowledged(DataPid::Data1, configuration[..8].to_vec());
-        self.in_data_acknowledged(DataPid::Data0, configuration[8..9].to_vec());
-        self.status_out_acknowledged();
-
-        if configuration.len() > 9 {
+        for configuration in configurations {
             self.setup_acknowledged();
-            for (index, packet) in configuration.chunks(8).enumerate() {
-                let pid = if index % 2 == 0 {
-                    DataPid::Data1
-                } else {
-                    DataPid::Data0
-                };
-                self.in_data_acknowledged(pid, packet.to_vec());
-            }
+            self.in_data_acknowledged(DataPid::Data1, configuration[..8].to_vec());
+            self.in_data_acknowledged(DataPid::Data0, configuration[8..9].to_vec());
             self.status_out_acknowledged();
+
+            if configuration.len() > 9 {
+                self.setup_acknowledged();
+                for (index, packet) in configuration.chunks(8).enumerate() {
+                    let pid = if index % 2 == 0 {
+                        DataPid::Data1
+                    } else {
+                        DataPid::Data0
+                    };
+                    self.in_data_acknowledged(pid, packet.to_vec());
+                }
+                self.status_out_acknowledged();
+            }
         }
 
         self.setup_acknowledged();
@@ -690,6 +697,135 @@ fn packet_level_host_enumerates_single_configuration_device() {
         configuration_descriptor()
     );
     assert_eq!(device.address(), address);
+}
+
+#[test]
+fn host_rejects_device_descriptor_with_zero_configurations() {
+    let mut descriptor = device_descriptor();
+    descriptor[17] = 0;
+    let mut bus = ScriptedBus::default();
+    bus.setup_acknowledged();
+    bus.in_data_acknowledged(DataPid::Data1, descriptor[..8].to_vec());
+    bus.in_data_acknowledged(DataPid::Data1, descriptor[..8].to_vec());
+    bus.in_data_acknowledged(DataPid::Data0, descriptor[8..].to_vec());
+    bus.status_out_acknowledged();
+    let mut host = FullSpeedHost::new();
+
+    assert_eq!(
+        host.enumerate(&mut bus, Address::new(5).expect("assigned address fits")),
+        Err(EnumerationError::InvalidDeviceDescriptor),
+        "enumeration must reject a device with no configurations"
+    );
+}
+
+#[test]
+fn host_rejects_malformed_configuration_descriptor_header() {
+    let malformed_configuration = vec![8, 2, 9, 0, 0, 1, 0, 0x80, 50];
+    let mut bus = ScriptedBus::default();
+    bus.complete_enumeration_for(malformed_configuration);
+    let mut host = FullSpeedHost::new();
+
+    assert_eq!(
+        host.enumerate(&mut bus, Address::new(5).expect("assigned address fits")),
+        Err(EnumerationError::InvalidConfigurationDescriptor(0)),
+        "enumeration must reject an invalid configuration descriptor header"
+    );
+}
+
+#[test]
+fn host_rejects_duplicate_configuration_values() {
+    let first = vec![9, 2, 9, 0, 0, 1, 0, 0x80, 50];
+    let second = vec![9, 2, 9, 0, 0, 1, 0, 0x80, 25];
+    let mut bus = ScriptedBus::default();
+    bus.complete_enumeration_with_configurations(&[first, second]);
+    let mut host = FullSpeedHost::new();
+
+    assert_eq!(
+        host.enumerate(&mut bus, Address::new(5).expect("assigned address fits")),
+        Err(EnumerationError::InvalidConfigurationDescriptor(1)),
+        "enumeration must reject repeated configuration values"
+    );
+}
+
+#[test]
+fn host_enumerates_all_configurations_and_selects_by_configuration_value() {
+    let mut device_descriptor = device_descriptor();
+    device_descriptor[17] = 2;
+    let first_configuration = vec![9, 2, 9, 0, 0, 2, 0, 0x80, 25];
+    let second_configuration = vec![9, 2, 9, 0, 0, 5, 0, 0x80, 50];
+    let mut device = FullSpeedDevice::new(Address::new(0).expect("default address fits"));
+    let control_endpoint = Endpoint::new(0).expect("control endpoint fits");
+    device
+        .configure_endpoint(control_endpoint, EndpointDirection::Out, 8)
+        .expect("OUT control endpoint is valid");
+    device
+        .configure_endpoint(control_endpoint, EndpointDirection::In, 8)
+        .expect("IN control endpoint is valid");
+    device
+        .configure_configuration_descriptors(
+            device_descriptor,
+            vec![first_configuration.clone(), second_configuration.clone()],
+        )
+        .expect("both configuration descriptors and their count match");
+    let mut host = FullSpeedHost::new();
+    let address = Address::new(5).expect("assigned address fits");
+
+    let enumerated = host
+        .enumerate(&mut device, address)
+        .expect("enumeration reads both configurations and selects the first");
+    assert_eq!(
+        enumerated.configuration_descriptors(),
+        &[first_configuration, second_configuration]
+    );
+    assert_eq!(
+        enumerated.configuration_descriptor(),
+        enumerated.configuration_descriptors()[0]
+    );
+
+    assert_eq!(
+        host.send_setup(&mut device, address, SetupPacket::new(0x80, 8, 0, 0, 1),),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        host.receive_in(&mut device, address, control_endpoint),
+        Ok(HostTransactionResponse::Data(vec![2])),
+        "enumeration should select the first descriptor's configuration value"
+    );
+    assert_eq!(
+        host.send_out(&mut device, address, control_endpoint, Vec::new()),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        host.send_setup(&mut device, address, SetupPacket::new(0, 9, 5, 0, 0)),
+        Ok(HostTransactionResponse::Acknowledged),
+        "the device should accept the second configuration's value"
+    );
+    assert_eq!(
+        host.receive_in(&mut device, address, control_endpoint),
+        Ok(HostTransactionResponse::Data(Vec::new()))
+    );
+    assert_eq!(
+        host.send_setup(&mut device, address, SetupPacket::new(0x80, 8, 0, 0, 1),),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        host.receive_in(&mut device, address, control_endpoint),
+        Ok(HostTransactionResponse::Data(vec![5])),
+        "GET_CONFIGURATION should report the selected configuration value"
+    );
+    assert_eq!(
+        host.send_setup(
+            &mut device,
+            address,
+            SetupPacket::new(0x80, 6, 0x0202, 0, 9),
+        ),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        host.receive_in(&mut device, address, control_endpoint),
+        Ok(HostTransactionResponse::Stall),
+        "an unavailable configuration index should stall"
+    );
 }
 
 #[test]
@@ -1940,9 +2076,34 @@ fn descriptor_configuration_rejects_missing_endpoint_zero_and_malformed_bytes() 
         device.configure_descriptors(device_descriptor(), invalid_configuration),
         Err(DeviceError::InvalidConfigurationDescriptor)
     );
+    let mut mismatched_count = device_descriptor();
+    mismatched_count[17] = 2;
+    assert_eq!(
+        device.configure_configuration_descriptors(
+            mismatched_count,
+            vec![configuration_descriptor()],
+        ),
+        Err(DeviceError::InvalidDeviceDescriptor),
+        "descriptor count must match the device descriptor"
+    );
     assert_eq!(
         device.configure_descriptors(device_descriptor(), configuration_descriptor()),
         Ok(())
+    );
+}
+
+#[test]
+fn configuration_descriptors_reject_duplicate_configuration_values() {
+    let first = vec![9, 2, 9, 0, 0, 1, 0, 0x80, 50];
+    let duplicate = vec![9, 2, 9, 0, 0, 1, 0, 0x80, 25];
+    let mut descriptor = device_descriptor();
+    descriptor[17] = 2;
+    let mut device = enumerable_device();
+
+    assert_eq!(
+        device.configure_configuration_descriptors(descriptor, vec![first, duplicate]),
+        Err(DeviceError::InvalidConfigurationDescriptor),
+        "configuration values must be unique"
     );
 }
 

@@ -4,7 +4,7 @@
 //! This is a packet-level model; it does not model the electrical PHY, receiver sampling tolerance,
 //! bus-reset signaling and timing, frame schedules or link negotiation.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
 
 /// USB 3.2 SuperSpeed symbol coding and link primitives.
@@ -990,6 +990,19 @@ const REQUEST_TYPE_STANDARD_DEVICE_OUT: u8 = 0x00;
 const REQUEST_TYPE_STANDARD_ENDPOINT_IN: u8 = 0x82;
 const REQUEST_TYPE_STANDARD_ENDPOINT_OUT: u8 = 0x02;
 
+fn has_configuration_descriptor_header(descriptor: &[u8]) -> bool {
+    descriptor.len() >= 2
+        && usize::from(descriptor[0]) == CONFIGURATION_DESCRIPTOR_LENGTH
+        && descriptor[1] == DESCRIPTOR_CONFIGURATION
+}
+
+fn is_complete_configuration_descriptor(descriptor: &[u8]) -> bool {
+    descriptor.len() >= CONFIGURATION_DESCRIPTOR_LENGTH
+        && has_configuration_descriptor_header(descriptor)
+        && usize::from(u16::from_le_bytes([descriptor[2], descriptor[3]])) == descriptor.len()
+        && descriptor[5] != 0
+}
+
 fn encode_string_descriptor(value: &str) -> Result<Vec<u8>, DeviceError> {
     let code_units: Vec<u16> = value.encode_utf16().collect();
     let length = STRING_DESCRIPTOR_HEADER_LENGTH + code_units.len() * 2;
@@ -1022,8 +1035,8 @@ const fn endpoint_address(index: u16) -> Option<(Endpoint, EndpointDirection)> {
 ///
 /// OUT and SETUP tokens are paired with the following DATA packet. IN tokens return queued endpoint
 /// data or NAK/STALL, and a later host ACK retires the pending IN packet. It serves one configured
-/// device descriptor, one configuration descriptor and one string-descriptor language set, plus
-/// standard address and configuration requests. An unaddressed token gets no response. Endpoint
+/// device descriptor, indexed configuration descriptors and one string-descriptor language set,
+/// plus standard address and configuration requests. An unaddressed token gets no response. Endpoint
 /// status, halt-feature requests and packet-level bus-reset state changes are modeled; reset
 /// signaling/timing and class requests are not.
 pub struct FullSpeedDevice {
@@ -1032,7 +1045,7 @@ pub struct FullSpeedDevice {
     pending_out: Option<PendingOut>,
     pending_in: Option<Endpoint>,
     device_descriptor: Option<[u8; 18]>,
-    configuration_descriptor: Option<Vec<u8>>,
+    configuration_descriptors: Vec<Vec<u8>>,
     string_descriptors: Option<StringDescriptorSet>,
     configuration: u8,
     control_transfer: ControlTransferState,
@@ -1047,7 +1060,7 @@ impl FullSpeedDevice {
             pending_out: None,
             pending_in: None,
             device_descriptor: None,
-            configuration_descriptor: None,
+            configuration_descriptors: Vec::new(),
             string_descriptors: None,
             configuration: 0,
             control_transfer: ControlTransferState::Idle,
@@ -1087,10 +1100,10 @@ impl FullSpeedDevice {
         self.control_transfer = ControlTransferState::Idle;
     }
 
-    /// Configures one device descriptor and one complete configuration descriptor.
+    /// Configures a device descriptor and one complete configuration descriptor.
     ///
-    /// The device descriptor must advertise the configured endpoint-zero packet size. The
-    /// configuration descriptor's `wTotalLength` must match its byte length.
+    /// The device descriptor must advertise the configured endpoint-zero packet size and exactly
+    /// one configuration. The configuration descriptor's `wTotalLength` must match its byte length.
     ///
     /// # Errors
     /// Returns [`DeviceError::InvalidDeviceDescriptor`] or
@@ -1101,10 +1114,29 @@ impl FullSpeedDevice {
         device_descriptor: [u8; DEVICE_DESCRIPTOR_LENGTH],
         configuration_descriptor: Vec<u8>,
     ) -> Result<(), DeviceError> {
+        self.configure_configuration_descriptors(device_descriptor, vec![configuration_descriptor])
+    }
+
+    /// Configures a device descriptor and its indexed configuration descriptors.
+    ///
+    /// Configuration descriptor indices follow the supplied order; the first configuration is
+    /// selected by [`FullSpeedHost::enumerate`]. The device descriptor's configuration count must
+    /// match the supplied list. Configuration values must be nonzero and unique.
+    ///
+    /// # Errors
+    /// Returns [`DeviceError::InvalidDeviceDescriptor`] or
+    /// [`DeviceError::InvalidConfigurationDescriptor`] when a descriptor or count is invalid, or
+    /// [`DeviceError::EndpointNotConfigured`] if either endpoint-zero direction is absent.
+    pub fn configure_configuration_descriptors(
+        &mut self,
+        device_descriptor: [u8; DEVICE_DESCRIPTOR_LENGTH],
+        configuration_descriptors: Vec<Vec<u8>>,
+    ) -> Result<(), DeviceError> {
         if usize::from(device_descriptor[0]) != DEVICE_DESCRIPTOR_LENGTH
             || device_descriptor[1] != DESCRIPTOR_DEVICE
             || !matches!(device_descriptor[7], 8 | 16 | 32 | 64)
-            || device_descriptor[17] != 1
+            || configuration_descriptors.is_empty()
+            || configuration_descriptors.len() != usize::from(device_descriptor[17])
         {
             return Err(DeviceError::InvalidDeviceDescriptor);
         }
@@ -1126,19 +1158,16 @@ impl FullSpeedDevice {
         {
             return Err(DeviceError::InvalidDeviceDescriptor);
         }
-        if configuration_descriptor.len() < CONFIGURATION_DESCRIPTOR_LENGTH
-            || usize::from(configuration_descriptor[0]) != CONFIGURATION_DESCRIPTOR_LENGTH
-            || configuration_descriptor[1] != DESCRIPTOR_CONFIGURATION
-            || usize::from(u16::from_le_bytes([
-                configuration_descriptor[2],
-                configuration_descriptor[3],
-            ])) != configuration_descriptor.len()
-            || configuration_descriptor[5] == 0
-        {
-            return Err(DeviceError::InvalidConfigurationDescriptor);
+        let mut configuration_values = HashSet::new();
+        for descriptor in &configuration_descriptors {
+            let valid_descriptor = is_complete_configuration_descriptor(descriptor)
+                && configuration_values.insert(descriptor[5]);
+            if !valid_descriptor {
+                return Err(DeviceError::InvalidConfigurationDescriptor);
+            }
         }
         self.device_descriptor = Some(device_descriptor);
-        self.configuration_descriptor = Some(configuration_descriptor);
+        self.configuration_descriptors = configuration_descriptors;
         Ok(())
     }
 
@@ -1448,7 +1477,10 @@ impl FullSpeedDevice {
                 let value = request.value().to_le_bytes();
                 let descriptor = match (value[1], value[0], request.index()) {
                     (DESCRIPTOR_DEVICE, 0, 0) => self.device_descriptor.map(|bytes| bytes.to_vec()),
-                    (DESCRIPTOR_CONFIGURATION, 0, 0) => self.configuration_descriptor.clone(),
+                    (DESCRIPTOR_CONFIGURATION, index, 0) => self
+                        .configuration_descriptors
+                        .get(usize::from(index))
+                        .cloned(),
                     (DESCRIPTOR_STRING, index, language_id) => {
                         self.string_descriptor(index, language_id)
                     }
@@ -1523,11 +1555,11 @@ impl FullSpeedDevice {
                 if request.index() == 0 && request.length() == 0 =>
             {
                 let value = request.value().to_le_bytes();
-                let configured_value = self
-                    .configuration_descriptor
-                    .as_ref()
-                    .map_or(0, |descriptor| descriptor[5]);
-                if value[1] != 0 || (value[0] != 0 && value[0] != configured_value) {
+                let configuration_exists = self
+                    .configuration_descriptors
+                    .iter()
+                    .any(|descriptor| descriptor.get(5) == Some(&value[0]));
+                if value[1] != 0 || (value[0] != 0 && !configuration_exists) {
                     self.stall_control_endpoints();
                     return Ok(());
                 }
@@ -1750,6 +1782,12 @@ pub enum EnumerationError<E: std::error::Error + 'static> {
     /// The host received no response, NAK, STALL or an unexpected packet during enumeration.
     #[error("USB enumeration received an unexpected response: {0:?}")]
     UnexpectedResponse(HostTransactionResponse),
+    /// The device descriptor has the wrong type, length or configuration count.
+    #[error("USB device descriptor is invalid")]
+    InvalidDeviceDescriptor,
+    /// A configuration descriptor is malformed or has a repeated configuration value.
+    #[error("USB configuration descriptor at index {0} is invalid")]
+    InvalidConfigurationDescriptor(u8),
     /// A descriptor transfer ended early or returned more bytes than requested.
     #[error("USB descriptor length mismatch: expected {expected} bytes, received {actual}")]
     DescriptorLengthMismatch { expected: usize, actual: usize },
@@ -1758,12 +1796,12 @@ pub enum EnumerationError<E: std::error::Error + 'static> {
     Bus(#[from] E),
 }
 
-/// Holds the descriptors and assigned address discovered during single-configuration enumeration.
+/// Holds the descriptors and assigned address discovered during enumeration.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EnumeratedDevice {
     address: Address,
     device_descriptor: Vec<u8>,
-    configuration_descriptor: Vec<u8>,
+    configuration_descriptors: Vec<Vec<u8>>,
 }
 
 impl EnumeratedDevice {
@@ -1777,9 +1815,16 @@ impl EnumeratedDevice {
         &self.device_descriptor
     }
 
-    /// Returns the single configuration descriptor read during enumeration.
+    /// Returns the first configuration descriptor read during enumeration.
     pub fn configuration_descriptor(&self) -> &[u8] {
-        &self.configuration_descriptor
+        self.configuration_descriptors
+            .first()
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Returns all configuration descriptors in descriptor-index order.
+    pub fn configuration_descriptors(&self) -> &[Vec<u8>] {
+        &self.configuration_descriptors
     }
 }
 
@@ -1801,7 +1846,8 @@ impl Default for HostEndpointToggles {
 /// Runs packet-level full-speed host transactions over a [`FullSpeedPacketBus`].
 ///
 /// It maintains DATA toggles, ACKs received IN packets, suppresses duplicates, supports bounded
-/// retries after no response, can enumerate one configuration, and resets protocol state on bus reset.
+/// retries after no response, enumerates configuration descriptors and selects the first, and resets
+/// protocol state on bus reset.
 /// It does not model electrical reset timing, frame timing, polling schedules or class requests.
 #[derive(Default)]
 pub struct FullSpeedHost {
@@ -1827,14 +1873,16 @@ impl FullSpeedHost {
         Ok(())
     }
 
-    /// Enumerates one device with a single configuration at the supplied nonzero address.
+    /// Enumerates a device and selects its first configuration at the supplied nonzero address.
     ///
-    /// The host reads the device and configuration descriptors, assigns the address, and selects
-    /// the configuration. String descriptors, multiple configurations and class requests are not
-    /// performed.
+    /// The host reads the device descriptor and every indexed configuration descriptor, assigns
+    /// the address, and selects the first configuration. String descriptors and class requests are
+    /// not requested.
     ///
     /// # Errors
     /// Returns [`EnumerationError::AssignedAddressIsZero`] for address zero,
+    /// [`EnumerationError::InvalidDeviceDescriptor`] or
+    /// [`EnumerationError::InvalidConfigurationDescriptor`] for malformed descriptors,
     /// [`EnumerationError::UnexpectedResponse`] if a control stage does not complete,
     /// [`EnumerationError::DescriptorLengthMismatch`] for malformed transfer lengths, or
     /// [`EnumerationError::Bus`] if the packet transport fails.
@@ -1854,6 +1902,12 @@ impl FullSpeedHost {
             u16::from_le_bytes([0, DESCRIPTOR_DEVICE]),
             DEVICE_DESCRIPTOR_LENGTH_U16,
         )?;
+        if usize::from(device_descriptor[0]) != DEVICE_DESCRIPTOR_LENGTH
+            || device_descriptor[1] != DESCRIPTOR_DEVICE
+            || device_descriptor[17] == 0
+        {
+            return Err(EnumerationError::InvalidDeviceDescriptor);
+        }
 
         Self::expect_acknowledgement(self.send_setup(
             bus,
@@ -1868,31 +1922,50 @@ impl FullSpeedHost {
         )?)?;
         Self::expect_zero_length_status(self.receive_in(bus, default_address, endpoint_zero)?)?;
 
-        let configuration_header = self.read_control_descriptor(
-            bus,
-            assigned_address,
-            u16::from_le_bytes([0, DESCRIPTOR_CONFIGURATION]),
-            CONFIGURATION_DESCRIPTOR_LENGTH_U16,
-        )?;
-        let total_length = u16::from_le_bytes([configuration_header[2], configuration_header[3]]);
-        if usize::from(total_length) < CONFIGURATION_DESCRIPTOR_LENGTH {
-            return Err(EnumerationError::DescriptorLengthMismatch {
-                expected: CONFIGURATION_DESCRIPTOR_LENGTH,
-                actual: usize::from(total_length),
-            });
-        }
-        let configuration_descriptor =
-            if usize::from(total_length) == CONFIGURATION_DESCRIPTOR_LENGTH {
+        let mut configuration_descriptors = Vec::with_capacity(usize::from(device_descriptor[17]));
+        let mut configuration_values = HashSet::new();
+        for descriptor_index in 0..device_descriptor[17] {
+            let descriptor_value = u16::from_le_bytes([descriptor_index, DESCRIPTOR_CONFIGURATION]);
+            let configuration_header = self.read_control_descriptor(
+                bus,
+                assigned_address,
+                descriptor_value,
+                CONFIGURATION_DESCRIPTOR_LENGTH_U16,
+            )?;
+            if !has_configuration_descriptor_header(&configuration_header) {
+                return Err(EnumerationError::InvalidConfigurationDescriptor(
+                    descriptor_index,
+                ));
+            }
+            let total_length =
+                u16::from_le_bytes([configuration_header[2], configuration_header[3]]);
+            if usize::from(total_length) < CONFIGURATION_DESCRIPTOR_LENGTH {
+                return Err(EnumerationError::DescriptorLengthMismatch {
+                    expected: CONFIGURATION_DESCRIPTOR_LENGTH,
+                    actual: usize::from(total_length),
+                });
+            }
+            let configuration_descriptor = if usize::from(total_length)
+                == CONFIGURATION_DESCRIPTOR_LENGTH
+            {
                 configuration_header
             } else {
-                self.read_control_descriptor(
-                    bus,
-                    assigned_address,
-                    u16::from_le_bytes([0, DESCRIPTOR_CONFIGURATION]),
-                    total_length,
-                )?
+                self.read_control_descriptor(bus, assigned_address, descriptor_value, total_length)?
             };
-        let configuration_value = u16::from(configuration_descriptor[5]);
+            let valid_descriptor = is_complete_configuration_descriptor(&configuration_descriptor)
+                && configuration_values.insert(configuration_descriptor[5]);
+            if !valid_descriptor {
+                return Err(EnumerationError::InvalidConfigurationDescriptor(
+                    descriptor_index,
+                ));
+            }
+            configuration_descriptors.push(configuration_descriptor);
+        }
+
+        let Some(first_configuration) = configuration_descriptors.first() else {
+            return Err(EnumerationError::InvalidDeviceDescriptor);
+        };
+        let configuration_value = u16::from(first_configuration[5]);
         Self::expect_acknowledgement(self.send_setup(
             bus,
             assigned_address,
@@ -1909,7 +1982,7 @@ impl FullSpeedHost {
         Ok(EnumeratedDevice {
             address: assigned_address,
             device_descriptor,
-            configuration_descriptor,
+            configuration_descriptors,
         })
     }
 
