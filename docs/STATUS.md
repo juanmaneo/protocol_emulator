@@ -56,7 +56,9 @@ for how to run the flow.
 
 Rules are in [coding_rules](../coding_rules/). These do not follow them yet:
 
+- Rust: the `xtask` library uses `anyhow`; move to typed errors at library boundaries and keep
+  context formatting at the CLI edge.
 - C++: the committed `systemc/include/pe/efpga.h` uses `.at()`, which can throw `std::out_of_range`.
   Other headers use `.at()` with indices from constant bounds (`brick.h`, `bridge.h`, `datapath.h`,
   `etpu.h`, `machine.h`); prove those accesses are in range or remove the exception paths.
-- Python: `ruff check --statistics .` reports 815 findings. `mypy --explicit-package-bases --exclude '^(target|third_party)/' .` reports 329 errors in 11 files, mostly missing annotations and missing stubs for `cocotb` and `librelane`.
+- Python: `ruff check --statistics .` reports 815 findings. `mypy --explicit-package-bases --exclude '^(target|third_party)/' .` reports 318 errors in 8 files, mostly missing annotations and unavailable `cocotb`/`librelane` modules on the host.
