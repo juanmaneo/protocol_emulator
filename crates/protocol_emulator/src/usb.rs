@@ -218,9 +218,9 @@ impl SetupPacket {
 /// Names one differential bus state at the packet-level logic interface.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LineState {
-    /// Full-speed J state: D+ high, D− low.
+    /// Differential J state: D+ high at full speed, D− high at low speed.
     J,
-    /// Full-speed K state: D+ low, D− high.
+    /// Differential K state: D− high at full speed, D+ high at low speed.
     K,
     /// Single-ended zero: both data lines low.
     Se0,
@@ -402,6 +402,15 @@ impl UsbPacket {
         }
         states.extend([LineState::Se0, LineState::Se0, LineState::J]);
         states
+    }
+
+    /// Encodes the packet's low-speed J, K and SE0 bit-slot states.
+    ///
+    /// USB low speed uses the same NRZI packet fields, bit stuffing and two-bit EOP as full speed;
+    /// only the differential polarity and bit period differ. The states are one per bit slot, so
+    /// expand each to 64 clocks at 96 MHz and map J to D− high, K to D+ high, and SE0 to both low.
+    pub fn low_speed_line_states(&self) -> Vec<LineState> {
+        self.full_speed_line_states()
     }
 
     /// Decodes one full-speed packet from sampled J, K and SE0 bit-slot states.

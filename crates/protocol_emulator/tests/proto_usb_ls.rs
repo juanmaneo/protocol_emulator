@@ -5,6 +5,7 @@
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
 
+use protocol_emulator::usb::{HandshakePid, LineState, UsbPacket};
 use testkit::{assert_only_driven, program, run_closed_loop};
 
 const J: u8 = 0b10;
@@ -80,8 +81,22 @@ fn packet_contains_usb_sync_and_ack_pid() {
 fn packet_uses_exact_low_speed_slots_and_eop() {
     let trace = pins_trace();
     let slots = packet_slots(&trace);
+    let packet = UsbPacket::handshake(HandshakePid::Ack);
+    let expected: Vec<u8> = packet
+        .low_speed_line_states()
+        .into_iter()
+        .map(|state| match state {
+            LineState::J => J,
+            LineState::K => K,
+            LineState::Se0 => SE0,
+        })
+        .collect();
 
     assert_only_driven(&trace, 0b11);
+    assert_eq!(
+        slots, expected,
+        "CPU slots must match the low-speed packet model"
+    );
     assert_eq!(
         &slots[17..20],
         &[SE0, SE0, J],
