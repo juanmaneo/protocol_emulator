@@ -3,7 +3,8 @@
 //! Checks USB4 Gen 4 symbol conversion and RS-FEC through the public API.
 
 use protocol_emulator::usb::superspeed::gen4::{
-    Gen4Error, SymbolKind, binary_to_ternary, encode_rs_fec, ternary_to_binary, verify_rs_fec,
+    Gen4Error, SymbolKind, binary_to_ternary, correct_rs_fec, encode_rs_fec, ternary_to_binary,
+    verify_rs_fec,
 };
 
 #[test]
@@ -94,6 +95,62 @@ fn rs_fec_matches_the_spec_single_final_symbol_example() {
         ]
     );
     assert_eq!(verify_rs_fec(&block), Ok(()));
+}
+
+#[test]
+fn rs_fec_decoder_accepts_an_uncorrupted_block() {
+    let original = encode_rs_fec(&[0; 480]).expect("zero symbols fit eleven bits");
+    let mut received = original;
+    assert_eq!(correct_rs_fec(&mut received), Ok(0));
+    assert_eq!(received, original);
+}
+
+#[test]
+fn rs_fec_decoder_corrects_one_symbol_error() {
+    let original = encode_rs_fec(&[0; 480]).expect("zero symbols fit eleven bits");
+    let mut received = original;
+    received[503] ^= 0x0123;
+    assert_eq!(correct_rs_fec(&mut received), Ok(1));
+    assert_eq!(received, original);
+}
+
+#[test]
+fn rs_fec_decoder_corrects_twelve_symbol_errors() {
+    let original = encode_rs_fec(&[0; 480]).expect("zero symbols fit eleven bits");
+    let positions = [0, 37, 111, 200, 333, 479, 480, 485, 490, 495, 500, 503];
+    let mut received = original;
+    for (index, position) in positions.into_iter().enumerate() {
+        let error = u16::try_from((index + 1) * 7).expect("error magnitude fits");
+        received[position] ^= error;
+    }
+    assert_eq!(correct_rs_fec(&mut received), Ok(12));
+    assert_eq!(received, original);
+}
+
+#[test]
+fn rs_fec_decoder_rejects_more_than_twelve_symbol_errors() {
+    let original = encode_rs_fec(&[0; 480]).expect("zero symbols fit eleven bits");
+    let mut received = original;
+    for index in 0..13 {
+        received[index * 17] ^= u16::try_from((index + 1) * 7).expect("error magnitude fits");
+    }
+    assert_eq!(
+        correct_rs_fec(&mut received),
+        Err(Gen4Error::RsUncorrectable)
+    );
+}
+
+#[test]
+fn rs_fec_decoder_rejects_symbols_over_eleven_bits() {
+    let mut received = [0; 504];
+    received[300] = 0x0800;
+    assert_eq!(
+        correct_rs_fec(&mut received),
+        Err(Gen4Error::RsSymbolOutOfRange {
+            index: 300,
+            value: 0x0800,
+        })
+    );
 }
 
 #[test]

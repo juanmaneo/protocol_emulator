@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! USB4 Gen 4 11-bit binary/ternary symbol mapping and systematic RS(504,480) encoding.
+//! USB4 Gen 4 11-bit binary/ternary symbol mapping and RS(504,480) encoding/error correction.
 //!
 //! This module does not implement link training, symbol distribution, ordered sets, ternary wire
-//! levels, RS-FEC error correction or router/tunnel behavior.
+//! levels, transmitter distribution, ordered-set sideband or router/tunnel behavior.
 
 /// Holds whether an 11-bit symbol is payload data or a marked control symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +36,9 @@ pub enum Gen4Error {
         received: u16,
         expected: u16,
     },
+    /// The block has more than twelve errors or cannot be corrected as a valid codeword.
+    #[error("RS-FEC block is not correctable")]
+    RsUncorrectable,
 }
 
 /// Converts one 11-bit binary symbol to its seven-trit Gen 4 representation.
@@ -124,6 +127,48 @@ pub fn verify_rs_fec(block: &[u16; 504]) -> Result<(), Gen4Error> {
     Ok(())
 }
 
+/// Corrects up to twelve erroneous symbols in a complete RS(504,480) block.
+///
+/// Returns the number of symbols corrected. As with bounded-distance RS decoders, inputs beyond the
+/// correction limit are not guaranteed to be detected and can decode to another valid codeword. This
+/// operation does not convert binary symbols to ternary wire levels.
+///
+/// # Errors
+/// Returns [`Gen4Error::RsSymbolOutOfRange`] if a symbol exceeds eleven bits, or
+/// [`Gen4Error::RsUncorrectable`] if the block cannot be corrected within the code's limit.
+pub fn correct_rs_fec(block: &mut [u16; 504]) -> Result<usize, Gen4Error> {
+    for (index, value) in block.iter().copied().enumerate() {
+        if value > 0x07ff {
+            return Err(Gen4Error::RsSymbolOutOfRange { index, value });
+        }
+    }
+    let syndromes = rs_syndromes(block);
+    if syndromes.iter().all(|&value| value == 0) {
+        return Ok(0);
+    }
+
+    let (locator, degree) = berlekamp_massey(&syndromes);
+    let mut positions = Vec::new();
+    let mut locations = Vec::new();
+    for (position, exponent) in (0_usize..504).zip((0_u32..504).rev()) {
+        let location = gf_power(2, exponent);
+        let inverse = gf_power(location, 2046);
+        if evaluate_polynomial(&locator, degree, inverse) == 0 {
+            positions.push(position);
+            locations.push(location);
+        }
+    }
+    if positions.len() != degree {
+        return Err(Gen4Error::RsUncorrectable);
+    }
+
+    let magnitudes = solve_error_magnitudes(&locations, &syndromes);
+    for (position, magnitude) in positions.iter().copied().zip(magnitudes) {
+        block[position] ^= magnitude;
+    }
+    Ok(positions.len())
+}
+
 const fn encode_symbol(symbol: u16, kind: SymbolKind) -> [u8; 7] {
     let group_a = ((symbol >> 9) & 0b11) as u8;
     let group_b = ((symbol >> 6) & 0b111) as u8;
@@ -189,6 +234,105 @@ fn rs_redundancy(payload: &[u16; 480]) -> [u16; 24] {
         }
     }
     remainder
+}
+
+fn rs_syndromes(block: &[u16; 504]) -> [u16; 24] {
+    let mut syndromes = [0_u16; 24];
+    for (syndrome, exponent) in syndromes.iter_mut().zip(0_u32..24) {
+        let root = gf_power(2, exponent);
+        *syndrome = block
+            .iter()
+            .copied()
+            .fold(0, |value, symbol| gf_multiply(value, root) ^ symbol);
+    }
+    syndromes
+}
+
+fn berlekamp_massey(syndromes: &[u16; 24]) -> ([u16; 25], usize) {
+    let mut locator = [0_u16; 25];
+    let mut previous_locator = [0_u16; 25];
+    locator[0] = 1;
+    previous_locator[0] = 1;
+    let mut degree = 0;
+    let mut shift = 1;
+    let mut previous_discrepancy = 1;
+
+    for (step, &syndrome) in syndromes.iter().enumerate() {
+        let mut discrepancy = syndrome;
+        for (index, &coefficient) in locator.iter().enumerate().take(degree + 1).skip(1) {
+            discrepancy ^= gf_multiply(coefficient, syndromes[step - index]);
+        }
+        if discrepancy == 0 {
+            shift += 1;
+            continue;
+        }
+
+        let saved_locator = locator;
+        let scale = gf_multiply(discrepancy, gf_power(previous_discrepancy, 2046));
+        for (index, &coefficient) in previous_locator.iter().enumerate().take(25 - shift) {
+            locator[index + shift] ^= gf_multiply(scale, coefficient);
+        }
+        if 2 * degree <= step {
+            degree = step + 1 - degree;
+            previous_locator = saved_locator;
+            previous_discrepancy = discrepancy;
+            shift = 1;
+        } else {
+            shift += 1;
+        }
+    }
+    (locator, degree)
+}
+
+fn evaluate_polynomial(coefficients: &[u16; 25], degree: usize, value: u16) -> u16 {
+    coefficients
+        .iter()
+        .take(degree + 1)
+        .rev()
+        .fold(0, |result, coefficient| {
+            gf_multiply(result, value) ^ coefficient
+        })
+}
+
+fn solve_error_magnitudes(locations: &[u16], syndromes: &[u16; 24]) -> Vec<u16> {
+    locations
+        .iter()
+        .enumerate()
+        .map(|(location_index, &location)| {
+            let mut polynomial = vec![1_u16];
+            let mut denominator = 1_u16;
+            for (other_index, &other_location) in locations.iter().enumerate() {
+                if location_index != other_index {
+                    denominator = gf_multiply(denominator, location ^ other_location);
+                    let mut next = vec![0_u16; polynomial.len() + 1];
+                    for (degree, &coefficient) in polynomial.iter().enumerate() {
+                        next[degree] ^= gf_multiply(coefficient, other_location);
+                        next[degree + 1] ^= coefficient;
+                    }
+                    polynomial = next;
+                }
+            }
+            let scale = gf_power(denominator, 2046);
+            polynomial
+                .iter()
+                .zip(syndromes.iter())
+                .fold(0, |magnitude, (coefficient, syndrome)| {
+                    magnitude ^ gf_multiply(gf_multiply(*coefficient, scale), *syndrome)
+                })
+        })
+        .collect()
+}
+
+fn gf_power(mut value: u16, mut exponent: u32) -> u16 {
+    let mut result = 1_u16;
+    while exponent != 0 {
+        if exponent & 1 != 0 {
+            result = gf_multiply(result, value);
+        }
+        value = gf_multiply(value, value);
+        exponent >>= 1;
+    }
+    result
 }
 
 fn gf_multiply(left: u16, right: u16) -> u16 {
