@@ -417,7 +417,7 @@ let configuration_loads_after_a_trap () =
   Machine.load_config brick config;
   check "halted by the trap" (Machine.halted brick);
   Machine.set_ext_in brick 1;
-  check "the configuration still drives its output" ~expected:1 (Machine.ext_out brick)
+  check_int "the configuration still drives its output" ~expected:1 (Machine.ext_out brick)
 
 let brick_without_a_configuration_drives_nothing () =
   let brick = brick_with [||] in
