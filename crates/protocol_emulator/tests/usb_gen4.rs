@@ -246,6 +246,27 @@ fn rs_fec_decoder_rejects_more_than_twelve_symbol_errors() {
 }
 
 #[test]
+fn rs_fec_decoder_never_accepts_an_invalid_corrected_codeword() {
+    let original = encode_rs_fec(&[0; 480]).expect("zero symbols fit eleven bits");
+    for offset in 0..24 {
+        let mut received = original;
+        for index in 0..13 {
+            let position = (index * 37 + offset * 17) % 504;
+            received[position] ^= u16::try_from((index + 1) * 7).expect("error magnitude fits");
+        }
+        let corrupted = received;
+        match correct_rs_fec(&mut received) {
+            Ok(corrected) => {
+                assert!(corrected <= 12);
+                assert_eq!(verify_rs_fec(&received), Ok(()));
+            }
+            Err(Gen4Error::RsUncorrectable) => assert_eq!(received, corrupted),
+            Err(error) => panic!("unexpected RS-FEC error: {error}"),
+        }
+    }
+}
+
+#[test]
 fn rs_fec_decoder_rejects_symbols_over_eleven_bits() {
     let mut received = [0; 504];
     received[300] = 0x0800;

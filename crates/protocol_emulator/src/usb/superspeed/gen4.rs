@@ -238,8 +238,8 @@ pub fn decode_gen4_data_block(encoded: &[Gen4TernarySymbol; 504]) -> Result<[u16
 
 /// Corrects up to twelve erroneous symbols in a complete RS(504,480) block.
 ///
-/// Returns the number of symbols corrected. Inputs beyond the correction limit are not guaranteed
-/// to be detected and can decode to another valid codeword.
+/// Returns the number of symbols corrected. On error, the input block is unchanged. Inputs beyond
+/// the correction limit are not guaranteed to be detected and can decode to another valid codeword.
 ///
 /// # Errors
 /// Returns [`Gen4Error::RsSymbolOutOfRange`] if a symbol exceeds eleven bits, or
@@ -271,9 +271,14 @@ pub fn correct_rs_fec(block: &mut [u16; 504]) -> Result<usize, Gen4Error> {
     }
 
     let magnitudes = solve_error_magnitudes(&locations, &syndromes);
+    let mut corrected = *block;
     for (position, magnitude) in positions.iter().copied().zip(magnitudes) {
-        block[position] ^= magnitude;
+        corrected[position] ^= magnitude;
     }
+    if rs_syndromes(&corrected).iter().any(|&value| value != 0) {
+        return Err(Gen4Error::RsUncorrectable);
+    }
+    *block = corrected;
     Ok(positions.len())
 }
 
