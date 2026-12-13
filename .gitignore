@@ -17,7 +17,7 @@ test/results.xml
 test/gate_level_netlist.v
 veryl/sv/
 veryl/dependencies/
-veryl/.build/
+veryl/.build
 veryl/protocol_emulator.f
 spade/build/
 /.cache/
