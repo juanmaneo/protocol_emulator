@@ -128,9 +128,11 @@ example addresses the target directly.
   1.5 Mbit/s (derived, not measured). The ±1.5% low-speed tolerance corresponds to 94.56–97.44 MHz
   for this 64-cycle bit time; the configured clock has not been physically verified.
 - Rust checks the 20 slots against `UsbPacket::low_speed_line_states`; the CPU example emits each
-  for 64 cycles. The software decoder validates token and data PID/CRC fields on the same slot format,
-  but the CPU example remains transmit-only. These checks do not establish clock tolerance or
-  electrical compliance.
+  for 64 cycles. `usb::firmware::compile_low_speed_packet` also compiles supported OUT/IN/SETUP,
+  DATA0/DATA1 and ACK/NAK/STALL packets into unrolled CPU programs when they fit the 64-word memory;
+  it rejects SOF and High-Speed-only PIDs. Firmware tests check the generated polarity, timing and
+  decoded packet. The CPU example remains transmit-only. These checks do not establish clock
+  tolerance or electrical compliance.
 - Logic levels only. The board must provide the low-speed pull-up, open-drain behaviour and
   electrical protection. The example does not receive tokens, wait for a host or retry.
 

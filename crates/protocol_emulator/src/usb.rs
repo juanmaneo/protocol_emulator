@@ -15,6 +15,8 @@ pub mod high_speed;
 /// USB 3.2 SuperSpeed symbol coding and link primitives.
 pub mod superspeed;
 
+/// CPU clocks per USB Low-Speed bit slot in the 96 MHz emulator model.
+pub const LOW_SPEED_CLOCKS_PER_BIT: usize = 64;
 /// CPU clocks per USB Full-Speed bit slot in the 96 MHz emulator model.
 pub const FULL_SPEED_CLOCKS_PER_BIT: usize = 8;
 
