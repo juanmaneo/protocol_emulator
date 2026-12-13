@@ -16,7 +16,8 @@ use protocol_emulator::usb::high_speed::{
     HighSpeedBulkOutHostError, HighSpeedBulkOutHostProgress, HighSpeedControlDevice,
     HighSpeedControlDeviceError, HighSpeedDevice, HighSpeedDeviceError, HighSpeedHost,
     HighSpeedInEndpointError, HighSpeedInterruptInDevice, HighSpeedInterruptInDeviceError,
-    HighSpeedInterruptInEndpoint,
+    HighSpeedInterruptInEndpoint, HighSpeedInterruptInHost, HighSpeedInterruptInHostError,
+    HighSpeedInterruptInHostProgress,
 };
 use protocol_emulator::usb::{
     Address, DataPid, Endpoint, EndpointDirection, EndpointTransferType, EnumerationError,
@@ -723,6 +724,129 @@ fn interrupt_in_endpoint_supports_1024_byte_packets_and_ack_toggles() {
     );
     assert_eq!(endpoint.expected_data_pid(), DataPid::Data1);
     assert_eq!(endpoint.buffered_packet_count(), 0);
+}
+
+#[test]
+fn interrupt_in_host_schedules_one_poll_and_suppresses_duplicate_payloads() {
+    let mut host = HighSpeedInterruptInHost::new(7, 3).expect("valid interrupt endpoint");
+    assert_eq!(host.expected_data_pid(), DataPid::Data0);
+    assert_eq!(
+        host.poll(),
+        Ok(token(TokenPid::In, 7, 3)),
+        "one polling opportunity emits one IN token"
+    );
+    assert_eq!(
+        host.poll(),
+        Err(HighSpeedInterruptInHostError::PollInProgress),
+        "a second poll cannot start before the response arrives"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Ok(HighSpeedInterruptInHostProgress::NoData),
+        "NAK ends this opportunity instead of causing an immediate retry"
+    );
+
+    assert_eq!(host.poll(), Ok(token(TokenPid::In, 7, 3)));
+    assert_eq!(
+        host.handle_response(&data(DataPid::Data0, vec![0xA5])),
+        Ok(HighSpeedInterruptInHostProgress::Data {
+            acknowledgement: UsbPacket::handshake(HandshakePid::Ack),
+            payload: vec![0xA5],
+        })
+    );
+    assert_eq!(host.expected_data_pid(), DataPid::Data1);
+
+    assert_eq!(host.poll(), Ok(token(TokenPid::In, 7, 3)));
+    assert_eq!(
+        host.handle_response(&data(DataPid::Data0, vec![0xA5])),
+        Ok(HighSpeedInterruptInHostProgress::Duplicate {
+            acknowledgement: UsbPacket::handshake(HandshakePid::Ack),
+        })
+    );
+    assert_eq!(host.expected_data_pid(), DataPid::Data1);
+    assert_eq!(host.poll(), Ok(token(TokenPid::In, 7, 3)));
+    assert_eq!(
+        host.handle_response(&data(DataPid::Data1, vec![0x5A])),
+        Ok(HighSpeedInterruptInHostProgress::Data {
+            acknowledgement: UsbPacket::handshake(HandshakePid::Ack),
+            payload: vec![0x5A],
+        })
+    );
+}
+
+#[test]
+fn interrupt_in_host_validates_responses_and_can_reset_its_toggle() {
+    assert_eq!(
+        HighSpeedInterruptInHost::new(128, 3).err(),
+        Some(HighSpeedInterruptInHostError::Packet(
+            protocol_emulator::usb::PacketError::AddressOutOfRange(128)
+        ))
+    );
+    assert_eq!(
+        HighSpeedInterruptInHost::new(7, 16).err(),
+        Some(HighSpeedInterruptInHostError::Packet(
+            protocol_emulator::usb::PacketError::EndpointOutOfRange(16)
+        ))
+    );
+
+    let mut host = HighSpeedInterruptInHost::new(7, 3).expect("valid interrupt endpoint");
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Err(HighSpeedInterruptInHostError::NoPollInProgress)
+    );
+    assert_eq!(host.poll(), Ok(token(TokenPid::In, 7, 3)));
+    assert_eq!(
+        host.handle_response(&token(TokenPid::Out, 7, 3)),
+        Err(HighSpeedInterruptInHostError::UnexpectedPacket)
+    );
+    assert_eq!(
+        host.handle_response(&data(DataPid::Data2, vec![])),
+        Err(HighSpeedInterruptInHostError::UnsupportedDataPid(
+            DataPid::Data2
+        ))
+    );
+    assert_eq!(
+        host.handle_response(&data(
+            DataPid::Data0,
+            vec![0; HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE + 1],
+        )),
+        Err(HighSpeedInterruptInHostError::PayloadTooLarge {
+            length: HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE + 1,
+            maximum: HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE,
+        })
+    );
+    assert_eq!(
+        host.handle_response(&data(DataPid::Data0, vec![])),
+        Ok(HighSpeedInterruptInHostProgress::Data {
+            acknowledgement: UsbPacket::handshake(HandshakePid::Ack),
+            payload: vec![],
+        })
+    );
+    assert_eq!(host.expected_data_pid(), DataPid::Data1);
+
+    assert_eq!(host.poll(), Ok(token(TokenPid::In, 7, 3)));
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nyet)),
+        Err(HighSpeedInterruptInHostError::UnexpectedHandshake(
+            HandshakePid::Nyet
+        ))
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Stall)),
+        Err(HighSpeedInterruptInHostError::Stalled)
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Err(HighSpeedInterruptInHostError::NoPollInProgress)
+    );
+
+    assert_eq!(host.poll(), Ok(token(TokenPid::In, 7, 3)));
+    host.reset_data_toggle();
+    assert_eq!(host.expected_data_pid(), DataPid::Data0);
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Err(HighSpeedInterruptInHostError::NoPollInProgress)
+    );
 }
 
 #[test]

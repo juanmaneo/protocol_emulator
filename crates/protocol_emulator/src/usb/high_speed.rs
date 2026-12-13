@@ -1358,6 +1358,170 @@ impl HighSpeedBulkInHost {
     }
 }
 
+/// Reports invalid configuration or packet flow in a High-Speed interrupt IN host poll.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum HighSpeedInterruptInHostError {
+    /// The configured USB address or endpoint number is outside its token field width.
+    #[error(transparent)]
+    Packet(#[from] PacketError),
+    /// A poll was started while a prior poll awaited a response.
+    #[error("a High-Speed interrupt IN poll is already active")]
+    PollInProgress,
+    /// A response arrived without an active poll.
+    #[error("no High-Speed interrupt IN poll is active")]
+    NoPollInProgress,
+    /// A packet other than DATA or a handshake was supplied as the response.
+    #[error("expected High-Speed interrupt DATA or a handshake response")]
+    UnexpectedPacket,
+    /// DATA2 and MDATA are not valid for this interrupt endpoint model.
+    #[error("data PID {0:?} is not valid for High-Speed interrupt IN")]
+    UnsupportedDataPid(DataPid),
+    /// The device sent a packet larger than the High-Speed interrupt packet limit.
+    #[error("payload length {length} exceeds High-Speed interrupt maximum {maximum}")]
+    PayloadTooLarge { length: usize, maximum: usize },
+    /// The handshake is not valid in the current interrupt IN poll.
+    #[error("handshake {0:?} is not valid in a High-Speed interrupt IN poll")]
+    UnexpectedHandshake(HandshakePid),
+    /// The endpoint halted the poll.
+    #[error("High-Speed interrupt IN endpoint stalled the poll")]
+    Stalled,
+}
+
+/// The result of a scheduled High-Speed interrupt IN polling opportunity.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HighSpeedInterruptInHostProgress {
+    /// The endpoint returned NAK; schedule the next poll at the descriptor's interval.
+    NoData,
+    /// The DATA packet is new and must be ACKed before releasing the bus.
+    Data {
+        /// ACK for the received DATA packet.
+        acknowledgement: UsbPacket,
+        /// Newly accepted endpoint payload.
+        payload: Vec<u8>,
+    },
+    /// The DATA packet repeats a previously accepted toggle and must be ACKed but not delivered.
+    Duplicate {
+        /// ACK for the duplicate DATA packet.
+        acknowledgement: UsbPacket,
+    },
+}
+
+/// Manages packet-level polling for one USB 2.0 High-Speed interrupt IN endpoint.
+///
+/// Each call to [`Self::poll`] represents a polling opportunity selected by the caller. The host
+/// does not enforce the descriptor interval or model microframe timing. DATA0/DATA1 toggles advance
+/// only for new packets; duplicates are ACKed without redelivery. NAK ends the current poll without
+/// retry so the caller can wait for the next scheduled opportunity. This model handles one transaction
+/// per poll and does not model high-bandwidth endpoints.
+#[derive(Debug)]
+pub struct HighSpeedInterruptInHost {
+    address: Address,
+    endpoint_number: Endpoint,
+    expected_toggle: DataToggle,
+    awaiting_response: bool,
+}
+
+impl HighSpeedInterruptInHost {
+    /// Creates a host poll manager for one device address and interrupt IN endpoint.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedInterruptInHostError::Packet`] for an address above 127 or endpoint above 15.
+    pub fn new(address: u8, endpoint_number: u8) -> Result<Self, HighSpeedInterruptInHostError> {
+        Ok(Self {
+            address: Address::new(address)?,
+            endpoint_number: Endpoint::new(endpoint_number)?,
+            expected_toggle: DataToggle::Zero,
+            awaiting_response: false,
+        })
+    }
+
+    /// Starts one polling opportunity and returns its IN token.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedInterruptInHostError::PollInProgress`] if a response is still pending.
+    pub const fn poll(&mut self) -> Result<UsbPacket, HighSpeedInterruptInHostError> {
+        if self.awaiting_response {
+            return Err(HighSpeedInterruptInHostError::PollInProgress);
+        }
+        self.awaiting_response = true;
+        Ok(UsbPacket {
+            kind: PacketKind::Token {
+                pid: TokenPid::In,
+                address: self.address,
+                endpoint: self.endpoint_number,
+            },
+        })
+    }
+
+    /// Handles the response to the active polling opportunity.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedInterruptInHostError::NoPollInProgress`] without an active poll,
+    /// [`HighSpeedInterruptInHostError::UnexpectedPacket`] for unsupported packet kinds,
+    /// [`HighSpeedInterruptInHostError::UnsupportedDataPid`] for DATA2/MDATA,
+    /// [`HighSpeedInterruptInHostError::PayloadTooLarge`] above 1024 bytes,
+    /// [`HighSpeedInterruptInHostError::UnexpectedHandshake`] for an invalid handshake, or
+    /// [`HighSpeedInterruptInHostError::Stalled`] when the endpoint stalls.
+    pub fn handle_response(
+        &mut self,
+        response: &UsbPacket,
+    ) -> Result<HighSpeedInterruptInHostProgress, HighSpeedInterruptInHostError> {
+        if !self.awaiting_response {
+            return Err(HighSpeedInterruptInHostError::NoPollInProgress);
+        }
+        match &response.kind {
+            PacketKind::Handshake(HandshakePid::Nak) => {
+                self.awaiting_response = false;
+                Ok(HighSpeedInterruptInHostProgress::NoData)
+            }
+            PacketKind::Handshake(HandshakePid::Stall) => {
+                self.awaiting_response = false;
+                Err(HighSpeedInterruptInHostError::Stalled)
+            }
+            PacketKind::Handshake(handshake) => Err(
+                HighSpeedInterruptInHostError::UnexpectedHandshake(*handshake),
+            ),
+            PacketKind::Data { pid, payload } => {
+                if !matches!(pid, DataPid::Data0 | DataPid::Data1) {
+                    return Err(HighSpeedInterruptInHostError::UnsupportedDataPid(*pid));
+                }
+                if payload.len() > HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE {
+                    return Err(HighSpeedInterruptInHostError::PayloadTooLarge {
+                        length: payload.len(),
+                        maximum: HIGH_SPEED_INTERRUPT_MAX_PACKET_SIZE,
+                    });
+                }
+                self.awaiting_response = false;
+                if *pid == self.expected_toggle.pid() {
+                    self.expected_toggle = self.expected_toggle.next();
+                    Ok(HighSpeedInterruptInHostProgress::Data {
+                        acknowledgement: UsbPacket::handshake(HandshakePid::Ack),
+                        payload: payload.clone(),
+                    })
+                } else {
+                    Ok(HighSpeedInterruptInHostProgress::Duplicate {
+                        acknowledgement: UsbPacket::handshake(HandshakePid::Ack),
+                    })
+                }
+            }
+            _ => Err(HighSpeedInterruptInHostError::UnexpectedPacket),
+        }
+    }
+
+    /// Returns the DATA PID expected for the next new packet.
+    pub const fn expected_data_pid(&self) -> DataPid {
+        self.expected_toggle.pid()
+    }
+
+    /// Resets the endpoint DATA toggle and cancels any active poll after clearing endpoint halt.
+    pub const fn reset_data_toggle(&mut self) {
+        self.expected_toggle = DataToggle::Zero;
+        self.awaiting_response = false;
+    }
+}
+
 /// Reports invalid endpoint configuration or packet routing in a High-Speed bulk device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
