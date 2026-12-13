@@ -88,11 +88,10 @@ class GeometryTests(unittest.TestCase):
     def test_fixed_die_clock_schema_parameters_and_sources(self):
         for stage in configure.STAGES:
             cfg, regions = configure.make_config(
-                configure.ROOT,
-                configure.ROOT / "target/pdk",
-                stage,
-                self.plan,
-                configure.ROOT / "target/brick-stages" / stage,
+                root=configure.ROOT,
+                pdk_root=configure.ROOT / "target/pdk",
+                stage=stage,
+                plan=self.plan,
             )
             self.assertEqual(cfg["DIE_AREA"], [0, 0, 1724.16, 710.64])
             self.assertEqual(cfg["CLOCK_PERIOD"], 10.4)
@@ -125,11 +124,10 @@ class GeometryTests(unittest.TestCase):
 
     def test_pdn_macro_patterns_match_only_staged_sram_instances(self):
         config, _ = configure.make_config(
-            configure.ROOT,
-            configure.ROOT / "target/pdk",
-            "bridge",
-            self.plan,
-            configure.ROOT / "target/brick-stages/bridge",
+            root=configure.ROOT,
+            pdk_root=configure.ROOT / "target/pdk",
+            stage="bridge",
+            plan=self.plan,
         )
         for connection in config["PDN_MACRO_CONNECTIONS"]:
             pattern, power, ground, power_pin, ground_pin = connection.split()
@@ -185,11 +183,10 @@ class GenerationTests(unittest.TestCase):
         self.root = Path(self.temp.name)
         plan = configure.load_plan()
         cfg, _ = configure.make_config(
-            self.root,
-            self.root / "target/pdk",
-            "bridge",
-            plan,
-            self.root / "target/brick-stages/bridge",
+            root=self.root,
+            pdk_root=self.root / "target/pdk",
+            stage="bridge",
+            plan=plan,
         )
         self.config = cfg
         self.pdk = self.root / "target/pdk" / plan["pdk"]
@@ -406,7 +403,9 @@ root, pdk, tmp = configure.ROOT, Path(sys.argv[2]), Path(sys.argv[3])
 plan = configure.load_plan()
 flow_class = configure.staged_flow_class()
 for stage in configure.STAGES:
-    config, _ = configure.make_config(root, pdk, stage, plan, tmp)
+    config, _ = configure.make_config(
+        root=root, pdk_root=pdk, stage=stage, plan=plan
+    )
     flow = flow_class(config, design_dir=str(tmp), pdk_root=str(pdk))
     assert flow.config['SYNTH_HIERARCHY_MODE'] == 'deferred_flatten'
     assert flow.config['ERROR_ON_UNMAPPED_CELLS'] is True
@@ -419,7 +418,9 @@ expected_dpl = {
     'OpenROAD.RepairDesignPostGRT', 'OpenROAD.ResizerTimingPostGRT',
 }
 for stage in ('cpu', 'bridge'):
-    config, _ = configure.make_config(root, pdk, stage, plan, tmp)
+    config, _ = configure.make_config(
+        root=root, pdk_root=pdk, stage=stage, plan=plan
+    )
     flow = flow_class(config, design_dir=str(tmp), pdk_root=str(pdk))
     wrapped = set()
     for custom, native in zip(flow.Steps, Flow.factory.get('Classic').Steps):
@@ -448,7 +449,9 @@ for stage in ('cpu', 'bridge'):
     assert wrapped == expected_dpl, wrapped
 print('STAGED_ENGINES_OK six Tcl DPL steps; native macro checker/STA/Python', flush=True)
 for mode in ('keep', 'deferred_flatten'):
-    config, _ = configure.make_config(root, pdk, 'cpu', plan, tmp)
+    config, _ = configure.make_config(
+        root=root, pdk_root=pdk, stage='cpu', plan=plan
+    )
     config['VERILOG_FILES'] = [str(tmp / 'fixture.v')]
     config['SYNTH_HIERARCHY_MODE'] = mode
 
@@ -531,7 +534,9 @@ sys.path.insert(0, sys.argv[1])
 import configure
 pdk, tmp, saved = map(Path, sys.argv[2:])
 plan = configure.load_plan()
-config, regions = configure.make_config(configure.ROOT, pdk, 'bridge', plan, tmp)
+config, regions = configure.make_config(
+    root=configure.ROOT, pdk_root=pdk, stage='bridge', plan=plan
+)
 (tmp/'regions.tcl').write_text(configure.region_data(plan, 'bridge', regions))
 (tmp/'floorplan-wrapper.tcl').write_text(
     'source $::env(SCRIPTS_DIR)/openroad/floorplan.tcl\nsource {'
@@ -654,7 +659,9 @@ sys.path.insert(0, sys.argv[1])
 import configure
 pdk, tmp, saved = map(Path, sys.argv[2:])
 plan = configure.load_plan()
-config, regions = configure.make_config(configure.ROOT, pdk, 'bridge', plan, tmp)
+config, regions = configure.make_config(
+    root=configure.ROOT, pdk_root=pdk, stage='bridge', plan=plan
+)
 (tmp/'regions.tcl').write_text(configure.region_data(plan, 'bridge', regions))
 flow = configure.staged_flow_class()(config, design_dir=str(tmp), pdk_root=str(pdk))
 state = State.load(json.loads(saved.read_text()))
