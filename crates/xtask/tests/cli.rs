@@ -53,6 +53,10 @@ fn each_command_name_selects_its_task() {
         Some(Task::Examples(Vec::new()))
     );
     assert_eq!(
+        Task::parse(&words(&["usb-fs-data", "data0", "FF", "01"])),
+        Some(Task::UsbFsData(words(&["data0", "FF", "01"])))
+    );
+    assert_eq!(
         Task::parse(&words(&["diff-traces"])),
         Some(Task::DiffTraces(DEFAULT_CYCLES.to_owned()))
     );
@@ -166,6 +170,7 @@ fn examples_keeps_its_names_in_the_order_given() {
 fn unknown_names_and_extra_arguments_select_no_task() {
     assert_eq!(Task::parse(&[]), None);
     assert_eq!(Task::parse(&words(&["help"])), None);
+    assert_eq!(Task::parse(&words(&["usb-fs-data"])), None);
     assert_eq!(Task::parse(&words(&["FPGA"])), None);
     assert_eq!(Task::parse(&words(&["coverage", "now"])), None);
     assert_eq!(Task::parse(&words(&["fpga", "spi_master"])), None);
@@ -182,6 +187,7 @@ fn usage_lists_every_command() {
     for name in [
         "coverage",
         "examples [name...]",
+        "usb-fs-data <data0|data1> [hex-byte...]",
         "fpga",
         "cleanup",
         "diff-traces [cycles]",

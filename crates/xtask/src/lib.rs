@@ -46,11 +46,13 @@ mod sv_check;
 mod systemc;
 mod tools;
 pub mod tt_precheck;
+mod usb_fs;
 
 /// Lists every task on its own line, so a mistyped command shows what can be run.
 pub const USAGE: &str = "usage: cargo xtask <command>
   coverage             100% line, region and function coverage of the Rust crate
   examples [name...]   assemble examples/<name>.asm into examples/<name>.hex
+  usb-fs-data <data0|data1> [hex-byte...] compile a Full-Speed DATA packet to a 64-word CPU image
   fpga                 assemble examples/spi_master.asm into target/fpga/spi_master_rom.sv
   cleanup              delete the bisect*.coverage files left by OCaml runs
   diff-traces [cycles] compare the four models on examples/*.hex (default 200 cycles)
@@ -95,6 +97,8 @@ pub enum Task {
     Coverage,
     /// Assembles the named examples, or every example when the list is empty.
     Examples(Vec<String>),
+    /// Compiles a Full-Speed DATA packet into a NOP-padded 64-word CPU image.
+    UsbFsData(Vec<String>),
     /// Writes the FPGA ROM module for the example that the FPGA top loads.
     Fpga,
     /// Deletes the bisect coverage files that instrumented OCaml runs leave behind.
@@ -147,6 +151,9 @@ impl Task {
         match args.split_first() {
             Some((task, [])) if task == "coverage" => Some(Self::Coverage),
             Some((task, names)) if task == "examples" => Some(Self::Examples(names.to_vec())),
+            Some((task, arguments)) if task == "usb-fs-data" && !arguments.is_empty() => {
+                Some(Self::UsbFsData(arguments.to_vec()))
+            }
             Some((task, [])) if task == "fpga" => Some(Self::Fpga),
             Some((task, [])) if task == "cleanup" => Some(Self::Cleanup),
             Some((task, [])) if task == "coverage-ocaml" => Some(Self::CoverageOcaml),
@@ -215,6 +222,7 @@ impl Task {
         match self {
             Self::Coverage => coverage(root),
             Self::Examples(names) => examples(root, names),
+            Self::UsbFsData(arguments) => usb_fs::run(arguments),
             Self::Fpga => fpga(root),
             Self::Cleanup => cleanup(root),
             Self::DiffTraces(cycles) => diff_traces::run(root, cycles),
