@@ -215,6 +215,24 @@ fn rs_fec_decoder_corrects_twelve_symbol_errors() {
 }
 
 #[test]
+fn rs_fec_decoder_corrects_twelve_errors_in_nonzero_payload() {
+    let mut payload = [0; 480];
+    for (index, symbol) in payload.iter_mut().enumerate() {
+        *symbol =
+            u16::try_from((index * 37 + 0x155) & 0x07ff).expect("payload symbol fits eleven bits");
+    }
+    let original = encode_rs_fec(&payload).expect("payload symbols fit eleven bits");
+    let positions = [0, 37, 111, 200, 333, 479, 480, 485, 490, 495, 500, 503];
+    let mut received = original;
+    for (index, position) in positions.into_iter().enumerate() {
+        let error = u16::try_from((index + 1) * 7).expect("error magnitude fits");
+        received[position] ^= error;
+    }
+    assert_eq!(correct_rs_fec(&mut received), Ok(12));
+    assert_eq!(received, original);
+}
+
+#[test]
 fn rs_fec_decoder_rejects_more_than_twelve_symbol_errors() {
     let original = encode_rs_fec(&[0; 480]).expect("zero symbols fit eleven bits");
     let mut received = original;
