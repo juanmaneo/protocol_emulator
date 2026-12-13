@@ -62,14 +62,69 @@ The brick link lets a 32-bit CPU sit above or below another one, so the carry, z
 
 ## U-shaped placement
 
-The four tiny CPUs sit in a U around the free space that the wiring needs:
+The four tiny CPUs sit in a U. CPU 0 holds bits 7:0, CPU 1 bits 15:8, CPU 2 bits 23:16 and CPU 3
+bits 31:24. The open side of the U faces the West side of the brick, toward the eFPGA and data SRAM.
+The eTPU is on the East side. The space between the CPUs is free for the wiring.
 
-- CPU 0 (bits 7:0) and CPU 1 (bits 15:8) form one arm, joined by L1.
-- CPU 2 (bits 23:16) joins CPU 1 by L2, and CPU 3 (bits 31:24) joins CPU 2 by L3.
-- The open side of the U faces the West side of the brick, toward the eFPGA and data SRAM. The eTPU is on the East side.
-- The space inside the U and between the CPUs is for the bridge wiring and the perimeter corridor.
+```text
+                        open side (West)
+                        |
++----------------------+                    +----------------------+
+|  tiny CPU 0          |<------ L1 -------->|  tiny CPU 1          |
+|  bits 7:0            |                    |  bits 15:8           |
++----------------------+                    +----------------------+
+                                                     ^
+                                                     |
+                                                    L2
+                                                     |
+                                                     v
++----------------------+                    +----------------------+
+|  tiny CPU 3          |<------ L3 -------->|  tiny CPU 2          |
+|  bits 31:24          |                    |  bits 23:16          |
++----------------------+                    +----------------------+
+                        |
+                        open side (West)
+```
 
-This is the placement target for the physical flow. It is **not yet validated**: the staged LibreLane runs in `scripts/librelane/staged/RESULTS.md` use rectangular regions and state that they are not a U-shaped CPU proof. The U is therefore a design decision, not a measured layout.
+The links join the neighbouring tiny CPUs at the byte boundaries:
+
+| Link | Bit boundary | What crosses it |
+| --- | --- | --- |
+| L1 | CPU 0 and CPU 1, bits 7 and 8 | carry, shift bits, zero and flag return |
+| L2 | CPU 1 and CPU 2, bits 15 and 16 | the same set |
+| L3 | CPU 2 and CPU 3, bits 23 and 24 | the same set |
+
+Each link has these wires:
+
+| Wires | Direction | What it carries |
+| ---: | --- | --- |
+| 1 | towards CPU 3 | carry |
+| 4 | both ways | shift bits: ALU and Q, left and right |
+| 1 | towards CPU 3 | zero, reduced along the chain |
+| 2 | towards CPU 0 | flag return: the global C and Z, sent back to every tiny CPU |
+
+That is 8 wires per link and 24 for the whole U. The carry runs once from CPU 0 to CPU 3, and the
+carry out of CPU 3 is the C flag. Every tiny CPU needs the same C and Z, because every one of them
+takes the same branch. The flag return is how that happens.
+
+Shared buses run along the U as well:
+
+| Bus | Wires | Reaches |
+| --- | ---: | --- |
+| `pins_in` | 8 | every tiny CPU, for `JMP` and `WAIT` conditions; CPU 0 also takes it for `IN` |
+| `pins_out` | 8 | driven by CPU 0 only, since `OUT` reads bits 7:0 |
+| Instruction memory write port | 16 data, 6 address, 1 enable | every tiny CPU's copy of the program |
+
+`IN` and `LDI` write the full 32-bit register. CPU 0 takes the 8-bit value and CPUs 1 to 3 write
+zeros, so every tiny CPU still performs a write.
+
+The carry ripples through all eight nibbles in one EX cycle, and the zero reduction and flag return
+follow in the same cycle. This combined path decides whether the 10.4 ns clock holds, and it is the
+path that misses timing in the standalone 32-bit CPU run ([status](STATUS.md#physical)).
+
+This is the placement target for the physical flow. It is **not yet validated**: the staged
+LibreLane runs in `scripts/librelane/staged/RESULTS.md` use rectangular regions and state that they
+are not a U-shaped CPU proof. The U is therefore a design decision, not a measured layout.
 
 ## Target
 
