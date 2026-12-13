@@ -63,12 +63,9 @@ The brick link lets a 32-bit CPU sit above or below another one, so the carry, z
 ## U-shaped placement
 
 The four tiny CPUs sit in a U. CPU 0 holds bits 7:0, CPU 1 bits 15:8, CPU 2 bits 23:16 and CPU 3
-bits 31:24. The open side of the U faces the West side of the brick, toward the eFPGA and data SRAM.
-The eTPU is on the East side. The space between the CPUs is free for the wiring.
+bits 31:24. The space between the CPUs is free for the wiring.
 
 ```text
-                        open side (West)
-                        |
 +----------------------+                    +----------------------+
 |  tiny CPU 0          |<------ L1 -------->|  tiny CPU 1          |
 |  bits 7:0            |                    |  bits 15:8           |
@@ -82,8 +79,6 @@ The eTPU is on the East side. The space between the CPUs is free for the wiring.
 |  tiny CPU 3          |<------ L3 -------->|  tiny CPU 2          |
 |  bits 31:24          |                    |  bits 23:16          |
 +----------------------+                    +----------------------+
-                        |
-                        open side (West)
 ```
 
 The links join the neighbouring tiny CPUs at the byte boundaries:
