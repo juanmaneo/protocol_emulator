@@ -19,7 +19,8 @@ def config(name: str) -> v.PinConfig:
 
 
 def rtl(name: str) -> list[str]:
-    return v.rtl_signal_pins((v.ROOT / "rtl" / f"{name}.sv").read_text())
+    source = v.RTL_DIR / f"{name}.sv"
+    return v.rtl_signal_pins(source.read_text(encoding="utf-8"))
 
 
 class InventoryTests(unittest.TestCase):

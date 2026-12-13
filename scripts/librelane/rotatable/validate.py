@@ -18,6 +18,7 @@ CLIENT_IDS = (1, 2)
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
+RTL_DIR = ROOT / "systemverilog" / "rtl"
 VECTORS = {"N": (0, 1), "E": (1, 0), "S": (0, -1), "W": (-1, 0)}
 BRIDGE_ORDER = ("N", "E", "W", "S")  # RTL bridge indices 0..3
 # All angles here are CLOCKWISE. DEF N/E/S/W mean R0/R270/R180/R90.
@@ -435,7 +436,9 @@ def _validate_macro(
     lef: Path | None,
 ) -> str:
     """Check one macro's inventories/classes and return its summary."""
-    pins = rtl_signal_pins((ROOT / "rtl" / f"{macro}.sv").read_text())
+    pins = rtl_signal_pins(
+        (RTL_DIR / f"{macro}.sv").read_text(encoding="utf-8")
+    )
     config = PinConfig.parse((HERE / cfg).read_text())
     validate_classes(config.assign(pins), classes)
     if lef is not None:
@@ -468,7 +471,10 @@ def _run_checks(
         _emit(_validate_macro(macro, cfg, classes, lef))
     validate_rotations()
     _emit("Rotations: 4 bridge rows, 4 eTPU corners, 8 client endpoints PASS")
-    production = production_clients((ROOT / "systemverilog/rtl/br_etpu_grid.sv").read_text())
+    production_source = RTL_DIR / "br_etpu_grid.sv"
+    production = production_clients(
+        production_source.read_text(encoding="utf-8")
+    )
     mismatches = mapping_mismatches(production)
     _emit(
         f"Production mapping: {len(mismatches)}/8 endpoints differ; "
