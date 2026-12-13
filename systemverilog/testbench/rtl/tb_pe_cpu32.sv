@@ -92,8 +92,7 @@ module tb_pe_cpu32;
   string       program_name = "";
 
   task automatic fail(input string msg);
-    $display("FAIL %s: %s", program_name, msg);
-    errors++;
+    $fatal(1, "FAIL %s: %s", program_name, msg);
   endtask
 
   // Starts a program. Its image is all NOP until the words are emitted.
@@ -378,7 +377,7 @@ module tb_pe_cpu32;
     expect_pins(8'h00);
 
     if (errors == 0) $display("PASS");
-    else $display("FAIL: %0d errors", errors);
+    else $fatal(1, "FAIL: %0d errors", errors);
   endtask
 
   // Trace mode: loads the program and prints one trace line per cycle, with constant pins_in.

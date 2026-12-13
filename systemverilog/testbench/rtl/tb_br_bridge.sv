@@ -94,16 +94,14 @@ module tb_br_bridge;
     w = want;
     if (client_cfg) w[2:1] = {dut.efpga_busy, dut.efpga_rsp_bit};
     if (ext_out !== w) begin
-      $display("FAIL %s fabric: got %b want %b", what, ext_out, w);
-      errors++;
+      $fatal(1, "FAIL %s fabric: got %b want %b", what, ext_out, w);
     end
   endtask
 
   // The client's busy, as the fabric routes it to ext_out[2].
   task automatic check_busy(input string what, input logic want);
     if (ext_out[2] !== want) begin
-      $display("FAIL %s busy pin: got %b want %b", what, ext_out[2], want);
-      errors++;
+      $fatal(1, "FAIL %s busy pin: got %b want %b", what, ext_out[2], want);
     end
   endtask
 
@@ -116,18 +114,15 @@ module tb_br_bridge;
       input logic [1:0] want_client
   );
     if ({dut.arb_req_ready[3], req_ready} !== want_ready) begin
-      $display("FAIL %s grant: got %b want %b", what, {dut.arb_req_ready[3], req_ready},
+      $fatal(1, "FAIL %s grant: got %b want %b", what, {dut.arb_req_ready[3], req_ready},
                want_ready);
-      errors++;
     end
     if (snoop_valid !== want_snoop) begin
-      $display("FAIL %s snoop_valid: got %b want %b", what, snoop_valid, want_snoop);
-      errors++;
+      $fatal(1, "FAIL %s snoop_valid: got %b want %b", what, snoop_valid, want_snoop);
     end
     if (want_snoop && (snoop_addr !== want_addr || snoop_client !== want_client)) begin
-      $display("FAIL %s snoop: addr=%0d client=%0d want addr=%0d client=%0d", what,
+      $fatal(1, "FAIL %s snoop: addr=%0d client=%0d want addr=%0d client=%0d", what,
                snoop_addr, snoop_client, want_addr, want_client);
-      errors++;
     end
   endtask
 
@@ -138,12 +133,10 @@ module tb_br_bridge;
       input logic [15:0] want_data
   );
     if (rsp_valid !== want_valid) begin
-      $display("FAIL %s response tag: got %b want %b", what, rsp_valid, want_valid);
-      errors++;
+      $fatal(1, "FAIL %s response tag: got %b want %b", what, rsp_valid, want_valid);
     end
     if (check_data && rsp_data !== want_data) begin
-      $display("FAIL %s response data: got %h want %h", what, rsp_data, want_data);
-      errors++;
+      $fatal(1, "FAIL %s response data: got %h want %h", what, rsp_data, want_data);
     end
   endtask
 
@@ -202,14 +195,12 @@ module tb_br_bridge;
     latency = 1;
     while (rsp_valid[0] !== 1'b1 && latency < 10) begin
       if (req_ready[0] && want_grants != 0) begin
-        $display("FAIL %s: ready while a request is outstanding", what);
-        errors++;
+        $fatal(1, "FAIL %s: ready while a request is outstanding", what);
       end
       if (snoop_valid) begin
         snoops++;
         if (snoop_client !== 2'd0 || snoop_addr !== address) begin
-          $display("FAIL %s: snoop addr=%0d client=%0d", what, snoop_addr, snoop_client);
-          errors++;
+          $fatal(1, "FAIL %s: snoop addr=%0d client=%0d", what, snoop_addr, snoop_client);
         end
       end
       @(posedge clk);
@@ -219,20 +210,17 @@ module tb_br_bridge;
 
     check_response(what, 4'b0001, check_data, want_data);
     if (latency != want_latency) begin
-      $display("FAIL %s: latency got %0d want %0d", what, latency, want_latency);
-      errors++;
+      $fatal(1, "FAIL %s: latency got %0d want %0d", what, latency, want_latency);
     end
     if (snoops != (write_request ? 1 : 0)) begin
-      $display("FAIL %s: %0d snoops", what, snoops);
-      errors++;
+      $fatal(1, "FAIL %s: %0d snoops", what, snoops);
     end
     @(posedge clk);
     #1;
     check_response({what, " done"}, 4'b0000, 1'b0, '0);
     if (cpu_grants - grants_before != want_grants) begin
-      $display("FAIL %s: SRAM accesses got %0d want %0d", what, cpu_grants - grants_before,
+      $fatal(1, "FAIL %s: SRAM accesses got %0d want %0d", what, cpu_grants - grants_before,
                want_grants);
-      errors++;
     end
     check_fabric(what, fabric_want);
   endtask
@@ -308,8 +296,7 @@ module tb_br_bridge;
     ext_in[PIN_BIT] = 1'b0;
     ext_in[PIN_SHIFT] = 1'b0;
     if (prev !== want_prev) begin
-      $display("FAIL %s previous response: got %h want %h", what, prev, want_prev);
-      errors++;
+      $fatal(1, "FAIL %s previous response: got %h want %h", what, prev, want_prev);
     end
   endtask
 
@@ -540,7 +527,7 @@ module tb_br_bridge;
     efpga_shift("eFPGA response after reset", {1'b0, 6'd0, 16'h0000}, 16'h5A5A);
 
     if (errors == 0) $display("PASS");
-    else $display("FAIL: %0d errors", errors);
+    else $fatal(1, "FAIL: %0d errors", errors);
     $finish(0);
   end
 endmodule

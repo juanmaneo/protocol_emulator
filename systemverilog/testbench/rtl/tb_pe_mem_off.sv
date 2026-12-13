@@ -94,8 +94,7 @@ module tb_pe_mem_off;
   logic  trap_printed = 1'b0;
 
   task automatic fail(input string msg);
-    $display("FAIL %s: %s", program_name, msg);
-    errors++;
+    $fatal(1, "FAIL %s: %s", program_name, msg);
   endtask
 
   // The trap event is printed on the first edge that shows the trap.
@@ -149,11 +148,10 @@ module tb_pe_mem_off;
     // LDI r1, 5; then ST [0x10], r1 (sub-opcode 7, bit 11 set).
     run_program("st_off", 16'hC205, 16'hF910, "trap 01 F910");
     if (idle_checks == 0) begin
-      $display("FAIL: memory port never checked");
-      errors++;
+      $fatal(1, "FAIL: memory port never checked");
     end
     if (errors == 0) $display("PASS");
-    else $display("FAIL: %0d errors", errors);
+    else $fatal(1, "FAIL: %0d errors", errors);
     $finish(0);
   end
 endmodule

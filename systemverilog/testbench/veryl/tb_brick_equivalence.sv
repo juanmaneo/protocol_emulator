@@ -44,8 +44,7 @@ module tb_brick_equivalence;
 
   task automatic check(input bit ok, input string message);
     if (!ok) begin
-      $display("FAIL: cycle %0d: %s", cycle, message);
-      errors++;
+      $fatal(1, "FAIL: cycle %0d: %s", cycle, message);
     end
   endtask
 

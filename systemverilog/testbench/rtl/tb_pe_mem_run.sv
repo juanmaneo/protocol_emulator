@@ -230,8 +230,7 @@ module tb_pe_mem_run;
   int          mem_wait = 0;
 
   task automatic fail(input string msg);
-    $display("FAIL: %s", msg);
-    errors++;
+    $fatal(1, "FAIL: %s", msg);
   endtask
 
   // Reads the listing at path into prog. Words after the listing stay NOP.
@@ -353,8 +352,7 @@ module tb_pe_mem_run;
     string      hex_path;
     logic [7:0] pins_arg;
     if (!$value$plusargs("HEX=%s", hex_path)) begin
-      $display("FAIL: usage: +HEX=<file> [+CYCLES=<steps>] [+PINS=<hex>]");
-      $finish(0);
+      $fatal(1, "FAIL: usage: +HEX=<file> [+CYCLES=<steps>] [+PINS=<hex>]");
     end
     void'($value$plusargs("CYCLES=%d", cycles));
     pins_arg = 8'h00;
@@ -372,7 +370,7 @@ module tb_pe_mem_run;
       $fdisplay(STDERR, "protocol_emulator: illegal instruction 0x%s at pc 0x%s", hex(trap_word, 4),
                 hex(trap_pc, 2));
     if (errors == 0) $display("PASS");
-    else $display("FAIL: %0d errors", errors);
+    else $fatal(1, "FAIL: %0d errors", errors);
     $finish(0);
   end
 endmodule

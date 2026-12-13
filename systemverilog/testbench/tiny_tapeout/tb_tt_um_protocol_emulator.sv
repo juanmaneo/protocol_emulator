@@ -86,8 +86,7 @@ module tb_tt_um_protocol_emulator;
 
   task automatic check(input bit ok, input string what);
     if (!ok) begin
-      $display("FAIL: %s", what);
-      errors++;
+      $fatal(1, "FAIL: %s", what);
     end
   endtask
 

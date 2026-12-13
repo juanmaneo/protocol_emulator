@@ -165,33 +165,26 @@ module tb_etpu_single;
       prev_done = 1'b0;
     end else begin
       if (pending !== rsp_valid[PORT]) begin
-        $display("FAIL response tag: pending=%b rsp_valid=%b", pending, rsp_valid[PORT]);
-        errors++;
+        $fatal(1, "FAIL response tag: pending=%b rsp_valid=%b", pending, rsp_valid[PORT]);
       end
       if ((pending || in_flight) && p_req_valid) begin
-        $display("FAIL second request while a response is pending");
-        errors++;
+        $fatal(1, "FAIL second request while a response is pending");
       end
       if (stalled && (p_req_valid !== 1'b1 || p_req_write !== held_write ||
                       p_req_addr !== held_addr || p_req_wdata !== held_wdata)) begin
-        $display("FAIL stalled request changed");
-        errors++;
+        $fatal(1, "FAIL stalled request changed");
       end
       if (p_req_valid && !busy) begin
-        $display("FAIL request while idle");
-        errors++;
+        $fatal(1, "FAIL request while idle");
       end
       if (op != 2'd0 && !busy) begin
-        $display("FAIL eTPU operation while idle");
-        errors++;
+        $fatal(1, "FAIL eTPU operation while idle");
       end
       if ((op == 2'd0 || op == 2'd3) && op_data !== 16'd0) begin
-        $display("FAIL nonzero op_data %h with op %0d", op_data, op);
-        errors++;
+        $fatal(1, "FAIL nonzero op_data %h with op %0d", op_data, op);
       end
       if (done && (prev_done || busy)) begin
-        $display("FAIL done is not a single idle-cycle pulse");
-        errors++;
+        $fatal(1, "FAIL done is not a single idle-cycle pulse");
       end
 
       if (op != 2'd0 && op_count < 128) begin
@@ -240,8 +233,7 @@ module tb_etpu_single;
     @(posedge clk);
     #1;
     if (rsp_valid[0] !== 1'b1) begin
-      $display("FAIL testbench client response missing");
-      errors++;
+      $fatal(1, "FAIL testbench client response missing");
     end
     rdata = rsp_data;
   endtask
@@ -283,8 +275,7 @@ module tb_etpu_single;
       cycles++;
     end
     if (done_count == 0) begin
-      $display("FAIL %s: timeout waiting for done", what);
-      errors++;
+      $fatal(1, "FAIL %s: timeout waiting for done", what);
     end
   endtask
 
@@ -325,49 +316,40 @@ module tb_etpu_single;
     clear_logs();
     pulse_start(base, saddr, count, raddr);
     if (busy !== 1'b1) begin
-      $display("FAIL %s: busy did not rise", what);
-      errors++;
+      $fatal(1, "FAIL %s: busy did not rise", what);
     end
     wait_done(what);
     if (busy !== 1'b0) begin
-      $display("FAIL %s: busy high after done", what);
-      errors++;
+      $fatal(1, "FAIL %s: busy high after done", what);
     end
 
     if (op_count != int'(count) + 4) begin
-      $display("FAIL %s: %0d eTPU operations, want %0d", what, op_count, int'(count) + 4);
-      errors++;
+      $fatal(1, "FAIL %s: %0d eTPU operations, want %0d", what, op_count, int'(count) + 4);
     end else begin
       if (op_log[0] !== {2'd1, w0} || op_log[1] !== {2'd1, w1}) begin
-        $display("FAIL %s: LOAD operations %h %h", what, op_log[0], op_log[1]);
-        errors++;
+        $fatal(1, "FAIL %s: LOAD operations %h %h", what, op_log[0], op_log[1]);
       end
       for (int i = 0; i < int'(count); i++) begin
         if (op_log[i + 2] !== {2'd2, job_words[i]}) begin
-          $display("FAIL %s: STREAM %0d is %h", what, i, op_log[i + 2]);
-          errors++;
+          $fatal(1, "FAIL %s: STREAM %0d is %h", what, i, op_log[i + 2]);
         end
       end
       if (op_log[count + 2] !== {2'd3, 16'd0} || op_log[count + 3] !== {2'd3, 16'd0}) begin
-        $display("FAIL %s: READ operations", what);
-        errors++;
+        $fatal(1, "FAIL %s: READ operations", what);
       end
     end
 
     if (out_count != 2 || out_log[0] !== expect_result[0] || out_log[1] !== expect_result[1]) begin
-      $display("FAIL %s: eTPU outputs count=%0d %h %h want %h %h", what, out_count, out_log[0],
+      $fatal(1, "FAIL %s: eTPU outputs count=%0d %h %h want %h %h", what, out_count, out_log[0],
                out_log[1], expect_result[0], expect_result[1]);
-      errors++;
     end
 
     if (wr_count != 4) begin
-      $display("FAIL %s: %0d writes, want 4", what, wr_count);
-      errors++;
+      $fatal(1, "FAIL %s: %0d writes, want 4", what, wr_count);
     end else begin
       for (int i = 0; i < 4; i++) begin
         if (wr_log[i] !== {raddr + 6'(i), expect_half[i]}) begin
-          $display("FAIL %s: write %0d is %h", what, i, wr_log[i]);
-          errors++;
+          $fatal(1, "FAIL %s: write %0d is %h", what, i, wr_log[i]);
         end
       end
     end
@@ -376,8 +358,7 @@ module tb_etpu_single;
       a = raddr + 6'(i);
       sram_read(a, word);
       if (word !== expect_half[i]) begin
-        $display("FAIL %s: SRAM[%0d]=%h want %h", what, a, word, expect_half[i]);
-        errors++;
+        $fatal(1, "FAIL %s: SRAM[%0d]=%h want %h", what, a, word, expect_half[i]);
       end
     end
   endtask
@@ -394,8 +375,7 @@ module tb_etpu_single;
     repeat (2) @(posedge clk);
     #1;
     if (busy !== 1'b0 || done !== 1'b0 || p_req_valid !== 1'b0 || op !== 2'd0) begin
-      $display("FAIL outputs during reset");
-      errors++;
+      $fatal(1, "FAIL outputs during reset");
     end
     rst_n = 1'b1;
     idle_cycles(1);
@@ -412,8 +392,7 @@ module tb_etpu_single;
     stall_count = 0;
     run_job("contended", 6'd2, 6'd10, 6'd6, 6'd36, 16'h7F7F, 16'h0180);
     if (stall_count == 0) begin
-      $display("FAIL contended: the arbiter never stalled etpu_port");
-      errors++;
+      $fatal(1, "FAIL contended: the arbiter never stalled etpu_port");
     end
 
     // Zero-length stream with a base address that wraps from 63 to 0.
@@ -441,14 +420,12 @@ module tb_etpu_single;
     join
     idle_cycles(20);
     if (busy !== 1'b0 || done_count != 1) begin
-      $display("FAIL start while busy retriggered: busy=%b done_count=%0d", busy, done_count);
-      errors++;
+      $fatal(1, "FAIL start while busy retriggered: busy=%b done_count=%0d", busy, done_count);
     end
     for (int i = 0; i < 4; i++) begin
       sram_read(6'd44 + 6'(i), word);
       if (word !== 16'hBEEF) begin
-        $display("FAIL start while busy overwrote SRAM[%0d]", 44 + i);
-        errors++;
+        $fatal(1, "FAIL start while busy overwrote SRAM[%0d]", 44 + i);
       end
     end
 
@@ -462,8 +439,7 @@ module tb_etpu_single;
     wait_done("held start");
     idle_cycles(30);
     if (busy !== 1'b0 || done_count != 1) begin
-      $display("FAIL held start retriggered: busy=%b done_count=%0d", busy, done_count);
-      errors++;
+      $fatal(1, "FAIL held start retriggered: busy=%b done_count=%0d", busy, done_count);
     end
     start = 1'b0;
 
@@ -474,14 +450,12 @@ module tb_etpu_single;
     rst_n = 1'b0;
     idle_cycles(1);
     if (busy !== 1'b0 || done !== 1'b0 || p_req_valid !== 1'b0 || op !== 2'd0) begin
-      $display("FAIL outputs after mid-job reset");
-      errors++;
+      $fatal(1, "FAIL outputs after mid-job reset");
     end
     rst_n = 1'b1;
     idle_cycles(5);
     if (busy !== 1'b0) begin
-      $display("FAIL busy after mid-job reset");
-      errors++;
+      $fatal(1, "FAIL busy after mid-job reset");
     end
     job_words[0] = 16'h0403;
     job_words[1] = 16'h0605;
@@ -489,7 +463,7 @@ module tb_etpu_single;
     run_job("after reset", 6'd16, 6'd18, 6'd2, 6'd62, 16'h0102, 16'h0201);
 
     if (errors == 0) $display("PASS");
-    else $display("FAIL: %0d errors", errors);
+    else $fatal(1, "FAIL: %0d errors", errors);
     $finish;
   end
 endmodule

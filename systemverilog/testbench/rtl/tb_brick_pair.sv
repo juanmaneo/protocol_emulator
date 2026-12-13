@@ -200,8 +200,7 @@ module tb_brick_pair;
 
   // Records a failed check. The run then prints FAIL lines and no PASS line.
   task automatic fail(input string msg);
-    if (errors < MAX_ERRORS_SHOWN) $display("FAIL %s: %s", program_name, msg);
-    errors++;
+    if (errors < MAX_ERRORS_SHOWN) $fatal(1, "FAIL %s: %s", program_name, msg);
   endtask
 
   // Starts a program. Its image is all NOP until the words are emitted.
@@ -397,7 +396,7 @@ module tb_brick_pair;
     if (errors == 0) begin
       $display("PASS");
     end else begin
-      $display("FAIL: %0d check(s) failed", errors);
+      $fatal(1, "FAIL: %0d check(s) failed", errors);
     end
     $finish;
   end

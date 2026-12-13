@@ -207,48 +207,40 @@ module tb_br_etpu_grid;
     rv = mon_pt_rsp_valid[flat];
 
     if (pending_port[flat] !== rv) begin
-      $display("FAIL eTPU %0d port %0d response tag: pending=%b rsp_valid=%b", k,
+      $fatal(1, "FAIL eTPU %0d port %0d response tag: pending=%b rsp_valid=%b", k,
                flat % 2, pending_port[flat], rv);
-      errors++;
     end
     if ((pending_port[flat] || in_flight_port[flat]) && v) begin
-      $display("FAIL eTPU %0d port %0d requested with a response pending", k, flat % 2);
-      errors++;
+      $fatal(1, "FAIL eTPU %0d port %0d requested with a response pending", k, flat % 2);
     end
     if (stalled_port[flat] && (v !== 1'b1 || w !== held_write[flat] ||
                                a !== held_addr[flat] || d !== held_wdata[flat])) begin
-      $display("FAIL eTPU %0d port %0d changed a stalled request", k, flat % 2);
-      errors++;
+      $fatal(1, "FAIL eTPU %0d port %0d changed a stalled request", k, flat % 2);
     end
     if ((v || ((flat % 2 == (job_sel[k] ? 1 : 0)) && mon_op[k] != 2'd0)) &&
         !etpu_busy[k]) begin
-      $display("FAIL eTPU %0d request or operation while idle", k);
-      errors++;
+      $fatal(1, "FAIL eTPU %0d request or operation while idle", k);
     end
     if (v && !rdy && (flat % 2 == (job_sel[k] ? 1 : 0))) stall_count[k]++;
 
     if (v && rdy) begin
       if (flat % 2 != (job_sel[k] ? 1 : 0)) begin
-        $display("FAIL eTPU %0d used unselected port %0d", k, flat % 2);
-        errors++;
+        $fatal(1, "FAIL eTPU %0d used unselected port %0d", k, flat % 2);
       end
       if (w) begin
         want_addr = job_raddr[k] + 6'(wr_count[k]);
         if (wr_count[k] >= 4) begin
-          $display("FAIL eTPU %0d extra write to %0d", k, a);
-          errors++;
+          $fatal(1, "FAIL eTPU %0d extra write to %0d", k, a);
         end else if (a !== want_addr || d !== exp_half[k][wr_count[k]]) begin
-          $display("FAIL eTPU %0d write %0d: addr/data %0d/%h want %0d/%h", k,
+          $fatal(1, "FAIL eTPU %0d write %0d: addr/data %0d/%h want %0d/%h", k,
                    wr_count[k], a, d, want_addr, exp_half[k][wr_count[k]]);
-          errors++;
         end
         if (snoop_valid[job_bridge[k]] !== 1'b1 ||
             snoop_addr[job_bridge[k]] !== a ||
             snoop_client[job_bridge[k]] !== 2'(job_client[k])) begin
-          $display("FAIL eTPU %0d write snoop: bridge=%0d valid=%b addr=%0d client=%0d want client=%0d",
+          $fatal(1, "FAIL eTPU %0d write snoop: bridge=%0d valid=%b addr=%0d client=%0d want client=%0d",
                    k, job_bridge[k], snoop_valid[job_bridge[k]],
                    snoop_addr[job_bridge[k]], snoop_client[job_bridge[k]], job_client[k]);
-          errors++;
         end
         mem_old[job_bridge[k]][a] = mem[job_bridge[k]][a];
         mem[job_bridge[k]][a] = d;
@@ -258,8 +250,7 @@ module tb_br_etpu_grid;
         if (rd_count[k] < 2) want_addr = job_base[k] + 6'(rd_count[k]);
         else want_addr = job_saddr[k] + 6'(rd_count[k] - 2);
         if (rd_count[k] >= int'(job_count[k]) + 2 || a !== want_addr) begin
-          $display("FAIL eTPU %0d read %0d from %0d want %0d", k, rd_count[k], a, want_addr);
-          errors++;
+          $fatal(1, "FAIL eTPU %0d read %0d from %0d want %0d", k, rd_count[k], a, want_addr);
         end
         rd_count[k]++;
       end
@@ -290,22 +281,18 @@ module tb_br_etpu_grid;
       end
     end else begin
       if (ext_out !== '0) begin
-        $display("FAIL unconfigured fabric drives ext_out=%h", ext_out);
-        errors++;
+        $fatal(1, "FAIL unconfigured fabric drives ext_out=%h", ext_out);
       end
       for (int b = 0; b < 4; b++) begin
         if ((mon_bridge_rsp_tags[b] & (mon_bridge_rsp_tags[b] - 4'd1)) !== 4'd0) begin
-          $display("FAIL bridge %0d has multiple response tags %b", b, mon_bridge_rsp_tags[b]);
-          errors++;
+          $fatal(1, "FAIL bridge %0d has multiple response tags %b", b, mon_bridge_rsp_tags[b]);
         end
         if ((mon_bridge_arb_rsp[b] & (mon_bridge_arb_rsp[b] - 4'd1)) !== 4'd0) begin
-          $display("FAIL bridge %0d has multiple arbiter response tags %b", b,
+          $fatal(1, "FAIL bridge %0d has multiple arbiter response tags %b", b,
                    mon_bridge_arb_rsp[b]);
-          errors++;
         end
         if (mon_efpga_rsp_tag[b] !== 1'b0 || mon_efpga_arb_rsp_tag[b] !== 1'b0) begin
-          $display("FAIL bridge %0d unconfigured eFPGA client responded", b);
-          errors++;
+          $fatal(1, "FAIL bridge %0d unconfigured eFPGA client responded", b);
         end
         if (mon_cache_arb_cpu_rsp[b] && snoop_valid[b] && snoop_client[b] != 2'd0 &&
             snoop_addr[b] == mon_cache_pending_addr[b]) begin
@@ -318,16 +305,14 @@ module tb_br_etpu_grid;
         prev_cache_read_grant[b] = mon_cache_read_grant[b];
         if (rsp_valid[b]) begin
           if (cpu_outstanding[b] != 1) begin
-            $display("FAIL bridge %0d CPU response with %0d requests outstanding", b,
+            $fatal(1, "FAIL bridge %0d CPU response with %0d requests outstanding", b,
                      cpu_outstanding[b]);
-            errors++;
           end
           cpu_outstanding[b] = 0;
         end
         if (req_valid[b] && req_ready[b]) begin
           if (cpu_outstanding[b] != 0) begin
-            $display("FAIL bridge %0d CPU request accepted while one is outstanding", b);
-            errors++;
+            $fatal(1, "FAIL bridge %0d CPU request accepted while one is outstanding", b);
           end
           cpu_outstanding[b] = 1;
         end
@@ -335,8 +320,7 @@ module tb_br_etpu_grid;
       for (int f = 0; f < 8; f++) monitor_port(f);
       for (int k = 0; k < 4; k++) begin
         if (etpu_done[k] && (prev_done[k] || etpu_busy[k])) begin
-          $display("FAIL eTPU %0d done is not a single idle-cycle pulse", k);
-          errors++;
+          $fatal(1, "FAIL eTPU %0d done is not a single idle-cycle pulse", k);
         end
         if (etpu_done[k]) begin
           done_count[k]++;
@@ -353,20 +337,17 @@ module tb_br_etpu_grid;
         // The answer is checked first: a READ may be sampled on the edge its predecessor's out_valid is.
         if (mon_out_valid[k]) begin
           if (!read_pending[k]) begin
-            $display("FAIL eTPU %0d out_valid without a READ", k);
-            errors++;
+            $fatal(1, "FAIL eTPU %0d out_valid without a READ", k);
           end
           if (cycle - read_issue_edge[k] != ETPU_READ_LAT) begin
-            $display("FAIL eTPU %0d READ latency: %0d cycles, want %0d", k,
+            $fatal(1, "FAIL eTPU %0d READ latency: %0d cycles, want %0d", k,
                      cycle - read_issue_edge[k], ETPU_READ_LAT);
-            errors++;
           end
           read_pending[k] = 1'b0;
         end
         if (mon_op[k] == 2'd3) begin
           if (read_pending[k]) begin
-            $display("FAIL eTPU %0d READ issued before the previous out_valid", k);
-            errors++;
+            $fatal(1, "FAIL eTPU %0d READ issued before the previous out_valid", k);
           end
           read_pending[k] = 1'b1;
           read_issue_edge[k] = cycle;
@@ -408,9 +389,8 @@ module tb_br_etpu_grid;
       latency++;
     end
     if (rsp_valid[b] !== 1'b1) begin
-      $display("FAIL bridge %0d CPU response missing for %s of %0d", b,
+      $fatal(1, "FAIL bridge %0d CPU response missing for %s of %0d", b,
                write ? "write" : "read", addr);
-      errors++;
     end
     rdata = rsp_data[b];
     cpu_ops[b]++;
@@ -432,14 +412,12 @@ module tb_br_etpu_grid;
     if (w_edge[b][addr] >= accept_edge - 1) begin
       race_reads[b]++;
       if (word !== mem[b][addr] && word !== mem_old[b][addr]) begin
-        $display("FAIL %s bridge %0d read SRAM[%0d]=%h during write, want %h or %h",
+        $fatal(1, "FAIL %s bridge %0d read SRAM[%0d]=%h during write, want %h or %h",
                  what, b, addr, word, mem_old[b][addr], mem[b][addr]);
-        errors++;
       end
     end else if (word !== mem[b][addr]) begin
-      $display("FAIL %s bridge %0d read SRAM[%0d]=%h want %h", what, b, addr, word,
+      $fatal(1, "FAIL %s bridge %0d read SRAM[%0d]=%h want %h", what, b, addr, word,
                mem[b][addr]);
-      errors++;
     end
   endtask
 
@@ -534,8 +512,7 @@ module tb_br_etpu_grid;
       if (mask[k]) begin
         start_edge[k] = cycle;
         if (etpu_busy[k] !== 1'b1) begin
-          $display("FAIL eTPU %0d busy did not rise", k);
-          errors++;
+          $fatal(1, "FAIL eTPU %0d busy did not rise", k);
         end
       end
     end
@@ -553,8 +530,7 @@ module tb_br_etpu_grid;
     end
     for (int k = 0; k < 4; k++) begin
       if (mask[k] && done_count[k] == 0) begin
-        $display("FAIL %s: eTPU %0d timeout waiting for done", what, k);
-        errors++;
+        $fatal(1, "FAIL %s: eTPU %0d timeout waiting for done", what, k);
       end
     end
   endtask
@@ -580,50 +556,42 @@ module tb_br_etpu_grid;
     int b;
     b = job_bridge[k];
     if (done_count[k] != 1 || etpu_busy[k] !== 1'b0) begin
-      $display("FAIL %s: eTPU %0d done_count=%0d busy=%b", what, k, done_count[k],
+      $fatal(1, "FAIL %s: eTPU %0d done_count=%0d busy=%b", what, k, done_count[k],
                etpu_busy[k]);
-      errors++;
     end
     if (op_count[k] != int'(job_count[k]) + 4) begin
-      $display("FAIL %s: eTPU %0d ran %0d operations, want %0d", what, k, op_count[k],
+      $fatal(1, "FAIL %s: eTPU %0d ran %0d operations, want %0d", what, k, op_count[k],
                int'(job_count[k]) + 4);
-      errors++;
     end else begin
       if (op_log[k][0] !== {2'd1, job_w[k][0]} || op_log[k][1] !== {2'd1, job_w[k][1]}) begin
-        $display("FAIL %s: eTPU %0d LOAD operations %h %h", what, k,
+        $fatal(1, "FAIL %s: eTPU %0d LOAD operations %h %h", what, k,
                  op_log[k][0], op_log[k][1]);
-        errors++;
       end
       for (int j = 0; j < int'(job_count[k]); j++) begin
         if (op_log[k][j+2] !== {2'd2, job_words[k][j]}) begin
-          $display("FAIL %s: eTPU %0d STREAM %0d is %h", what, k, j, op_log[k][j+2]);
-          errors++;
+          $fatal(1, "FAIL %s: eTPU %0d STREAM %0d is %h", what, k, j, op_log[k][j+2]);
         end
       end
       if (op_log[k][job_count[k]+2] !== {2'd3, 16'd0} ||
           op_log[k][job_count[k]+3] !== {2'd3, 16'd0}) begin
-        $display("FAIL %s: eTPU %0d READ operations", what, k);
-        errors++;
+        $fatal(1, "FAIL %s: eTPU %0d READ operations", what, k);
       end
     end
     if (out_count[k] != 2 || out_log[k][0] !== exp_result[k][0] ||
         out_log[k][1] !== exp_result[k][1]) begin
-      $display("FAIL %s: eTPU %0d outputs count=%0d %h %h want %h %h", what, k,
+      $fatal(1, "FAIL %s: eTPU %0d outputs count=%0d %h %h want %h %h", what, k,
                out_count[k], out_log[k][0], out_log[k][1], exp_result[k][0], exp_result[k][1]);
-      errors++;
     end
     if (rd_count[k] != int'(job_count[k]) + 2 || wr_count[k] != 4) begin
-      $display("FAIL %s: eTPU %0d made %0d reads and %0d writes", what, k, rd_count[k],
+      $fatal(1, "FAIL %s: eTPU %0d made %0d reads and %0d writes", what, k, rd_count[k],
                wr_count[k]);
-      errors++;
     end
     for (int j = 0; j < 4; j++) begin
       a = job_raddr[k] + 6'(j);
       cpu_access(b, 1'b0, a, '0, word, latency, accept_edge);
       if (word !== exp_half[k][j]) begin
-        $display("FAIL %s: eTPU %0d result SRAM[%0d]=%h want %h", what, k, a, word,
+        $fatal(1, "FAIL %s: eTPU %0d result SRAM[%0d]=%h want %h", what, k, a, word,
                  exp_half[k][j]);
-        errors++;
       end
     end
   endtask
@@ -719,14 +687,12 @@ module tb_br_etpu_grid;
     #1;
     if (etpu_busy !== 4'b0000 || etpu_done !== 4'b0000 || req_ready !== 4'b0000 ||
         rsp_valid !== 4'b0000) begin
-      $display("FAIL outputs during reset");
-      errors++;
+      $fatal(1, "FAIL outputs during reset");
     end
     rst_n = 1'b1;
     idle_cycles(1);
     if (ext_out !== '0) begin
-      $display("FAIL unconfigured fabric drives ext_out=%h", ext_out);
-      errors++;
+      $fatal(1, "FAIL unconfigured fabric drives ext_out=%h", ext_out);
     end
 
     // Initialize every word in every bridge, then verify it through that bridge's CPU/cache.
@@ -751,10 +717,9 @@ module tb_br_etpu_grid;
         report("solo", i);
         if (job_cycles(i) != job_cycles_expected(int'(job_count[i])) ||
             stall_count[i] != 0) begin
-          $display("FAIL solo eTPU %0d sel=%0d: %0d cycles, %0d stalls, want %0d and 0",
+          $fatal(1, "FAIL solo eTPU %0d sel=%0d: %0d cycles, %0d stalls, want %0d and 0",
                    i, sel_loop, job_cycles(i), stall_count[i],
                    job_cycles_expected(int'(job_count[i])));
-          errors++;
         end
         check_job("solo", i);
       end
@@ -804,13 +769,11 @@ module tb_br_etpu_grid;
     for (int i = 0; i < 4; i++) begin
       report("with CPU traffic", i);
       if (stall_count[i] == 0) begin
-        $display("FAIL with CPU traffic: eTPU %0d was never stalled", i);
-        errors++;
+        $fatal(1, "FAIL with CPU traffic: eTPU %0d was never stalled", i);
       end
       if (cpu_ops[i] - ops_before < 8) begin
-        $display("FAIL with CPU traffic: bridge %0d had only %0d CPU accesses", i,
+        $fatal(1, "FAIL with CPU traffic: bridge %0d had only %0d CPU accesses", i,
                  cpu_ops[i] - ops_before);
-        errors++;
       end
       check_job("with CPU traffic", i);
     end
@@ -828,28 +791,24 @@ module tb_br_etpu_grid;
         cpu_read_check(b, "coherence fill", r + 6'd1, latency);
         cpu_read_check(b, "coherence hit", r, latency);
         if (latency != 2) begin
-          $display("FAIL coherence: eTPU %0d sel=%0d first word hit latency %0d", i,
+          $fatal(1, "FAIL coherence: eTPU %0d sel=%0d first word hit latency %0d", i,
                    sel_loop, latency);
-          errors++;
         end
         cpu_read_check(b, "coherence hit", r + 6'd1, latency);
         if (latency != 2) begin
-          $display("FAIL coherence: eTPU %0d sel=%0d second word hit latency %0d", i,
+          $fatal(1, "FAIL coherence: eTPU %0d sel=%0d second word hit latency %0d", i,
                    sel_loop, latency);
-          errors++;
         end
         start_jobs(4'(1 << i));
         wait_jobs("coherence", 4'(1 << i));
         for (int j = 0; j < 2; j++) begin
           cpu_read_check(b, "coherence after job", r + 6'(j), latency);
           if (latency != 3) begin
-            $display("FAIL coherence: eTPU %0d sel=%0d result %0d latency %0d want 3 (miss)", i,
+            $fatal(1, "FAIL coherence: eTPU %0d sel=%0d result %0d latency %0d want 3 (miss)", i,
                      sel_loop, r + j, latency);
-            errors++;
           end
           if (mem[b][r+6'(j)] !== exp_half[i][j]) begin
-            $display("FAIL coherence: eTPU %0d result word %0d not written", i, r + j);
-            errors++;
+            $fatal(1, "FAIL coherence: eTPU %0d result word %0d not written", i, r + j);
           end
         end
         check_job("coherence", i);
@@ -893,9 +852,8 @@ module tb_br_etpu_grid;
     for (int bridge = 0; bridge < 4; bridge++) begin
       if (race_reads[bridge] == 0 || grant1_discards[bridge] == 0 ||
           refill_discards[bridge] == 0) begin
-        $display("FAIL race bridge %0d: %0d race reads, %0d dropped at grant+1, %0d at grant+2",
+        $fatal(1, "FAIL race bridge %0d: %0d race reads, %0d dropped at grant+1, %0d at grant+2",
                  bridge, race_reads[bridge], grant1_discards[bridge], refill_discards[bridge]);
-        errors++;
       end
       if ($test$plusargs("VERBOSE"))
         $display("INFO race bridge %0d: %0d race reads, %0d dropped at grant+1, %0d at grant+2",

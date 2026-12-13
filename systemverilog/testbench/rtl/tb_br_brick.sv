@@ -139,10 +139,7 @@ module tb_br_brick;
   endfunction
 
   task automatic check(input bit ok, input string message);
-    if (!ok) begin
-      $display("FAIL: %s", message);
-      errors = errors + 1;
-    end
+    if (!ok) $fatal(1, "FAIL: %s", message);
   endtask
 
   task automatic reset_and_load;
@@ -226,7 +223,7 @@ module tb_br_brick;
     if (errors == 0) begin
       $display("PASS");
     end else begin
-      $display("FAIL: %0d check(s) failed", errors);
+      $fatal(1, "FAIL: %0d check(s) failed", errors);
     end
     $finish;
   end

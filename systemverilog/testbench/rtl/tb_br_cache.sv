@@ -122,8 +122,7 @@ module tb_br_cache;
     @(posedge clk);
     #1;
     if (arb_req_ready[3:2] != 2'b00 || arb_rsp_valid[3:2] != 2'b00) begin
-      $display("FAIL idle arbiter clients saw activity");
-      errors++;
+      $fatal(1, "FAIL idle arbiter clients saw activity");
     end
   endtask
 
@@ -150,8 +149,7 @@ module tb_br_cache;
     req_wdata = data;
     #1;
     if (!req_ready) begin
-      $display("FAIL %s: cache not ready", what);
-      errors++;
+      $fatal(1, "FAIL %s: cache not ready", what);
     end
     step();
     req_valid = 1'b0;
@@ -160,35 +158,29 @@ module tb_br_cache;
     latency = 1;
     while (!rsp_valid && latency < 10) begin
       if (req_ready && want_grants != 0) begin
-        $display("FAIL %s: ready while a request is outstanding", what);
-        errors++;
+        $fatal(1, "FAIL %s: ready while a request is outstanding", what);
       end
       step();
       latency++;
     end
 
     if (!rsp_valid) begin
-      $display("FAIL %s: response timeout", what);
-      errors++;
+      $fatal(1, "FAIL %s: response timeout", what);
     end else begin
       if (check_data && rsp_data !== want_data) begin
-        $display("FAIL %s: data got %h want %h", what, rsp_data, want_data);
-        errors++;
+        $fatal(1, "FAIL %s: data got %h want %h", what, rsp_data, want_data);
       end
       if (latency != want_latency) begin
-        $display("FAIL %s: latency got %0d want %0d", what, latency, want_latency);
-        errors++;
+        $fatal(1, "FAIL %s: latency got %0d want %0d", what, latency, want_latency);
       end
     end
     step();
     if (rsp_valid) begin
-      $display("FAIL %s: response held longer than one cycle", what);
-      errors++;
+      $fatal(1, "FAIL %s: response held longer than one cycle", what);
     end
     if (cache_grants - grants_before != want_grants) begin
-      $display("FAIL %s: SRAM accesses got %0d want %0d", what,
+      $fatal(1, "FAIL %s: SRAM accesses got %0d want %0d", what,
                cache_grants - grants_before, want_grants);
-      errors++;
     end
   endtask
 
@@ -208,23 +200,19 @@ module tb_br_cache;
     c1_wdata = data;
     #1;
     if (!arb_req_ready[1]) begin
-      $display("FAIL %s: other client not granted", what);
-      errors++;
+      $fatal(1, "FAIL %s: other client not granted", what);
     end
     if (write_request && !(snoop_valid && snoop_addr == address && snoop_client == 2'd1)) begin
-      $display("FAIL %s: missing snoop broadcast", what);
-      errors++;
+      $fatal(1, "FAIL %s: missing snoop broadcast", what);
     end
     step();
     c1_valid = 1'b0;
     c1_write = 1'b0;
     step();
     if (!arb_rsp_valid[1]) begin
-      $display("FAIL %s: missing response", what);
-      errors++;
+      $fatal(1, "FAIL %s: missing response", what);
     end else if (check_data && arb_rsp_data !== want_data) begin
-      $display("FAIL %s: data got %h want %h", what, arb_rsp_data, want_data);
-      errors++;
+      $fatal(1, "FAIL %s: data got %h want %h", what, arb_rsp_data, want_data);
     end
     step();
   endtask
@@ -254,19 +242,15 @@ module tb_br_cache;
       c1_wdata = foreign_data;
       #1;
       if (t == 0 && !req_ready) begin
-        $display("FAIL %s: cache not ready", what);
-        errors++;
+        $fatal(1, "FAIL %s: cache not ready", what);
       end
       if (t == foreign_at && !arb_req_ready[1]) begin
-        $display("FAIL %s: foreign write not granted", what);
-        errors++;
+        $fatal(1, "FAIL %s: foreign write not granted", what);
       end
       if (rsp_valid !== (t == want_latency)) begin
-        $display("FAIL %s: response in cycle %0d is %b", what, t, rsp_valid);
-        errors++;
+        $fatal(1, "FAIL %s: response in cycle %0d is %b", what, t, rsp_valid);
       end else if (t == want_latency && rsp_data !== want_data) begin
-        $display("FAIL %s: data got %h want %h", what, rsp_data, want_data);
-        errors++;
+        $fatal(1, "FAIL %s: data got %h want %h", what, rsp_data, want_data);
       end
       step();
     end
@@ -279,8 +263,7 @@ module tb_br_cache;
     step();
     step();
     if (req_ready || rsp_valid || cache_arb_valid) begin
-      $display("FAIL reset: cache outputs active");
-      errors++;
+      $fatal(1, "FAIL reset: cache outputs active");
     end
     rst_n = 1'b1;
     #1;
@@ -374,31 +357,26 @@ module tb_br_cache;
     req_addr = 6'd12;
     #1;
     if (!req_ready) begin
-      $display("FAIL back-to-back: first hit not ready");
-      errors++;
+      $fatal(1, "FAIL back-to-back: first hit not ready");
     end
     step();
     req_addr = 6'd5;
     #1;
     if (!req_ready) begin
-      $display("FAIL back-to-back: second hit not ready");
-      errors++;
+      $fatal(1, "FAIL back-to-back: second hit not ready");
     end
     step();
     req_valid = 1'b0;
     if (!rsp_valid || rsp_data !== 16'hBBBB) begin
-      $display("FAIL back-to-back: first response %b %h", rsp_valid, rsp_data);
-      errors++;
+      $fatal(1, "FAIL back-to-back: first response %b %h", rsp_valid, rsp_data);
     end
     step();
     if (!rsp_valid || rsp_data !== 16'hBEEF) begin
-      $display("FAIL back-to-back: second response %b %h", rsp_valid, rsp_data);
-      errors++;
+      $fatal(1, "FAIL back-to-back: second response %b %h", rsp_valid, rsp_data);
     end
     step();
     if (rsp_valid) begin
-      $display("FAIL back-to-back: extra response");
-      errors++;
+      $fatal(1, "FAIL back-to-back: extra response");
     end
 
     // A hit accepted in cycle c and a miss accepted in cycle c+1 respond in cycles c+2 and c+4.
@@ -411,18 +389,15 @@ module tb_br_cache;
     step();
     req_valid = 1'b0;
     if (!rsp_valid || rsp_data !== 16'hBBBB) begin
-      $display("FAIL hit then miss: hit response %b %h", rsp_valid, rsp_data);
-      errors++;
+      $fatal(1, "FAIL hit then miss: hit response %b %h", rsp_valid, rsp_data);
     end
     step();
     if (rsp_valid) begin
-      $display("FAIL hit then miss: response one cycle early");
-      errors++;
+      $fatal(1, "FAIL hit then miss: response one cycle early");
     end
     step();
     if (!rsp_valid || rsp_data !== 16'h1313) begin
-      $display("FAIL hit then miss: miss response %b %h", rsp_valid, rsp_data);
-      errors++;
+      $fatal(1, "FAIL hit then miss: miss response %b %h", rsp_valid, rsp_data);
     end
     step();
     cache_access("read hit 13 after miss", 1'b0, 6'd13, '0, 1'b1, 16'h1313, 2, 0);
@@ -435,7 +410,7 @@ module tb_br_cache;
     cache_access("read miss after reset", 1'b0, 6'd12, '0, 1'b1, 16'hBBBB, 3, 1);
 
     if (errors == 0) $display("PASS");
-    else $display("FAIL: %0d errors", errors);
+    else $fatal(1, "FAIL: %0d errors", errors);
     $finish;
   end
 endmodule

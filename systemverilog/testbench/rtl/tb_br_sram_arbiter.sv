@@ -63,14 +63,12 @@ module tb_br_sram_arbiter;
       input logic [15:0] want_wdata
   );
     if (req_ready !== want_ready) begin
-      $display("FAIL %s grant: got %b want %b", what, req_ready, want_ready);
-      errors++;
+      $fatal(1, "FAIL %s grant: got %b want %b", what, req_ready, want_ready);
     end
     if (sram_ce !== want_ce || sram_we !== want_we ||
         sram_addr !== want_addr || sram_wdata !== want_wdata) begin
-      $display("FAIL %s SRAM request: ce=%b we=%b addr=%0d data=%h", what,
+      $fatal(1, "FAIL %s SRAM request: ce=%b we=%b addr=%0d data=%h", what,
                sram_ce, sram_we, sram_addr, sram_wdata);
-      errors++;
     end
   endtask
 
@@ -81,12 +79,10 @@ module tb_br_sram_arbiter;
       input logic [15:0] want_data
   );
     if (rsp_valid !== want_valid) begin
-      $display("FAIL %s response tag: got %b want %b", what, rsp_valid, want_valid);
-      errors++;
+      $fatal(1, "FAIL %s response tag: got %b want %b", what, rsp_valid, want_valid);
     end
     if (check_data && rsp_data !== want_data) begin
-      $display("FAIL %s response data: got %h want %h", what, rsp_data, want_data);
-      errors++;
+      $fatal(1, "FAIL %s response data: got %h want %h", what, rsp_data, want_data);
     end
   endtask
 
@@ -217,7 +213,7 @@ module tb_br_sram_arbiter;
     cycle_check("idle after reset", '0, 1'b0, 1'b0, '0, '0, '0);
 
     if (errors == 0) $display("PASS");
-    else $display("FAIL: %0d errors", errors);
+    else $fatal(1, "FAIL: %0d errors", errors);
     $finish;
   end
 endmodule

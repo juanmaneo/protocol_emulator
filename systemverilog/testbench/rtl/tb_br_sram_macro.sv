@@ -45,13 +45,12 @@ module tb_br_sram_macro;
       @(posedge clk);
       #1;
       if (ce && model_rdata !== macro_rdata) begin
-        errors++;
-        $display("FAIL cycle %0d addr %0d we %b: model %h macro %h", i, addr, we, model_rdata,
-                 macro_rdata);
+        $fatal(1, "FAIL cycle %0d addr %0d we %b: model %h macro %h", i, addr, we, model_rdata,
+               macro_rdata);
       end
     end
     if (errors == 0) $display("PASS");
-    else $display("FAIL %0d mismatches", errors);
+    else $fatal(1, "FAIL %0d mismatches", errors);
     $finish;
   end
 endmodule

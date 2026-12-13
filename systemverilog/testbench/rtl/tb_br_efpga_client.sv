@@ -149,25 +149,20 @@ module tb_br_efpga_client;
       stalled = 1'b0;
     end else begin
       if (rsp_valid[CLIENT] !== pending) begin
-        $display("FAIL response tag: pending=%b rsp_valid=%b", pending, rsp_valid[CLIENT]);
-        errors++;
+        $fatal(1, "FAIL response tag: pending=%b rsp_valid=%b", pending, rsp_valid[CLIENT]);
       end
       if (pending && rsp_data !== expect_rsp) begin
-        $display("FAIL response data %h want %h", rsp_data, expect_rsp);
-        errors++;
+        $fatal(1, "FAIL response data %h want %h", rsp_data, expect_rsp);
       end
       if ((wait_rsp || pending) && f_req_valid) begin
-        $display("FAIL second request while a response is pending");
-        errors++;
+        $fatal(1, "FAIL second request while a response is pending");
       end
       if (stalled && (f_req_valid !== 1'b1 ||
                       {f_req_write, f_req_addr, f_req_wdata} !== held_req)) begin
-        $display("FAIL stalled request changed");
-        errors++;
+        $fatal(1, "FAIL stalled request changed");
       end
       if (f_req_valid && !busy) begin
-        $display("FAIL request while idle");
-        errors++;
+        $fatal(1, "FAIL request while idle");
       end
 
       if (pending) responses++;
@@ -216,8 +211,7 @@ module tb_br_efpga_client;
     @(posedge clk);
     #1;
     if (rsp_valid[0] !== 1'b1) begin
-      $display("FAIL bench client response missing");
-      errors++;
+      $fatal(1, "FAIL bench client response missing");
     end
     rdata = rsp_data;
   endtask
@@ -226,8 +220,7 @@ module tb_br_efpga_client;
     logic [15:0] word;
     sram_access(1'b0, addr, '0, word);
     if (word !== want) begin
-      $display("FAIL %s: SRAM[%0d]=%h want %h", what, addr, word, want);
-      errors++;
+      $fatal(1, "FAIL %s: SRAM[%0d]=%h want %h", what, addr, word, want);
     end
   endtask
 
@@ -277,8 +270,7 @@ module tb_br_efpga_client;
     n_before = accepts;
     shift_cmd(cmd, go_last, prev);
     if (prev !== want_prev) begin
-      $display("FAIL %s: shifted-out response %h want %h", what, prev, want_prev);
-      errors++;
+      $fatal(1, "FAIL %s: shifted-out response %h want %h", what, prev, want_prev);
     end
     if (!go_last) begin
       go = 1'b1;
@@ -286,22 +278,18 @@ module tb_br_efpga_client;
     end
     go = 1'b0;
     if (busy !== 1'b1 || f_req_valid !== 1'b1) begin
-      $display("FAIL %s: busy=%b req_valid=%b after the go edge", what, busy, f_req_valid);
-      errors++;
+      $fatal(1, "FAIL %s: busy=%b req_valid=%b after the go edge", what, busy, f_req_valid);
     end
     wait_idle(what, cycles);
     if (want_busy > 0 && cycles != want_busy) begin
-      $display("FAIL %s: busy for %0d cycles want %0d", what, cycles, want_busy);
-      errors++;
+      $fatal(1, "FAIL %s: busy for %0d cycles want %0d", what, cycles, want_busy);
     end
     if (accepts != n_before + 1 || last_cmd !== cmd) begin
-      $display("FAIL %s: %0d requests, last %h want one of %h", what, accepts - n_before,
+      $fatal(1, "FAIL %s: %0d requests, last %h want one of %h", what, accepts - n_before,
                last_cmd, cmd);
-      errors++;
     end
     if (rsp_bit !== expect_rsp[15]) begin
-      $display("FAIL %s: rsp_bit %b want response MSB %b", what, rsp_bit, expect_rsp[15]);
-      errors++;
+      $fatal(1, "FAIL %s: rsp_bit %b want response MSB %b", what, rsp_bit, expect_rsp[15]);
     end
   endtask
 
@@ -324,8 +312,7 @@ module tb_br_efpga_client;
     go = 1'b1;
     idle_cycles(1);
     if (busy !== 1'b0 || rsp_bit !== 1'b0 || f_req_valid !== 1'b0 || req_valid !== 4'b0) begin
-      $display("FAIL outputs during reset");
-      errors++;
+      $fatal(1, "FAIL outputs during reset");
     end
     go = 1'b0;
     shift = 1'b0;
@@ -333,8 +320,7 @@ module tb_br_efpga_client;
     rst_n = 1'b1;
     idle_cycles(2);
     if (busy !== 1'b0 || accepts != 0) begin
-      $display("FAIL activity after reset");
-      errors++;
+      $fatal(1, "FAIL activity after reset");
     end
 
     for (int i = 0; i < 64; i++) sram_access(1'b1, 6'(i), 16'(16'hA500 ^ (i * 16'h0107)), want);
@@ -343,30 +329,26 @@ module tb_br_efpga_client;
     transact("write", wr(6'd5, 16'h1234), 1'b0, 16'h0000, 3);
     want = expect_rsp;
     if (want !== 16'h1234) begin
-      $display("FAIL write response %h is not the written word", want);
-      errors++;
+      $fatal(1, "FAIL write response %h is not the written word", want);
     end
     sram_check("write", 6'd5, 16'h1234);
     transact("read", rd(6'd5), 1'b0, want, 3);
     if (expect_rsp !== 16'h1234) begin
-      $display("FAIL read response %h want 1234", expect_rsp);
-      errors++;
+      $fatal(1, "FAIL read response %h want 1234", expect_rsp);
     end
     // Shifting out alone does not start a request.
     n_before = accepts;
     shift_cmd(rd(6'd0), 1'b0, prev);
     idle_cycles(3);
     if (prev !== 16'h1234 || accepts != n_before) begin
-      $display("FAIL read-back shift-out %h want 1234, %0d requests", prev, accepts - n_before);
-      errors++;
+      $fatal(1, "FAIL read-back shift-out %h want 1234, %0d requests", prev, accepts - n_before);
     end
 
     // go rising with the last command bit uses the full command.
     transact("go with last bit", wr(6'd6, 16'hBEEF), 1'b1, 16'h0000, 3);
     transact("read after go with last bit", rd(6'd6), 1'b1, expect_rsp, 3);
     if (expect_rsp !== 16'hBEEF) begin
-      $display("FAIL go with last bit read %h want BEEF", expect_rsp);
-      errors++;
+      $fatal(1, "FAIL go with last bit read %h want BEEF", expect_rsp);
     end
 
     // Random traffic with contention from clients 1 and 2.
@@ -377,8 +359,7 @@ module tb_br_efpga_client;
       transact($sformatf("random %0d", i), cmd, lfsr[5], expect_rsp, 0);
     end
     if (stall_count == 0) begin
-      $display("FAIL random: the arbiter never stalled the client");
-      errors++;
+      $fatal(1, "FAIL random: the arbiter never stalled the client");
     end
     bg_enable = 1'b0;
     idle_cycles(2);
@@ -388,8 +369,7 @@ module tb_br_efpga_client;
     n_before = accepts;
     shift_cmd(wr(6'd7, 16'h5A5A), 1'b0, prev);
     if (prev !== want) begin
-      $display("FAIL held go: shifted-out response %h want %h", prev, want);
-      errors++;
+      $fatal(1, "FAIL held go: shifted-out response %h want %h", prev, want);
     end
     go = 1'b1;
     idle_cycles(1);
@@ -398,8 +378,7 @@ module tb_br_efpga_client;
     shift_cmd(wr(6'd8, 16'hC3C3), 1'b0, prev);
     idle_cycles(10);
     if (accepts != n_before + 1 || last_cmd !== wr(6'd7, 16'h5A5A) || busy !== 1'b0) begin
-      $display("FAIL held go reissued: %0d requests, last %h", accepts - n_before, last_cmd);
-      errors++;
+      $fatal(1, "FAIL held go reissued: %0d requests, last %h", accepts - n_before, last_cmd);
     end
     sram_check("held go", 6'd7, 16'h5A5A);
     go = 1'b0;
@@ -409,9 +388,8 @@ module tb_br_efpga_client;
     go = 1'b0;
     wait_idle("held go, new edge", cycles);
     if (accepts != n_before + 2 || last_cmd !== wr(6'd8, 16'hC3C3)) begin
-      $display("FAIL new go edge after held go: %0d requests, last %h", accepts - n_before,
+      $fatal(1, "FAIL new go edge after held go: %0d requests, last %h", accepts - n_before,
                last_cmd);
-      errors++;
     end
     sram_check("held go, new edge", 6'd8, 16'hC3C3);
 
@@ -433,8 +411,7 @@ module tb_br_efpga_client;
       cycles = 0;
       while (busy === 1'b1 && cycles < TIMEOUT) begin
         if (rsp_bit !== held_rsp[15]) begin
-          $display("FAIL busy pass %0d: rsp_bit moved while busy", pass);
-          errors++;
+          $fatal(1, "FAIL busy pass %0d: rsp_bit moved while busy", pass);
         end
         // go toggles every busy cycle: the second busy edge samples a rising edge.
         go = ~go;
@@ -446,16 +423,14 @@ module tb_br_efpga_client;
       shift = 1'b0;
       bit_in = 1'b0;
       if (cycles < 3 || (pass == 1 && cycles < 4)) begin
-        $display("FAIL busy pass %0d: busy for only %0d cycles", pass, cycles);
-        errors++;
+        $fatal(1, "FAIL busy pass %0d: busy for only %0d cycles", pass, cycles);
       end
       // Whatever go is now, it was already sampled while busy, so holding it starts nothing.
       idle_cycles(5);
       go = 1'b0;
       idle_cycles(2);
       if (accepts != n_before + 1 || last_cmd !== cmd || busy !== 1'b0) begin
-        $display("FAIL busy pass %0d: %0d requests, last %h", pass, accepts - n_before, last_cmd);
-        errors++;
+        $fatal(1, "FAIL busy pass %0d: %0d requests, last %h", pass, accepts - n_before, last_cmd);
       end
       want = expect_rsp;
       // Repeat without shifting.
@@ -464,15 +439,13 @@ module tb_br_efpga_client;
       go = 1'b0;
       wait_idle("repeat", cycles);
       if (accepts != n_before + 2 || last_cmd !== cmd) begin
-        $display("FAIL busy pass %0d: repeat issued %h, cmd_q was not frozen", pass, last_cmd);
-        errors++;
+        $fatal(1, "FAIL busy pass %0d: repeat issued %h, cmd_q was not frozen", pass, last_cmd);
       end
       shift_cmd(rd(6'd0), 1'b0, prev);
       // A repeated read returns the same word; a repeated write returns the word it wrote.
       if (prev !== expect_rsp || (pass == 0 && prev !== want) ||
           (pass == 1 && prev !== 16'h0F0F)) begin
-        $display("FAIL busy pass %0d: responses %h then %h", pass, want, prev);
-        errors++;
+        $fatal(1, "FAIL busy pass %0d: responses %h then %h", pass, want, prev);
       end
     end
     bg_force = 1'b0;
@@ -491,19 +464,16 @@ module tb_br_efpga_client;
     idle_cycles(1);
     go = 1'b0;
     if (busy !== 1'b1 || f_req_valid !== 1'b1) begin
-      $display("FAIL mid-request reset setup: busy=%b req_valid=%b", busy, f_req_valid);
-      errors++;
+      $fatal(1, "FAIL mid-request reset setup: busy=%b req_valid=%b", busy, f_req_valid);
     end
     rst_n = 1'b0;
     #1;
     if (f_req_valid !== 1'b0) begin
-      $display("FAIL req_valid high with reset asserted");
-      errors++;
+      $fatal(1, "FAIL req_valid high with reset asserted");
     end
     idle_cycles(1);
     if (busy !== 1'b0 || rsp_bit !== 1'b0 || f_req_valid !== 1'b0 || accepts != n_before) begin
-      $display("FAIL outputs after mid-request reset");
-      errors++;
+      $fatal(1, "FAIL outputs after mid-request reset");
     end
     c0_valid = 1'b0;
     bg_force = 1'b0;
@@ -511,8 +481,7 @@ module tb_br_efpga_client;
     rst_n = 1'b1;
     idle_cycles(5);
     if (busy !== 1'b0 || accepts != n_before) begin
-      $display("FAIL activity after mid-request reset");
-      errors++;
+      $fatal(1, "FAIL activity after mid-request reset");
     end
     sram_check("mid-request reset", 6'd10, model[10]);
     // cmd_q is clear: a go without shifts reads address 0, and the response shifts out.
@@ -521,14 +490,12 @@ module tb_br_efpga_client;
     go = 1'b0;
     wait_idle("after reset", cycles);
     if (accepts != n_before + 1 || last_cmd !== 23'd0) begin
-      $display("FAIL after reset: issued %h want a read of address 0", last_cmd);
-      errors++;
+      $fatal(1, "FAIL after reset: issued %h want a read of address 0", last_cmd);
     end
     transact("after reset", rd(6'd5), 1'b0, model[0], 3);
 
     if (responses != accepts) begin
-      $display("FAIL %0d requests but %0d responses", accepts, responses);
-      errors++;
+      $fatal(1, "FAIL %0d requests but %0d responses", accepts, responses);
     end
     if (errors == 0) $display("PASS");
     else $fatal(1, "FAIL: %0d errors", errors);

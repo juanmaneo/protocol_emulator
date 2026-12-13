@@ -125,8 +125,7 @@ module tb_br_cpu_sram_client;
       cycles++;
     end
     if (cpu_req_ready !== 1'b1) begin
-      $display("FAIL CPU request was not accepted");
-      errors++;
+      $fatal(1, "FAIL CPU request was not accepted");
     end
     @(posedge clk);
     #1;
@@ -138,8 +137,7 @@ module tb_br_cpu_sram_client;
       cycles++;
     end
     if (cpu_rsp_valid !== 1'b1) begin
-      $display("FAIL CPU response timed out for address %0d", addr);
-      errors++;
+      $fatal(1, "FAIL CPU response timed out for address %0d", addr);
       rdata = '0;
     end else begin
       rdata = cpu_rsp_data;
@@ -170,14 +168,12 @@ module tb_br_cpu_sram_client;
       end
     join
     if (result !== 32'hABCD1234) begin
-      $display("FAIL read mapping returned %h, expected ABCD1234", result);
-      errors++;
+      $fatal(1, "FAIL read mapping returned %h, expected ABCD1234", result);
     end
     if (grants != 3 || grant_addr[0] != 6'd60 || grant_addr[1] != 6'd10 ||
         grant_addr[2] != 6'd11 || grant_write[0] || grant_write[1] || grant_write[2]) begin
-      $display("FAIL contended low/high read grants: count=%0d addr=%0d,%0d,%0d",
+      $fatal(1, "FAIL contended low/high read grants: count=%0d addr=%0d,%0d,%0d",
                grants, grant_addr[0], grant_addr[1], grant_addr[2]);
-      errors++;
     end
 
     before_grants = grants;
@@ -187,20 +183,17 @@ module tb_br_cpu_sram_client;
         grant_data[before_grants] != 16'hCDEF || grant_data[before_grants + 1] != 16'h89AB ||
         !grant_write[before_grants] || !grant_write[before_grants + 1] ||
         memory.mem[14] != 16'hCDEF || memory.mem[15] != 16'h89AB) begin
-      $display("FAIL store order/data did not match low-half-first mapping");
-      errors++;
+      $fatal(1, "FAIL store order/data did not match low-half-first mapping");
     end
 
     before_grants = grants;
     cpu_access(1'b0, 7'd32, 32'd0, result);
     if (result !== 32'd0 || grants != before_grants) begin
-      $display("FAIL out-of-range read returned %h or touched SRAM", result);
-      errors++;
+      $fatal(1, "FAIL out-of-range read returned %h or touched SRAM", result);
     end
     cpu_access(1'b1, 7'd127, 32'hDEADBEEF, result);
     if (grants != before_grants) begin
-      $display("FAIL out-of-range store touched SRAM");
-      errors++;
+      $fatal(1, "FAIL out-of-range store touched SRAM");
     end
 
     if (errors != 0) $fatal(1, "FAIL: %0d CPU SRAM client errors", errors);

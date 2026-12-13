@@ -51,22 +51,19 @@ module tb_etpu #(
     logic [32:0] word;
     fd = $fopen(path, "r");
     if (fd == 0) begin
-      $display("FAIL: cannot open %0s", path);
-      $fatal(1);
+      $fatal(1, "FAIL: cannot open %0s", path);
     end
     n = 0;
     while ($fscanf(fd, "%h", word) == 1) begin
       if (n == MAX_OPS) begin
-        $display("FAIL: %0s has more than %0d words", path, MAX_OPS);
-        $fatal(1);
+        $fatal(1, "FAIL: %0s has more than %0d words", path, MAX_OPS);
       end
       if (which) expected[n] = word;
       else ops[n] = word[17:0];
       n++;
     end
     if (!$feof(fd)) begin
-      $display("FAIL: %0s: word %0d is not hex", path, n);
-      $fatal(1);
+      $fatal(1, "FAIL: %0s: word %0d is not hex", path, n);
     end
     $fclose(fd);
     return n;
@@ -80,14 +77,12 @@ module tb_etpu #(
     integer         errors;
 
     if (!$value$plusargs("OPS=%s", ops_path) || !$value$plusargs("EXPECTED=%s", expected_path)) begin
-      $display("FAIL: missing +OPS= or +EXPECTED=");
-      $fatal(1);
+      $fatal(1, "FAIL: missing +OPS= or +EXPECTED=");
     end
 
     count = load(ops_path, 1'b0);
     if (load(expected_path, 1'b1) != count) begin
-      $display("FAIL: %0s and %0s hold different numbers of words", ops_path, expected_path);
-      $fatal(1);
+      $fatal(1, "FAIL: %0s and %0s hold different numbers of words", ops_path, expected_path);
     end
 
     rst_n = 1'b0;
@@ -102,14 +97,13 @@ module tb_etpu #(
       @(posedge clk);
       #1;
       if ({out_valid, out_data} !== expected[i][32:0]) begin
-        $display("FAIL cycle %0d: got valid=%b data=%08h want %h", i, out_valid, out_data,
+        $fatal(1, "FAIL cycle %0d: got valid=%b data=%08h want %h", i, out_valid, out_data,
                  expected[i]);
-        errors++;
       end
     end
 
     if (errors == 0) $display("PASS");
-    else $display("FAIL: %0d errors", errors);
+    else $fatal(1, "FAIL: %0d errors", errors);
     $finish;
   end
 endmodule

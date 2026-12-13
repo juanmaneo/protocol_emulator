@@ -172,8 +172,7 @@ module tb_pe_mem;
   int          hold_checks = 0;
 
   task automatic fail(input string msg);
-    $display("FAIL %s: %s", program_name, msg);
-    errors++;
+    $fatal(1, "FAIL %s: %s", program_name, msg);
   endtask
 
   task automatic event_line(input string line);
@@ -369,7 +368,7 @@ module tb_pe_mem;
     expect_event(0, "trap 00 F990");
 
     if (errors == 0) $display("PASS");
-    else $display("FAIL: %0d errors", errors);
+    else $fatal(1, "FAIL: %0d errors", errors);
   endtask
 
   initial begin : main

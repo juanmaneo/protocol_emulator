@@ -66,8 +66,7 @@ module tb_bridge;
   task automatic check(input string what, input logic [N_OUT-1:0] got,
                        input logic [N_OUT-1:0] want);
     if (got !== want) begin
-      $display("FAIL %s: got %b want %b", what, got, want);
-      errors++;
+      $fatal(1, "FAIL %s: got %b want %b", what, got, want);
     end
   endtask
 
@@ -174,13 +173,12 @@ module tb_bridge;
     @(posedge clk);
     #1;
     if (sram_rdata !== 16'hBEEF) begin
-      $display("FAIL sram read: got %h want BEEF", sram_rdata);
-      errors++;
+      $fatal(1, "FAIL sram read: got %h want BEEF", sram_rdata);
     end
     sram_ce = 1'b0;
 
     if (errors == 0) $display("PASS");
-    else $display("FAIL: %0d errors", errors);
+    else $fatal(1, "FAIL: %0d errors", errors);
     $finish;
   end
 endmodule

@@ -256,7 +256,7 @@ module tb_pe_cache_hier #(
              l1_la[s]} !== {l1_state[0], l1_ready[0], l1_rspv[0], l1_upv[0], l1_hit[0],
                             l1_upa[0], l1_lv[0], l1_la[0]}) begin
           bad = 1'b1;
-          if (!expect_mismatch) $display("FAIL lockstep: L1 slice %0d disagrees with slice 0", s);
+          if (!expect_mismatch) $fatal(1, "FAIL lockstep: L1 slice %0d disagrees with slice 0", s);
         end
       end
       for (int k = 1; k < 4; k++) begin
@@ -264,7 +264,7 @@ module tb_pe_cache_hier #(
              l2_la[k]} !== {l2_state[0], l2_ready[0], l2_rspv[0], l2_upv[0], l2_hit[0],
                             l2_upa[0], l2_lv[0], l2_la[0]}) begin
           bad = 1'b1;
-          if (!expect_mismatch) $display("FAIL lockstep: L2 of CPU %0d disagrees with CPU 0", k);
+          if (!expect_mismatch) $fatal(1, "FAIL lockstep: L2 of CPU %0d disagrees with CPU 0", k);
         end
       end
       if (bad) begin
@@ -314,8 +314,7 @@ module tb_pe_cache_hier #(
 
   initial begin
     repeat (400000) @(posedge clk);
-    $display("FAIL: global timeout");
-    $fatal(1);
+    $fatal(1, "FAIL: global timeout");
   end
 
   task automatic step;
@@ -324,8 +323,7 @@ module tb_pe_cache_hier #(
   endtask
 
   task automatic fail(input string msg);
-    $display("FAIL %s", msg);
-    errors++;
+    $fatal(1, "FAIL %s", msg);
   endtask
 
   // One CPU access. A read is checked against the versions each half held from the cycle before
@@ -728,7 +726,7 @@ module tb_pe_cache_hier #(
     $display("ops %0d reads %0d hits L1 %0d L2 %0d L3 %0d foreign writes %0d", ops_done, reads,
              l1_hits, l2_hits, l3_hits, foreign_commits);
     if (errors == 0) $display("PASS");
-    else $display("FAIL: %0d errors", errors);
+    else $fatal(1, "FAIL: %0d errors", errors);
     $finish(0);
   end
 endmodule
