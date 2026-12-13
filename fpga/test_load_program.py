@@ -1,5 +1,6 @@
 """Tests for the FPGA loader compatibility launcher."""
 
+import subprocess  # ruff: ignore[suspicious-subprocess-import] -- create the launcher failure.
 import unittest
 from unittest.mock import patch
 
@@ -12,13 +13,10 @@ class LoadProgramTests(unittest.TestCase):
     def test_main_runs_cargo_with_forwarded_arguments(self) -> None:
         """Forward arguments and use a resolved executable path."""
         with (
-            patch.object(
-                load_program.shutil, "which", return_value="/bin/cargo"
-            ),
-            patch.object(load_program.subprocess, "run") as run,
-            patch.object(
-                load_program.sys,
-                "argv",
+            patch("fpga.load_program.shutil.which", return_value="/bin/cargo"),
+            patch("fpga.load_program.subprocess.run") as run,
+            patch(
+                "fpga.load_program.sys.argv",
                 ["load_program.py", "--port", "COM3"],
             ),
         ):
@@ -35,12 +33,10 @@ class LoadProgramTests(unittest.TestCase):
 
     def test_main_returns_cargo_failure_status(self) -> None:
         """Preserve Cargo's nonzero exit status."""
-        failure = load_program.subprocess.CalledProcessError(7, ["cargo"])
+        failure = subprocess.CalledProcessError(7, ["cargo"])
         with (
-            patch.object(
-                load_program.shutil, "which", return_value="/bin/cargo"
-            ),
-            patch.object(load_program.subprocess, "run", side_effect=failure),
+            patch("fpga.load_program.shutil.which", return_value="/bin/cargo"),
+            patch("fpga.load_program.subprocess.run", side_effect=failure),
         ):
             exit_code = load_program.main()
 
@@ -51,7 +47,7 @@ class LoadProgramTests(unittest.TestCase):
     def test_main_fails_when_cargo_is_missing(self) -> None:
         """Fail clearly when Cargo cannot be resolved."""
         with (
-            patch.object(load_program.shutil, "which", return_value=None),
+            patch("fpga.load_program.shutil.which", return_value=None),
             self.assertRaisesRegex(FileNotFoundError, "cargo"),
         ):
             load_program.main()
