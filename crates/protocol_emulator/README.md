@@ -5,8 +5,9 @@ prints one line per cycle, so you can check a protocol without hardware. The ins
 trace format are specified in `docs/isa.md`.
 
 The crate has the bit-sliced datapath, the pipeline, the 32-bit brick model and the assembler. Its
-`usb` module encodes and decodes USB 2.0 packet formats, including some High-Speed PIDs, and models
-full-speed endpoint DATA toggles and ACK/NAK/STALL behavior; it is not a complete host/device controller. The `protocol_emulator` binary
+`usb` module encodes and decodes USB 2.0 packet formats, models full-speed endpoint DATA toggles,
+and includes the USB 3.2 Gen 1 8b/10b symbol codec. It is not a complete host/device controller or
+SuperSpeed link implementation. The `protocol_emulator` binary
 is the command-line front end.
 
 ## Run

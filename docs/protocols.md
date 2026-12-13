@@ -144,7 +144,7 @@ The tests do not check USB timing compliance; the cycle-level model shows the bi
 
 ## Higher USB speeds
 
-The full-speed example set includes fixed SOF and one-byte DATA0/DATA1 programs. The Rust packet model covers USB 2.0 packet formats at full-speed logic timing only. High Speed (480 Mb/s), USB 3.x (SuperSpeed) and USB4 software protocol models are not implemented. None can run at line rate on this 96 MHz bit-banging CPU: High Speed needs 0.2 CPU clocks per bit, while SuperSpeed and USB4 require SerDes and link-layer hardware that the chip does not contain.
+The Rust model recognizes USB 2.0 High-Speed PING, DATA2, MDATA and NYET packet formats, but does not model High-Speed bus timing, chirp negotiation or a High-Speed PHY. `usb::superspeed` implements the USB 3.2 Gen 1 8b/10b symbol tables, running disparity, and symbol encode/decode. It does not yet implement Gen 1 scrambling, ordered sets or link training, Gen 2 128b/132b, or the USB 3.x link state machine. USB4 routing, tunneling and Gen 4 ternary/RS-FEC are not implemented. None of these high-speed models can run at line rate on the 96 MHz bit-banging CPU; the codec is software-only.
 
 ## Full brick
 

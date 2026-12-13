@@ -5,6 +5,9 @@
 
 use std::collections::VecDeque;
 
+/// USB 3.2 SuperSpeed symbol coding and link primitives.
+pub mod superspeed;
+
 /// Names the PID for a USB token packet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TokenPid {
