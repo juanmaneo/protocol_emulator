@@ -178,7 +178,3 @@ fn claim(task: &Task, site: Site, holder: &mut [bool; SITES], violations: &mut V
         *taken = true;
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/cost.rs"]
-mod tests;

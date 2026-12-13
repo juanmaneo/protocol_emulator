@@ -77,7 +77,3 @@ pub fn place(graph: &TaskGraph, hw: &Hardware) -> Result<Placement, PartitionErr
     }
     Ok(Placement::new(sites.into_iter().flatten().collect()))
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/placement.rs"]
-mod tests;

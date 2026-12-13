@@ -277,7 +277,3 @@ fn shortest_routes(
         })
         .collect()
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/hardware.rs"]
-mod tests;

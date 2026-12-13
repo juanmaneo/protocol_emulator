@@ -97,7 +97,3 @@ fn link_name(hw: &Hardware, index: usize) -> String {
     let link = hw.links()[index];
     format!("{}-{}", link.a, link.b)
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/output.rs"]
-mod tests;

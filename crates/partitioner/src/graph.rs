@@ -111,7 +111,3 @@ fn syntax(line: usize, reason: &str) -> PartitionError {
         reason: reason.to_owned(),
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/graph.rs"]
-mod tests;

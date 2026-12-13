@@ -1,13 +1,17 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use partitioner::PartitionError;
+use partitioner::hardware::{CPUS, ETPUS, Hardware, Link, Side, Site};
 
 /// Lists the sites a route visits, from `from` to `to`, both ends included.
 fn visited(hw: &Hardware, from: Site, to: Site) -> Vec<Site> {
     let mut at = from;
     let mut sites = vec![from];
-    for &link_index in hw.route(from, to).unwrap_or_default() {
+    for &link_index in hw
+        .route(from, to)
+        .expect("a route exists between connected sites")
+    {
         let link = hw.links()[link_index];
         at = if link.a == at { link.b } else { link.a };
         sites.push(at);

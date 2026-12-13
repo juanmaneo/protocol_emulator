@@ -1,9 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
-use crate::software::{Program, Task};
-use protocol_emulator::asm::Assembled;
+use partitioner::PartitionError;
+use partitioner::hardware::{Hardware, SRAM_WORDS, Side, Site};
+use partitioner::placement::place;
+use partitioner::software::TaskGraph;
+use partitioner::software::{Program, Task, TaskKind};
 
 fn program(name: &str, source: &str) -> Task {
     Task {
@@ -12,30 +14,16 @@ fn program(name: &str, source: &str) -> Task {
     }
 }
 
-fn oversized(name: &str, words: usize) -> Task {
-    let listing: Vec<Assembled> = (0..words)
-        .map(|i| Assembled {
-            word: 0xE000,
-            line: i + 1,
-            text: "nop".to_owned(),
-        })
-        .collect();
-    Task {
-        name: name.to_owned(),
-        kind: TaskKind::Program(
-            Program::from_listing(name, &listing).expect("nop words are legal"),
-        ),
-    }
-}
-
 fn graph(tasks: Vec<Task>) -> TaskGraph {
     TaskGraph::new(tasks, Vec::new()).expect("graph")
 }
 
 #[test]
-fn program_longer_than_instruction_memory_is_unplaceable() {
-    let graph = graph(vec![oversized("long", Hardware::grid().imem_words() + 1)]);
-    let error = place(&graph, &Hardware::grid()).expect_err("too long");
+fn program_is_unplaceable_when_instruction_memory_has_no_capacity() {
+    let graph = graph(vec![program("long", "nop\n")]);
+    let hw = Hardware::new(0, SRAM_WORDS, Hardware::grid().links().to_vec())
+        .expect("the grid links are valid");
+    let error = place(&graph, &hw).expect_err("the instruction memory has no capacity");
     assert_eq!(
         error,
         PartitionError::Unplaceable {
@@ -48,9 +36,7 @@ fn program_longer_than_instruction_memory_is_unplaceable() {
 fn buffers_spill_to_the_next_bridge_when_one_is_full() {
     let buffer = |name: &str| Task {
         name: name.to_owned(),
-        kind: TaskKind::Buffer {
-            words: crate::hardware::SRAM_WORDS,
-        },
+        kind: TaskKind::Buffer { words: SRAM_WORDS },
     };
     let graph = graph(vec![buffer("a"), buffer("b")]);
     let placement = place(&graph, &Hardware::grid()).expect("places");

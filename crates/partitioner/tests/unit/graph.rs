@@ -1,7 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use std::path::Path;
+
+use partitioner::PartitionError;
+use partitioner::graph::{parse_graph, read_graph};
+use partitioner::software::{TaskGraph, TaskKind};
 
 fn examples() -> &'static Path {
     Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples"))

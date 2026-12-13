@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use partitioner::PartitionError;
+use partitioner::software::TaskGraph;
+use partitioner::software::{Edge, PinUse, Program, Task, TaskKind};
 
 const UART_TX: &str = include_str!("../../../../examples/uart_tx.asm");
 
@@ -73,21 +75,13 @@ fn assembly_error_keeps_the_task_name_and_line() {
 
 #[test]
 fn illegal_word_is_rejected_with_its_line() {
-    let word = (0..=u16::MAX)
-        .find(|&w| isa::decode(w).is_err())
-        .expect("the ISA leaves some words undefined");
-    let listing = [Assembled {
-        word,
-        line: 7,
-        text: String::new(),
-    }];
-    let error = Program::from_listing("bad", &listing).expect_err("undefined word");
+    let error = Program::assemble("bad", ".word 0x8E00\n").expect_err("undefined word");
     assert_eq!(
         error,
         PartitionError::IllegalWord {
             task: "bad".to_owned(),
-            word,
-            line: 7,
+            word: 0x8E00,
+            line: 1,
         }
     );
 }

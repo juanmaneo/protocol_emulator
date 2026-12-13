@@ -75,7 +75,3 @@ fn moved(sites: &[Site], task: usize, site: Site) -> Vec<Site> {
     next[task] = site;
     next
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/search.rs"]
-mod tests;

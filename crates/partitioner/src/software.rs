@@ -153,7 +153,3 @@ fn check_task(task: &Task) -> Result<(), PartitionError> {
         reason,
     })
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/software.rs"]
-mod tests;
