@@ -55,11 +55,9 @@ for how to run the flow.
 
 Rules are in [coding_rules](../coding_rules/). These do not follow them yet:
 
-- Rust: private tests still use `#[path]` and `use super::*` in `crates/partitioner` and `crates/xtask`;
-  migrate them to separate tests that exercise public entry points. `protocol_emulator` tests now use its public API.
-- C++: the committed `systemc/include/pe/efpga.h` uses `.at()`, which throws `std::out_of_range`. The
-  uncommitted working copy has none. Other headers use `.at()` with indices from constant bounds
-  (`brick.h`, `bridge.h`, `datapath.h`, `etpu.h`, `machine.h`); whether any can be out of range is not
-  proven.
-- SystemVerilog: `systemverilog/testbench/rtl/tb_protocol_emulator.sv` has no `PASS` line and uses `$finish(0)` on error.
-- Python: `ruff check` reports findings; `mypy` runs only in the dev image.
+- C++: the committed `systemc/include/pe/efpga.h` uses `.at()`, which can throw `std::out_of_range`.
+  Other headers use `.at()` with indices from constant bounds (`brick.h`, `bridge.h`, `datapath.h`,
+  `etpu.h`, `machine.h`); prove those accesses are in range or remove the exception paths.
+- SystemVerilog: several `systemverilog/testbench/rtl/tb_*.sv` benches report failures with `$display`
+  and exit normally instead of failing immediately with `$fatal(1, ...)`.
+- Python: `ruff check` reports 918 findings; `mypy` is unavailable on the host and runs only in the dev image.

@@ -91,8 +91,7 @@ module tb_protocol_emulator;
     integer         pins;
 
     if (!$value$plusargs("HEX=%s", hex_path)) begin
-      $fdisplay(STDERR, "tb_protocol_emulator: missing +HEX=<program>");
-      $finish(0);
+      $fatal(1, "FAIL: missing +HEX=<program>");
     end
     if (!$value$plusargs("CYCLES=%d", cycles)) cycles = 200;
     if ($value$plusargs("PINS=%h", pins)) pins_in = pins[7:0];
@@ -123,12 +122,13 @@ module tb_protocol_emulator;
                   hex_digit(trap_word[15:12]), hex_digit(trap_word[11:8]),
                   hex_digit(trap_word[7:4]), hex_digit(trap_word[3:0]),
                   hex_digit({2'b00, trap_pc[5:4]}), hex_digit(trap_pc[3:0]));
-        $finish(0);
+        $display("PASS");
+        $finish_and_return(0);
       end
       $display("%0d %c%c %c%c", cyc, hex_digit({2'b00, pc[5:4]}), hex_digit(pc[3:0]),
                hex_digit(pins_out[7:4]), hex_digit(pins_out[3:0]));
     end
     $display("PASS");
-    $finish(0);
+    $finish_and_return(0);
   end
 endmodule
