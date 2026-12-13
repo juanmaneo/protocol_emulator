@@ -18,14 +18,6 @@ use super::{
 /// Maximum packet size for a USB 2.0 High-Speed bulk endpoint, in bytes.
 pub const HIGH_SPEED_BULK_MAX_PACKET_SIZE: usize = 512;
 
-fn endpoint_request_index(endpoint: Endpoint, direction: EndpointDirection) -> u16 {
-    let direction_bit = match direction {
-        EndpointDirection::Out => 0,
-        EndpointDirection::In => 0x80,
-    };
-    u16::from(endpoint.get()) | direction_bit
-}
-
 /// Reports invalid packets or endpoint configuration in the High-Speed bulk OUT model.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum HighSpeedBulkOutError {
@@ -2202,17 +2194,8 @@ impl HighSpeedHost {
         endpoint: Endpoint,
         direction: EndpointDirection,
     ) -> Result<u16, super::StandardRequestError<B::Error>> {
-        self.host.read_standard_word(
-            bus,
-            address,
-            super::SetupPacket::new(
-                super::REQUEST_TYPE_STANDARD_ENDPOINT_IN,
-                super::REQUEST_GET_STATUS,
-                0,
-                endpoint_request_index(endpoint, direction),
-                2,
-            ),
-        )
+        self.host
+            .get_endpoint_status(bus, address, endpoint, direction)
     }
 
     /// Sets the endpoint halt feature over endpoint zero.
@@ -2227,17 +2210,8 @@ impl HighSpeedHost {
         endpoint: Endpoint,
         direction: EndpointDirection,
     ) -> Result<(), super::StandardRequestError<B::Error>> {
-        self.host.send_standard_status_request(
-            bus,
-            address,
-            super::SetupPacket::new(
-                super::REQUEST_TYPE_STANDARD_ENDPOINT_OUT,
-                super::REQUEST_SET_FEATURE,
-                super::FEATURE_ENDPOINT_HALT,
-                endpoint_request_index(endpoint, direction),
-                0,
-            ),
-        )
+        self.host
+            .set_endpoint_halt(bus, address, endpoint, direction)
     }
 
     /// Clears the endpoint halt feature and restarts its data toggle at DATA0.
@@ -2252,20 +2226,8 @@ impl HighSpeedHost {
         endpoint: Endpoint,
         direction: EndpointDirection,
     ) -> Result<(), super::StandardRequestError<B::Error>> {
-        self.host.send_standard_status_request(
-            bus,
-            address,
-            super::SetupPacket::new(
-                super::REQUEST_TYPE_STANDARD_ENDPOINT_OUT,
-                super::REQUEST_CLEAR_FEATURE,
-                super::FEATURE_ENDPOINT_HALT,
-                endpoint_request_index(endpoint, direction),
-                0,
-            ),
-        )?;
         self.host
-            .reset_endpoint_toggles(address, &[(endpoint, direction)]);
-        Ok(())
+            .clear_endpoint_halt(bus, address, endpoint, direction)
     }
 
     /// Enables or disables the configured device's remote-wakeup feature.

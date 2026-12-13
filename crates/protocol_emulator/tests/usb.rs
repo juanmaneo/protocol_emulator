@@ -3489,6 +3489,122 @@ fn host_reads_device_and_interface_status_and_changes_remote_wakeup_state() {
 }
 
 #[test]
+fn host_endpoint_halt_requests_report_status_and_reset_data_toggles() {
+    let address = Address::new(5).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut device = active_duplex_endpoint_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("device enumeration succeeds");
+
+    assert_eq!(
+        host.get_endpoint_status(&mut device, address, endpoint, EndpointDirection::Out),
+        Ok(0),
+        "the configured OUT endpoint starts unhalted"
+    );
+    assert_eq!(
+        host.get_endpoint_status(&mut device, address, endpoint, EndpointDirection::In),
+        Ok(0),
+        "the configured IN endpoint starts unhalted"
+    );
+    assert_eq!(
+        host.send_out(&mut device, address, endpoint, vec![0x10]),
+        Ok(HostTransactionResponse::Acknowledged),
+        "the initial OUT packet is accepted"
+    );
+    host.set_endpoint_halt(&mut device, address, endpoint, EndpointDirection::Out)
+        .expect("the host can halt the configured OUT endpoint");
+    assert_eq!(
+        host.get_endpoint_status(&mut device, address, endpoint, EndpointDirection::Out),
+        Ok(1),
+        "GET_STATUS reports the OUT halt"
+    );
+    host.clear_endpoint_halt(&mut device, address, endpoint, EndpointDirection::Out)
+        .expect("the host can clear the OUT endpoint halt");
+    assert_eq!(
+        host.send_out(&mut device, address, endpoint, vec![0x11]),
+        Ok(HostTransactionResponse::Acknowledged),
+        "clearing halt restarts the host and device OUT toggles"
+    );
+    assert_eq!(
+        device.received_out_payloads(endpoint),
+        Some(&[vec![0x10], vec![0x11]][..]),
+        "the post-clear DATA0 packet is delivered once"
+    );
+
+    device
+        .queue_in_payload(endpoint, vec![0x20])
+        .expect("the IN payload fits the configured endpoint");
+    assert_eq!(
+        host.receive_in(&mut device, address, endpoint),
+        Ok(HostTransactionResponse::Data(vec![0x20])),
+        "the initial IN packet is accepted"
+    );
+    host.set_endpoint_halt(&mut device, address, endpoint, EndpointDirection::In)
+        .expect("the host can halt the configured IN endpoint");
+    assert_eq!(
+        host.get_endpoint_status(&mut device, address, endpoint, EndpointDirection::In),
+        Ok(1),
+        "GET_STATUS reports the IN halt"
+    );
+    host.clear_endpoint_halt(&mut device, address, endpoint, EndpointDirection::In)
+        .expect("the host can clear the IN endpoint halt");
+    device
+        .queue_in_payload(endpoint, vec![0x21])
+        .expect("the next IN payload fits the configured endpoint");
+    assert_eq!(
+        host.receive_in(&mut device, address, endpoint),
+        Ok(HostTransactionResponse::Data(vec![0x21])),
+        "clearing halt restarts the host and device IN toggles"
+    );
+}
+
+#[test]
+fn host_endpoint_status_reports_stalls_bad_lengths_and_bus_errors() {
+    let address = Address::new(0).expect("default address fits");
+    let endpoint = Endpoint::new(2).expect("endpoint fits");
+    let mut device = active_duplex_endpoint_device();
+    let mut host = FullSpeedHost::new();
+    assert_eq!(
+        host.get_endpoint_status(&mut device, address, endpoint, EndpointDirection::In),
+        Err(StandardRequestError::UnexpectedResponse(
+            HostTransactionResponse::Stall
+        )),
+        "GET_STATUS reports STALL for an inactive endpoint"
+    );
+
+    let mut malformed_data = ScriptedBus::default();
+    malformed_data.setup_acknowledged();
+    malformed_data.in_data_acknowledged(DataPid::Data1, vec![1]);
+    assert_eq!(
+        host.get_endpoint_status(
+            &mut malformed_data,
+            address,
+            Endpoint::new(1).expect("endpoint fits"),
+            EndpointDirection::In,
+        ),
+        Err(StandardRequestError::ResponseLengthMismatch {
+            expected: 2,
+            actual: 1,
+        }),
+        "GET_STATUS requires a two-byte endpoint status"
+    );
+
+    let mut failed_bus = ScriptedBus::default();
+    failed_bus.fail();
+    assert_eq!(
+        host.get_endpoint_status(
+            &mut failed_bus,
+            address,
+            Endpoint::new(1).expect("endpoint fits"),
+            EndpointDirection::In,
+        ),
+        Err(StandardRequestError::Bus(ScriptedBusError)),
+        "endpoint status requests preserve transport failures"
+    );
+}
+
+#[test]
 fn host_interface_change_resets_only_that_interfaces_endpoint_toggles() {
     let address = Address::new(5).expect("assigned address fits");
     let mut device = multi_interface_endpoint_device();

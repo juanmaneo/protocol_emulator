@@ -1597,6 +1597,14 @@ const fn endpoint_address(index: u16) -> Option<(Endpoint, EndpointDirection)> {
     Some((endpoint, direction))
 }
 
+const fn endpoint_request_index(endpoint: Endpoint, direction: EndpointDirection) -> u16 {
+    let direction_bit = match direction {
+        EndpointDirection::Out => 0,
+        EndpointDirection::In => 0x80,
+    };
+    endpoint.get() as u16 | direction_bit
+}
+
 /// Routes full-speed host packets to one addressed device and its configured endpoints.
 ///
 /// OUT and SETUP tokens are paired with the following DATA packet. IN tokens return queued endpoint
@@ -3790,6 +3798,90 @@ impl FullSpeedHost {
                 2,
             ),
         )
+    }
+
+    /// Reads the two-byte status of an endpoint over endpoint zero.
+    ///
+    /// # Errors
+    /// Returns [`StandardRequestError::UnexpectedResponse`] if the endpoint is inactive or a control
+    /// stage is not accepted, [`StandardRequestError::ResponseLengthMismatch`] if the data stage is
+    /// not two bytes, or [`StandardRequestError::Bus`] if the packet transport fails.
+    pub fn get_endpoint_status<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    ) -> Result<u16, StandardRequestError<B::Error>> {
+        self.read_standard_word(
+            bus,
+            address,
+            SetupPacket::new(
+                REQUEST_TYPE_STANDARD_ENDPOINT_IN,
+                REQUEST_GET_STATUS,
+                0,
+                endpoint_request_index(endpoint, direction),
+                2,
+            ),
+        )
+    }
+
+    /// Sets an endpoint's halt feature over endpoint zero.
+    ///
+    /// The device applies the change after acknowledging the status packet.
+    ///
+    /// # Errors
+    /// Returns [`StandardRequestError::UnexpectedResponse`] if the endpoint is inactive or a control
+    /// stage is not accepted, [`StandardRequestError::ResponseLengthMismatch`] if the status packet
+    /// is not empty, or [`StandardRequestError::Bus`] if the packet transport fails.
+    pub fn set_endpoint_halt<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    ) -> Result<(), StandardRequestError<B::Error>> {
+        self.send_standard_status_request(
+            bus,
+            address,
+            SetupPacket::new(
+                REQUEST_TYPE_STANDARD_ENDPOINT_OUT,
+                REQUEST_SET_FEATURE,
+                FEATURE_ENDPOINT_HALT,
+                endpoint_request_index(endpoint, direction),
+                0,
+            ),
+        )
+    }
+
+    /// Clears an endpoint's halt feature and resets its host-side DATA toggle to DATA0.
+    ///
+    /// The device applies the change after acknowledging the status packet.
+    ///
+    /// # Errors
+    /// Returns [`StandardRequestError::UnexpectedResponse`] if the endpoint is inactive or a control
+    /// stage is not accepted, [`StandardRequestError::ResponseLengthMismatch`] if the status packet
+    /// is not empty, or [`StandardRequestError::Bus`] if the packet transport fails.
+    pub fn clear_endpoint_halt<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    ) -> Result<(), StandardRequestError<B::Error>> {
+        self.send_standard_status_request(
+            bus,
+            address,
+            SetupPacket::new(
+                REQUEST_TYPE_STANDARD_ENDPOINT_OUT,
+                REQUEST_CLEAR_FEATURE,
+                FEATURE_ENDPOINT_HALT,
+                endpoint_request_index(endpoint, direction),
+                0,
+            ),
+        )?;
+        self.reset_endpoint_toggles(address, &[(endpoint, direction)]);
+        Ok(())
     }
 
     /// Enables or disables the configured device's remote-wakeup feature over endpoint zero.
