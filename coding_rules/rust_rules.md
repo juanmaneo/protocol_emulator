@@ -71,8 +71,7 @@ set in `Cargo.toml`, the toolchain pinned in `rust-toolchain.toml`, and the work
 
 ## 7. Concurrency and async
 1. Prefer message passing over shared state.
-2. Never call a blocking operation (file, network, `std::thread::sleep`, heavy computation) inside an
-   async task.
+2. Never call a blocking operation (file, network, `std::thread::sleep`, heavy computation) inside an async task.
 3. Every spawned thread or task is joined, or owned by something that joins it, and its errors propagate.
 
 ## 8. Comments and docs
