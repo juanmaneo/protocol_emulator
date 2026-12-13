@@ -600,6 +600,3 @@ pub(crate) fn run(root: &Path, cycles: &str) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-#[path = "../tests/unit/sv_check.rs"]
-mod tests;

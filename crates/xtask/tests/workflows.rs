@@ -93,6 +93,114 @@ EOF
     );
 }
 
+fn sv_check_tools(root: &Scratch) {
+    for directory in [
+        "systemverilog/rtl",
+        "systemverilog/fpga",
+        "systemverilog/tiny_tapeout",
+        "tiny_tapeout/src",
+        "tiny_tapeout/test",
+        "systemverilog/testbench/rtl",
+        "pdk/ihp-sg13cmos5l",
+        "crates/etpu/tests/vectors/acc24",
+        "examples",
+    ] {
+        fs::create_dir_all(root.root().join(directory)).expect("workflow directory");
+    }
+    root.write(
+        "crates/xtask/templates/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv",
+        "module RM_IHPSG13_1P_64x16_c2; endmodule\n",
+    )
+    .expect("lint stub template");
+    for model in [
+        "RM_IHPSG13_1P_64x16_c2.v",
+        "RM_IHPSG13_1P_core_behavioral.v",
+    ] {
+        root.write(
+            &format!("target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog/{model}"),
+            "",
+        )
+        .expect("mock PDK simulation model");
+    }
+    root.write("examples/demo.hex", "1234 # comment\n\nabcd E000\n")
+        .expect("hex listing");
+    root.write("crates/etpu/tests/vectors/demo.ops", "vector\n")
+        .expect("eTPU vector");
+    root.write("crates/etpu/tests/vectors/acc24/demo.ops", "vector\n")
+        .expect("24-bit eTPU vector");
+
+    tool(root, "verilator", r#"test "$1" = --lint-only"#);
+    tool(root, "yosys", ":");
+    tool(
+        root,
+        "iverilog",
+        r#"
+        output=
+        while [ "$#" -gt 0 ]; do
+            if [ "$1" = -o ]; then output=$2; shift 2; else shift; fi
+        done
+        test -n "$output"
+        : > "$output"
+    "#,
+    );
+    tool(
+        root,
+        "vvp",
+        r#"
+        binary=$2
+        hex=
+        self_test=
+        for argument do
+            case "$argument" in
+                +HEX=*) hex=${argument#+HEX=};;
+                +SELFTEST) self_test=1;;
+                +OPS=*) self_test=1;;
+            esac
+        done
+        if [ "$TEST_MODE" = bad-pass ]; then
+            printf 'not PASS\nPASS extra\n'
+            exit 0
+        fi
+        if [ -n "$self_test" ] || [ -z "$hex" ]; then
+            echo PASS
+            exit 0
+        fi
+        test "$(wc -l < "$hex")" -eq 64
+        test "$(sed -n '1p' "$hex")" = 1234
+        test "$(sed -n '2p' "$hex")" = ABCD
+        test "$(sed -n '3p' "$hex")" = E000
+        case "$binary" in
+            *core.vvp) printf '0 0 0\nPASS\n';;
+            *) printf '0 0 0\n';;
+        esac
+    "#,
+    );
+    tool(
+        root,
+        "cargo",
+        r#"
+        test "$1" = build
+        bin="$XTASK_TEST_ROOT/target/x86_64-unknown-linux-musl/debug"
+        mkdir -p "$bin"
+        cat > "$bin/protocol_emulator" <<'EOF'
+#!/bin/sh
+printf '0 0 0\n'
+EOF
+        cat > "$bin/etpu" <<'EOF'
+#!/bin/sh
+output=
+while [ "$#" -gt 0 ]; do
+    if [ "$1" = --hex ]; then output=$2; shift 2; else shift; fi
+done
+mkdir -p "$output"
+: > "$output/ops.hex"
+: > "$output/expected.hex"
+EOF
+        chmod +x "$bin/protocol_emulator" "$bin/etpu"
+    "#,
+    );
+}
+
 // Run each scenario in a child to isolate PATH and the mock tools' environment from other tests.
 fn invoke(root: &Scratch, task: &str, mode: &str) -> Output {
     let paths = [root.root().join("tools"), "/usr/bin".into(), "/bin".into()];
@@ -314,6 +422,32 @@ fn hdl_check_builds_and_warning_fatal_lints_both_designs() {
             .expect("temporary directory")
             .count(),
         0
+    );
+}
+
+#[test]
+fn sv_check_uses_public_task_to_pad_listings_and_require_an_exact_pass_line() {
+    let root = Scratch::new("sv-check").expect("create repository");
+    sv_check_tools(&root);
+
+    let output = invoke(&root, "sv-check", "ok");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("runs match Rust"),
+        "{}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+
+    let output = invoke(&root, "sv-check", "bad-pass");
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("did not print PASS"),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
     );
 }
 

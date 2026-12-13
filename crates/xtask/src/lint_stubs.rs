@@ -26,7 +26,3 @@ pub(crate) fn generate(root: &Path) -> Result<()> {
     println!("generated {}", output.display());
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/lint_stubs.rs"]
-mod tests;

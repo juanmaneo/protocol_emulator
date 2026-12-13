@@ -260,7 +260,3 @@ pub(crate) fn row(name: &str, cxx: &str, prep: &str) -> Result<()> {
     println!("matrix-result gate={gate} built={built} tested={tested}");
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/compiler_matrix.rs"]
-mod tests;

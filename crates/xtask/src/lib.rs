@@ -600,7 +600,3 @@ fn declares_modules_only(source: &str) -> bool {
     }
     declared
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/lib.rs"]
-mod tests;

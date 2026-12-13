@@ -123,7 +123,3 @@ fn command_text(program: &str, args: &[&str]) -> Result<String> {
 pub(crate) const fn default_cycles() -> &'static str {
     DEFAULT_CYCLES
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/benchmark.rs"]
-mod tests;

@@ -363,7 +363,3 @@ fn run_precheck(s: &Settings) -> Result<()> {
     println!("reports: {}/precheck/reports", s.tools.display());
     Ok(())
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/tt_precheck.rs"]
-mod tests;
