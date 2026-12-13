@@ -1,0 +1,97 @@
+{
+  "DESIGN_NAME": "br_brick",
+  "VERILOG_FILES": [
+    "dir::../../systemverilog/rtl/pe_pkg.sv",
+    "dir::../../systemverilog/rtl/pe_alu_slice.sv",
+    "dir::../../systemverilog/rtl/pe_instruction_memory_bank.sv",
+    "dir::../../systemverilog/rtl/pe_instruction_memory.sv",
+    "dir::../../systemverilog/rtl/protocol_emulator.sv",
+    "dir::../../systemverilog/rtl/pe_cpu32.sv",
+    "dir::../../systemverilog/rtl/pe_cache.sv",
+    "dir::../../systemverilog/rtl/pe_cache_bridge.sv",
+    "dir::../../systemverilog/rtl/pe_cache_hier.sv",
+    "dir::../../systemverilog/rtl/etpu.sv",
+    "dir::../../systemverilog/rtl/etpu_port.sv",
+    "dir::../../systemverilog/rtl/etpu_dual.sv",
+    "dir::../../systemverilog/rtl/br_etpu_grid.sv",
+    "dir::../../systemverilog/rtl/br_brick.sv"
+  ],
+  "PDK": "ihp-sg13cmos5l",
+  "STD_CELL_LIBRARY": "sg13cmos5l_stdcell",
+  "CLOCK_PORT": "clk",
+  "CLOCK_PERIOD": 10.4,
+  "SYNTH_STRATEGY": "AREA 0",
+  "PNR_SDC_FILE": "dir::br_brick.sdc",
+  "SIGNOFF_SDC_FILE": "dir::br_brick.sdc",
+  "FP_SIZING": "absolute",
+  "DIE_AREA": "0 0 1724.16 710.64",
+  "TOP_MARGIN_MULT": 1,
+  "BOTTOM_MARGIN_MULT": 1,
+  "LEFT_MARGIN_MULT": 6,
+  "RIGHT_MARGIN_MULT": 6,
+  "PL_TARGET_DENSITY_PCT": 85,
+  "RUN_LINTER": 1,
+  "RUN_KLAYOUT_XOR": 0,
+  "RUN_MAGIC_DRC": 1,
+  "RUN_KLAYOUT_DRC": 1,
+  "KLAYOUT_DRC_RUNSET": "pdk_dir::libs.tech/klayout/tech/drc/ihp-sg13cmos5l.drc",
+  "PDN_MACRO_CONNECTIONS": [
+    "fabric\\.g_bridge\\\\\\[0\\\\\\]\\.bridge VPWR VGND VPWR VGND",
+    "fabric\\.g_bridge\\\\\\[1\\\\\\]\\.bridge VPWR VGND VPWR VGND",
+    "fabric\\.g_bridge\\\\\\[2\\\\\\]\\.bridge VPWR VGND VPWR VGND",
+    "fabric\\.g_bridge\\\\\\[3\\\\\\]\\.bridge VPWR VGND VPWR VGND"
+  ],
+  "VSRC_LOC_FILES": {
+    "VPWR": "dir::br_brick_vpwr.vsrc",
+    "VGND": "dir::br_brick_vgnd.vsrc"
+  },
+  "WIRE_LENGTH_THRESHOLD": 1000,
+  "DESIGN_REPAIR_MAX_SLEW_PCT": 30,
+  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 300,
+  "DESIGN_REPAIR_BUFFER_OUTPUT_PORTS": 0,
+  "MAX_FANOUT_CONSTRAINT": 8,
+  "RUN_POST_GRT_DESIGN_REPAIR": true,
+  "RUN_ANTENNA_REPAIR": true,
+  "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 30,
+  "GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH": 300,
+  "GRT_ALLOW_CONGESTION": 1,
+  "PL_RESIZER_HOLD_SLACK_MARGIN": 0,
+  "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
+  "IO_PIN_H_LENGTH": 2,
+  "IO_PIN_V_LENGTH": 2,
+  "CTS_DISTANCE_BETWEEN_BUFFERS": 100,
+  "CTS_APPLY_NDR": "none",
+  "GRT_ANTENNA_REPAIR_DIODE_ONLY": true,
+  "MAGIC_DEF_LABELS": 0,
+  "MAGIC_WRITE_LEF_PINONLY": 1,
+  "MACROS": {
+    "br_bridge": {
+      "gds": ["dir::../../target/librelane/macros/br_bridge/br_bridge.gds"],
+      "lef": ["dir::../../target/librelane/macros/br_bridge/br_bridge.lef"],
+      "vh": ["dir::br_bridge_params.blackbox.v"],
+      "lib": {
+        "nom_typ_1p20V_25C": ["dir::../../target/librelane/macros/br_bridge/br_bridge__nom_typ_1p20V_25C.lib"],
+        "nom_fast_1p32V_m40C": ["dir::../../target/librelane/macros/br_bridge/br_bridge__nom_fast_1p32V_m40C.lib"],
+        "nom_slow_1p08V_125C": ["dir::../../target/librelane/macros/br_bridge/br_bridge__nom_slow_1p08V_125C.lib"]
+      },
+      "instances": {
+        "fabric.g_bridge[0].bridge": {
+          "location": [400, 304.24],
+          "orientation": "N"
+        },
+        "fabric.g_bridge[1].bridge": {
+          "location": [1429.16, 154.62],
+          "orientation": "N"
+        },
+        "fabric.g_bridge[2].bridge": {
+          "location": [5, 154.62],
+          "orientation": "FN"
+        },
+        "fabric.g_bridge[3].bridge": {
+          "location": [1034.16, 5],
+          "orientation": "N"
+        }
+      }
+    }
+  }
+}

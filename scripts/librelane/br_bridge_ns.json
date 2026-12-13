@@ -1,0 +1,71 @@
+{
+  "DESIGN_NAME": "br_bridge",
+  "VERILOG_FILES": [
+    "dir::../../systemverilog/rtl/br_efpga.sv",
+    "dir::../../systemverilog/rtl/br_efpga_client.sv",
+    "dir::../../systemverilog/rtl/br_sram_arbiter.sv",
+    "dir::../../systemverilog/rtl/br_cache.sv",
+    "dir::../../systemverilog/rtl/br_sram_macro.sv",
+    "dir::../../systemverilog/rtl/br_bridge.sv"
+  ],
+  "PDK": "ihp-sg13cmos5l",
+  "STD_CELL_LIBRARY": "sg13cmos5l_stdcell",
+  "CLOCK_PORT": "clk",
+  "CLOCK_PERIOD": 10.4,
+  "PNR_SDC_FILE": "dir::br_bridge.sdc",
+  "SIGNOFF_SDC_FILE": "dir::br_bridge.sdc",
+  "FP_SIZING": "absolute",
+  "DIE_AREA": "0 0 401.4 296",
+  "IO_PIN_ORDER_CFG": "dir::br_bridge_pins.cfg",
+  "ERRORS_ON_UNMATCHED_IO": "both",
+  "ROUTING_OBSTRUCTIONS": [
+    ["Metal4", 82.08, 213.36, 318.88, 277.72],
+    ["Metal3", 82.08, 212.56, 318.88, 213.36],
+    ["Metal2", 81.28, 213.36, 82.08, 277.72],
+    ["Metal2", 318.88, 213.36, 319.68, 277.72]
+  ],
+  "PL_TARGET_DENSITY_PCT": 85,
+  "RUN_LINTER": 1,
+  "RUN_KLAYOUT_XOR": 0,
+  "RUN_MAGIC_DRC": 1,
+  "MAGIC_DRC_MAGLEFS": ["dir::maglef/RM_IHPSG13_1P_64x16_c2.mag"],
+  "RUN_KLAYOUT_DRC": 1,
+  "KLAYOUT_DRC_RUNSET": "pdk_dir::libs.tech/klayout/tech/drc/ihp-sg13cmos5l.drc",
+  "PDN_MACRO_CONNECTIONS": [
+    "sram\\.u_macro VPWR VGND VDD! VSS!",
+    "sram\\.u_macro VPWR VGND VDDARRAY! VSS!"
+  ],
+  "VSRC_LOC_FILES": {
+    "VPWR": "dir::../../target/librelane/br_bridge_ns_vsrc/br_bridge_ns_vpwr.vsrc",
+    "VGND": "dir::../../target/librelane/br_bridge_ns_vsrc/br_bridge_ns_vgnd.vsrc"
+  },
+  "RT_MAX_LAYER": "Metal4",
+  "WIRE_LENGTH_THRESHOLD": 1000,
+  "DESIGN_REPAIR_MAX_SLEW_PCT": 30,
+  "DESIGN_REPAIR_MAX_WIRE_LENGTH": 80,
+  "MAX_FANOUT_CONSTRAINT": 8,
+  "RUN_POST_GRT_DESIGN_REPAIR": true,
+  "GRT_DESIGN_REPAIR_MAX_SLEW_PCT": 30,
+  "GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH": 80,
+  "CTS_DISTANCE_BETWEEN_BUFFERS": 100,
+  "CTS_APPLY_NDR": "none",
+  "GRT_ANTENNA_REPAIR_DIODE_ONLY": true,
+  "MACROS": {
+    "RM_IHPSG13_1P_64x16_c2": {
+      "gds": ["dir::../../target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_64x16_c2.gds"],
+      "lef": ["dir::../../target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_64x16_c2.lef"],
+      "vh": ["dir::RM_IHPSG13_1P_64x16_c2.v"],
+      "lib": {
+        "nom_typ_1p20V_25C": ["dir::../../target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_64x16_c2_typ_1p20V_25C.lib"],
+        "nom_fast_1p32V_m40C": ["dir::../../target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_64x16_c2_fast_1p32V_m55C.lib"],
+        "nom_slow_1p08V_125C": ["dir::../../target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_64x16_c2_slow_1p08V_125C.lib"]
+      },
+      "instances": {
+        "sram.u_macro": {
+          "location": [82.08, 213.36],
+          "orientation": "N"
+        }
+      }
+    }
+  }
+}
