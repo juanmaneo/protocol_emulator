@@ -4,8 +4,8 @@
 //!
 //! The endpoint and device models cover bulk IN/OUT DATA toggles, finite buffering and transaction
 //! handshakes. The host models segment OUT transfers and receive IN transfers, including NAK, NYET
-//! and PING flow control. These models do not implement enumeration, endpoint descriptors, retry
-//! limits, packet timing, or the High-Speed PHY.
+//! and PING flow control. Hosts can opt into a retry limit. These models do not implement
+//! enumeration, endpoint descriptors, packet timing, or the High-Speed PHY.
 
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
@@ -374,6 +374,9 @@ pub enum HighSpeedBulkOutHostError {
     /// The endpoint halted the transfer.
     #[error("High-Speed bulk OUT endpoint stalled the transfer")]
     Stalled,
+    /// The configured number of retransmissions was exceeded.
+    #[error("High-Speed bulk OUT retry limit {limit} was exceeded")]
+    RetryLimitExceeded { limit: usize },
 }
 
 /// The next action after a High-Speed bulk OUT device response.
@@ -390,6 +393,7 @@ pub enum HighSpeedBulkOutHostProgress {
 struct PendingOutTransfer {
     current_payload: Vec<u8>,
     remaining_payloads: VecDeque<Vec<u8>>,
+    retries: usize,
 }
 
 impl PendingOutTransfer {
@@ -409,6 +413,7 @@ impl PendingOutTransfer {
         Self {
             current_payload,
             remaining_payloads,
+            retries: 0,
         }
     }
 }
@@ -425,13 +430,15 @@ enum HostState {
 /// Payloads are split into packets of at most 512 bytes; an empty transfer sends one zero-length
 /// DATA packet. ACK and NYET accept the current packet and advance the DATA toggle. NYET causes a
 /// PING before the next packet; PING NAK is retried when the caller asks for the next action. OUT NAK
-/// retransmits the same token and DATA packet. This model has no retry limit and does not model bus
-/// timing or electrical behavior.
+/// retransmits the same token and DATA packet. [`Self::with_retry_limit`] optionally bounds
+/// retransmissions for NAK and PING NAK responses. The default constructor is unbounded, and neither
+/// mode models retry timing or electrical behavior.
 #[derive(Debug)]
 pub struct HighSpeedBulkOutHost {
     address: Address,
     endpoint_number: Endpoint,
     expected_toggle: DataToggle,
+    retry_limit: Option<usize>,
     state: HostState,
 }
 
@@ -441,10 +448,34 @@ impl HighSpeedBulkOutHost {
     /// # Errors
     /// Returns [`HighSpeedBulkOutHostError::Packet`] for an address above 127 or endpoint above 15.
     pub fn new(address: u8, endpoint_number: u8) -> Result<Self, HighSpeedBulkOutHostError> {
+        Self::create(address, endpoint_number, None)
+    }
+
+    /// Creates a host manager that stops after `retry_limit` retransmissions for a packet.
+    ///
+    /// NAK responses to OUT and PING transactions count toward the limit. Accepted packets reset
+    /// the count before the next packet. A limit of zero disables retransmission.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkOutHostError::Packet`] for an address above 127 or endpoint above 15.
+    pub fn with_retry_limit(
+        address: u8,
+        endpoint_number: u8,
+        retry_limit: usize,
+    ) -> Result<Self, HighSpeedBulkOutHostError> {
+        Self::create(address, endpoint_number, Some(retry_limit))
+    }
+
+    fn create(
+        address: u8,
+        endpoint_number: u8,
+        retry_limit: Option<usize>,
+    ) -> Result<Self, HighSpeedBulkOutHostError> {
         Ok(Self {
             address: Address::new(address)?,
             endpoint_number: Endpoint::new(endpoint_number)?,
             expected_toggle: DataToggle::Zero,
+            retry_limit,
             state: HostState::Idle,
         })
     }
@@ -496,7 +527,15 @@ impl HighSpeedBulkOutHost {
             (HostState::AwaitingOutHandshake(pending_transfer), HandshakePid::Nyet) => {
                 self.accept_current_packet(pending_transfer, true)
             }
-            (HostState::AwaitingOutHandshake(pending_transfer), HandshakePid::Nak) => {
+            (HostState::AwaitingOutHandshake(mut pending_transfer), HandshakePid::Nak) => {
+                if let Some(retry_limit) = self.retry_limit {
+                    if pending_transfer.retries >= retry_limit {
+                        return Err(HighSpeedBulkOutHostError::RetryLimitExceeded {
+                            limit: retry_limit,
+                        });
+                    }
+                }
+                pending_transfer.retries = pending_transfer.retries.saturating_add(1);
                 let packets = self.out_transaction(&pending_transfer.current_payload);
                 self.state = HostState::AwaitingOutHandshake(pending_transfer);
                 Ok(HighSpeedBulkOutHostProgress::Transmit(packets))
@@ -509,7 +548,15 @@ impl HighSpeedBulkOutHost {
                 self.state = HostState::AwaitingOutHandshake(pending_transfer);
                 Ok(HighSpeedBulkOutHostProgress::Transmit(packets))
             }
-            (HostState::AwaitingPingHandshake(pending_transfer), HandshakePid::Nak) => {
+            (HostState::AwaitingPingHandshake(mut pending_transfer), HandshakePid::Nak) => {
+                if let Some(retry_limit) = self.retry_limit {
+                    if pending_transfer.retries >= retry_limit {
+                        return Err(HighSpeedBulkOutHostError::RetryLimitExceeded {
+                            limit: retry_limit,
+                        });
+                    }
+                }
+                pending_transfer.retries = pending_transfer.retries.saturating_add(1);
                 self.state = HostState::AwaitingPingHandshake(pending_transfer);
                 Ok(HighSpeedBulkOutHostProgress::Transmit(vec![
                     self.ping_token(),
@@ -534,6 +581,7 @@ impl HighSpeedBulkOutHost {
         match pending_transfer.remaining_payloads.pop_front() {
             Some(next_payload) => {
                 pending_transfer.current_payload = next_payload;
+                pending_transfer.retries = 0;
                 if wait_for_ping {
                     self.state = HostState::AwaitingPingHandshake(pending_transfer);
                     Ok(HighSpeedBulkOutHostProgress::Transmit(vec![
@@ -907,6 +955,9 @@ pub enum HighSpeedBulkInHostError {
     /// The endpoint halted the transfer.
     #[error("High-Speed bulk IN endpoint stalled the transfer")]
     Stalled,
+    /// The configured number of retransmissions was exceeded.
+    #[error("High-Speed bulk IN retry limit {limit} was exceeded")]
+    RetryLimitExceeded { limit: usize },
 }
 
 /// The next packet or completion result of a High-Speed bulk IN host transfer.
@@ -933,6 +984,7 @@ pub enum HighSpeedBulkInHostProgress {
 struct PendingInHostTransfer {
     requested_length: NonZeroUsize,
     received_payload: Vec<u8>,
+    retries: usize,
 }
 
 #[derive(Debug)]
@@ -947,12 +999,14 @@ enum InHostState {
 /// delivered twice. A transfer completes when its requested byte count is reached or the device
 /// sends a short packet (including a zero-length packet). Packet boundaries are preserved, so the
 /// returned payload may exceed the requested length by the remainder of its last packet; the result
-/// marks this with `overflow`. NAK causes another IN token. There is no retry limit or bus timing.
+/// marks this with `overflow`. NAK causes another IN token. Use [`Self::with_retry_limit`] to bound
+/// NAK retries; the default constructor is unbounded. Bus timing is not modeled.
 #[derive(Debug)]
 pub struct HighSpeedBulkInHost {
     address: Address,
     endpoint_number: Endpoint,
     expected_toggle: DataToggle,
+    retry_limit: Option<usize>,
     state: InHostState,
 }
 
@@ -962,10 +1016,33 @@ impl HighSpeedBulkInHost {
     /// # Errors
     /// Returns [`HighSpeedBulkInHostError::Packet`] for an address above 127 or endpoint above 15.
     pub fn new(address: u8, endpoint_number: u8) -> Result<Self, HighSpeedBulkInHostError> {
+        Self::create(address, endpoint_number, None)
+    }
+
+    /// Creates a host manager that stops after `retry_limit` NAK retransmissions.
+    ///
+    /// A limit of zero disables retransmission.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkInHostError::Packet`] for an address above 127 or endpoint above 15.
+    pub fn with_retry_limit(
+        address: u8,
+        endpoint_number: u8,
+        retry_limit: usize,
+    ) -> Result<Self, HighSpeedBulkInHostError> {
+        Self::create(address, endpoint_number, Some(retry_limit))
+    }
+
+    fn create(
+        address: u8,
+        endpoint_number: u8,
+        retry_limit: Option<usize>,
+    ) -> Result<Self, HighSpeedBulkInHostError> {
         Ok(Self {
             address: Address::new(address)?,
             endpoint_number: Endpoint::new(endpoint_number)?,
             expected_toggle: DataToggle::Zero,
+            retry_limit,
             state: InHostState::Idle,
         })
     }
@@ -984,6 +1061,7 @@ impl HighSpeedBulkInHost {
         self.state = InHostState::AwaitingData(PendingInHostTransfer {
             requested_length,
             received_payload: Vec::new(),
+            retries: 0,
         });
         Ok(vec![self.in_token()])
     }
@@ -1011,6 +1089,14 @@ impl HighSpeedBulkInHost {
         };
         match &response.kind {
             PacketKind::Handshake(HandshakePid::Nak) => {
+                if let Some(retry_limit) = self.retry_limit {
+                    if pending_transfer.retries >= retry_limit {
+                        return Err(HighSpeedBulkInHostError::RetryLimitExceeded {
+                            limit: retry_limit,
+                        });
+                    }
+                }
+                pending_transfer.retries = pending_transfer.retries.saturating_add(1);
                 self.state = InHostState::AwaitingData(pending_transfer);
                 Ok(HighSpeedBulkInHostProgress::Transmit(vec![self.in_token()]))
             }
@@ -1031,13 +1117,16 @@ impl HighSpeedBulkInHost {
                         maximum: HIGH_SPEED_BULK_MAX_PACKET_SIZE,
                     });
                 }
-                if *pid == self.expected_toggle.pid() {
+                let accepted = *pid == self.expected_toggle.pid();
+                if accepted {
                     pending_transfer.received_payload.extend_from_slice(payload);
+                    pending_transfer.retries = 0;
                     self.expected_toggle = self.expected_toggle.next();
                 }
-                let transfer_complete = payload.len() < HIGH_SPEED_BULK_MAX_PACKET_SIZE
-                    || pending_transfer.received_payload.len()
-                        >= pending_transfer.requested_length.get();
+                let transfer_complete = accepted
+                    && (payload.len() < HIGH_SPEED_BULK_MAX_PACKET_SIZE
+                        || pending_transfer.received_payload.len()
+                            >= pending_transfer.requested_length.get());
                 let acknowledgement = UsbPacket::handshake(HandshakePid::Ack);
                 if transfer_complete {
                     let overflow = pending_transfer.received_payload.len()

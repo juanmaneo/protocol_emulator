@@ -1045,3 +1045,124 @@ fn bulk_in_host_completes_and_acks_a_zero_length_packet() {
         "a zero-length packet terminates a bulk IN read"
     );
 }
+
+#[test]
+fn bulk_out_host_stops_after_the_configured_nak_retries() {
+    let mut host = HighSpeedBulkOutHost::with_retry_limit(7, 2, 1)
+        .expect("valid host endpoint and retry limit");
+    let initial = host
+        .start_transfer(vec![0xA5; HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1])
+        .expect("host starts the segmented transfer");
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Ok(HighSpeedBulkOutHostProgress::Transmit(initial.clone())),
+        "one configured retransmission is allowed for the first packet"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(HighSpeedBulkOutHostProgress::Transmit(vec![
+            token(TokenPid::Out, 7, 2),
+            data(DataPid::Data1, vec![0xA5]),
+        ])),
+        "accepting a packet advances the toggle and resets its retry budget"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Ok(HighSpeedBulkOutHostProgress::Transmit(vec![
+            token(TokenPid::Out, 7, 2),
+            data(DataPid::Data1, vec![0xA5]),
+        ])),
+        "the next packet receives a fresh retry budget"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Err(HighSpeedBulkOutHostError::RetryLimitExceeded { limit: 1 }),
+        "a second NAK exceeds the configured retry limit"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Err(HighSpeedBulkOutHostError::NoTransferInProgress),
+        "retry-limit failure terminates the active transfer"
+    );
+}
+
+#[test]
+fn bulk_out_host_limits_ping_retries_after_nyet() {
+    let mut host = HighSpeedBulkOutHost::with_retry_limit(7, 2, 0)
+        .expect("valid host endpoint and retry limit");
+    assert_eq!(
+        host.start_transfer(vec![0xA5; HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1])
+            .map(|_| ()),
+        Ok(()),
+        "host starts the segmented transfer"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nyet)),
+        Ok(HighSpeedBulkOutHostProgress::Transmit(vec![token(
+            TokenPid::Ping,
+            7,
+            2,
+        )])),
+        "NYET enters the PING readiness phase"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Err(HighSpeedBulkOutHostError::RetryLimitExceeded { limit: 0 }),
+        "a zero retry limit stops after the first PING NAK"
+    );
+}
+
+#[test]
+fn bulk_in_host_stops_after_the_configured_nak_retries() {
+    let mut host = HighSpeedBulkInHost::with_retry_limit(7, 2, 1)
+        .expect("valid host endpoint and retry limit");
+    let in_token = token(TokenPid::In, 7, 2);
+    assert_eq!(
+        host.start_transfer(transfer_length(32)),
+        Ok(vec![in_token.clone()]),
+        "host starts the IN transfer"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Ok(HighSpeedBulkInHostProgress::Transmit(vec![in_token])),
+        "one configured NAK retry is allowed"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Err(HighSpeedBulkInHostError::RetryLimitExceeded { limit: 1 }),
+        "a second NAK exceeds the retry limit"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Err(HighSpeedBulkInHostError::NoTransferInProgress),
+        "retry-limit failure terminates the active read"
+    );
+}
+
+#[test]
+fn bulk_in_host_does_not_finish_on_a_short_duplicate_packet() {
+    let mut host = HighSpeedBulkInHost::new(7, 2).expect("valid host endpoint");
+    assert_eq!(host.start_transfer(transfer_length(1)).map(|_| ()), Ok(()));
+    assert!(matches!(
+        host.handle_response(&data(DataPid::Data0, vec![0x11])),
+        Ok(HighSpeedBulkInHostProgress::Complete { .. })
+    ));
+    assert_eq!(host.start_transfer(transfer_length(1)).map(|_| ()), Ok(()));
+    assert_eq!(
+        host.handle_response(&data(DataPid::Data0, vec![0x22])),
+        Ok(HighSpeedBulkInHostProgress::Transmit(vec![
+            UsbPacket::handshake(HandshakePid::Ack),
+            token(TokenPid::In, 7, 2),
+        ])),
+        "a duplicate short packet is acknowledged but cannot complete the next read"
+    );
+    assert_eq!(
+        host.handle_response(&data(DataPid::Data1, vec![0x33])),
+        Ok(HighSpeedBulkInHostProgress::Complete {
+            acknowledgement: UsbPacket::handshake(HandshakePid::Ack),
+            payload: vec![0x33],
+            overflow: false,
+        }),
+        "only the next expected DATA PID contributes to completion"
+    );
+}
