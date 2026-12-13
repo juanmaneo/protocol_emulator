@@ -32,16 +32,63 @@ A nibble holds its own part of the datapath, so none of its registers, Q, operan
 
 Control stays in one place: a decoder, program counter, pipeline latches, DLY and instruction memory are shared by every nibble of the CPU. Each nibble receives the same selects.
 
-Two nibbles form a tiny CPU with an 8-bit datapath. The nibble link is 8 wires. Carry, zero, SHL and SHR cross it:
+Two nibbles form a tiny CPU with an 8-bit datapath. Control is shared, so the tiny CPU is one
+decoder, one program counter, one instruction memory and one set of pipeline latches, with two
+nibbles under it:
 
-| Wire | Direction | What crosses |
-| --- | --- | --- |
-| `carry_in`, group generate and propagate | up | the carry into bit 4, as a generate/propagate pair for the carry chain |
-| `zero` in and out | up | zero of the lower nibble, ANDed with this nibble's result |
-| `shl` in and out (`f`, `q`) | up | bit 3 of the SHL result, into bit 4 |
-| `shr` in and out (`f`, `q`) | down | bit 0 of the SHR result, into bit 3 |
+```text
++-------------------------------------------------------+
+|  tiny CPU: shared control                             |
+|  decoder, PC, pipeline, DLY, instruction memory,      |
+|  pins_in, pins_out (OUT drives pins from CPU 0)       |
++------------------------+------------------------------+
+|  nibble, low           |  nibble, high                |
+|  bits 3:0              |  bits 7:4                    |
+|  8 x 4-bit registers, Q, operand muxes, 4-bit ALU     |
++------------------------+------------------------------+
+                  nibble link (bit 3/4)
+```
 
-`pe_cpu32` names its carry links with the same rule: `carry[1]` is the nibble link in tiny CPU 0 (bit 3/4), `carry[2]` is L1 (bit 7/8), and so on up to `carry[7]` (bit 27/28).
+Each nibble holds its own part of the datapath, so none of it crosses the link:
+
+| Part | Per nibble |
+| --- | --- |
+| Register file | 8 × 4 bits |
+| Q | 4 bits |
+| Operand muxes and forwarding | 4 bits |
+| ALU | one `pe_alu_slice` |
+| Write-back | 4 bits |
+
+The nibble link has 8 wires in the earlier count. The RTL carries the carry as a generate and
+propagate pair, so the carry row is two signals; the count is not re-derived here.
+
+| Wires | Direction | What crosses |
+| ---: | --- | --- |
+| 1 | low to high | carry into the high nibble, as the carry chain's generate and propagate pair (`carry_group_g`, `carry_group_p`) |
+| 2 | low to high | bit 3 of the low nibble's result and Q, into bit 0 of the high nibble (`<< 1`) |
+| 2 | high to low | bit 0 of the high nibble's result and Q, into bit 3 of the low nibble (`>> 1`) |
+| 1 | low to high | zero so far: the low nibble's result is zero, ANDed with the high nibble |
+| 2 | high to low | C (carry out of the high nibble) and Z (zero over the whole result) |
+
+The low nibble's carry-in comes from control, not from the link. The high nibble's carry out is the
+C flag, and the flags return to the low nibble so every nibble takes the same branch.
+
+The carry, the zero chain and the downward shift bits all fall in the same EX cycle. The downward
+shift bits depend on the carry from the low nibble, so they arrive as late as the carry. The 32-bit
+CPU carries this chain through eight nibbles, which is why its timing is the first number to measure.
+
+Two points are still open:
+
+- `OUT` drives the 8 bits of `pins_out`, and those pins sit on tiny CPU 0. The high nibble's bits
+  7:4 need 4 more wires to the pin driver, which the link table does not list. Either the link
+  carries them, or the high nibble drives `pins_out[7:4]` directly.
+- Control is shared, so a nibble is a datapath slice, not a CPU that runs a program alone. To make a
+  nibble a self-contained cascadable block, each one needs its own decoder, program counter and
+  instruction memory. That means eight program memories instead of four, about 200,704 µm² of extra
+  flop memory (derived: 4 × 50,176, before decoders).
+
+`pe_cpu32` names its carry links with the same rule: `carry[1]` is the nibble link in tiny CPU 0
+(bit 3/4), `carry[2]` is L1 (bit 7/8), and so on up to `carry[7]` (bit 27/28).
 
 ## 32-bit CPU
 
