@@ -413,6 +413,18 @@ impl UsbPacket {
         self.full_speed_line_states()
     }
 
+    /// Decodes one low-speed packet from sampled J, K and SE0 bit-slot states.
+    ///
+    /// The state sequence has the same packet encoding as full speed. It contains one state per bit
+    /// slot, without the 64-clock expansion used by the 96 MHz pin model.
+    ///
+    /// # Errors
+    /// Returns the same framing, SYNC, stuffing, PID, packet-length and CRC errors as the
+    /// full-speed decoder.
+    pub fn decode_low_speed_line_states(states: &[LineState]) -> Result<Self, PacketError> {
+        Self::decode_full_speed_line_states(states)
+    }
+
     /// Decodes one full-speed packet from sampled J, K and SE0 bit-slot states.
     ///
     /// The input contains the initial idle J, SYNC, the packet fields and EOP. It must contain one

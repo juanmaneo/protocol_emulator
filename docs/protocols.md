@@ -127,7 +127,10 @@ example addresses the target directly.
   line changes, `dly 63` when it holds. Assuming a nominal 96 MHz clock, that is 666.7 ns and
   1.5 Mbit/s (derived, not measured). The ±1.5% low-speed tolerance corresponds to 94.56–97.44 MHz
   for this 64-cycle bit time; the configured clock has not been physically verified.
-- The 20 line slots are checked against `UsbPacket::low_speed_line_states` in Rust; each slot is 64 CPU cycles in the example. This checks digital packet encoding, not clock tolerance or electrical compliance.
+- Rust checks the 20 slots against `UsbPacket::low_speed_line_states`; the CPU example emits each
+  for 64 cycles. The software decoder validates token and data PID/CRC fields on the same slot format,
+  but the CPU example remains transmit-only. These checks do not establish clock tolerance or
+  electrical compliance.
 - Logic levels only. The board must provide the low-speed pull-up, open-drain behaviour and
   electrical protection. The example does not receive tokens, wait for a host or retry.
 

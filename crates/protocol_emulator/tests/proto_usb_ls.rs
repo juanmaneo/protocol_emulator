@@ -5,7 +5,7 @@
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
 
-use protocol_emulator::usb::{HandshakePid, LineState, UsbPacket};
+use protocol_emulator::usb::{DataPid, HandshakePid, LineState, TokenPid, UsbPacket};
 use testkit::{assert_only_driven, program, run_closed_loop};
 
 const J: u8 = 0b10;
@@ -108,4 +108,19 @@ fn packet_uses_exact_low_speed_slots_and_eop() {
             .all(|&pins| pins == J),
         "the bus must remain at J after EOP"
     );
+}
+
+#[test]
+fn low_speed_packet_decoder_accepts_tokens_and_data() {
+    let packets = [
+        UsbPacket::token(TokenPid::Out, 7, 1).expect("OUT token fields fit"),
+        UsbPacket::data(DataPid::Data0, vec![0x00, 0xFF]),
+        UsbPacket::data(DataPid::Data1, vec![0xFF, 0x00]),
+        UsbPacket::handshake(HandshakePid::Ack),
+    ];
+
+    for packet in packets {
+        let slots = packet.low_speed_line_states();
+        assert_eq!(UsbPacket::decode_low_speed_line_states(&slots), Ok(packet));
+    }
 }
