@@ -128,6 +128,9 @@ impl Error for ScriptedBusError {}
 #[derive(Default)]
 struct ScriptedBus {
     responses: VecDeque<Result<Option<UsbPacket>, ScriptedBusError>>,
+    packets: Vec<UsbPacket>,
+    fail_reset: bool,
+    resets: usize,
 }
 
 impl ScriptedBus {
@@ -137,6 +140,10 @@ impl ScriptedBus {
 
     fn fail(&mut self) {
         self.responses.push_back(Err(ScriptedBusError));
+    }
+
+    const fn fail_reset(&mut self) {
+        self.fail_reset = true;
     }
 
     fn setup_acknowledged(&mut self) {
@@ -197,10 +204,20 @@ impl ScriptedBus {
 impl FullSpeedPacketBus for ScriptedBus {
     type Error = ScriptedBusError;
 
-    fn exchange(&mut self, _packet: &UsbPacket) -> Result<Option<UsbPacket>, Self::Error> {
+    fn exchange(&mut self, packet: &UsbPacket) -> Result<Option<UsbPacket>, Self::Error> {
+        self.packets.push(packet.clone());
         match self.responses.pop_front() {
             Some(response) => response,
             None => Err(ScriptedBusError),
+        }
+    }
+
+    fn bus_reset(&mut self) -> Result<(), Self::Error> {
+        self.resets += 1;
+        if self.fail_reset {
+            Err(ScriptedBusError)
+        } else {
+            Ok(())
         }
     }
 }
@@ -223,6 +240,11 @@ impl FullSpeedPacketBus for DroppingResponseBus {
         } else {
             Ok(response)
         }
+    }
+
+    fn bus_reset(&mut self) -> Result<(), Self::Error> {
+        self.device.bus_reset();
+        Ok(())
     }
 }
 
@@ -915,6 +937,160 @@ fn packet_level_host_returns_no_response_for_other_addresses() {
     assert_eq!(
         host.receive_in(&mut device, address, endpoint),
         Ok(HostTransactionResponse::NoResponse)
+    );
+}
+
+#[test]
+fn packet_level_bus_reset_restores_default_state_and_requeues_unacknowledged_in_data() {
+    let address = Address::new(7).expect("address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let default_address = Address::new(0).expect("default address fits");
+    let mut device = enumerable_device();
+    device.assign_address(address);
+    device
+        .configure_endpoint(endpoint, EndpointDirection::Out, 64)
+        .expect("OUT endpoint is valid");
+    device
+        .configure_endpoint(endpoint, EndpointDirection::In, 64)
+        .expect("IN endpoint is valid");
+    let mut host = FullSpeedHost::new();
+
+    assert_eq!(
+        host.send_setup(&mut device, address, SetupPacket::new(0, 9, 1, 0, 0),),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        host.receive_in(
+            &mut device,
+            address,
+            Endpoint::new(0).expect("endpoint zero fits")
+        ),
+        Ok(HostTransactionResponse::Data(Vec::new()))
+    );
+    assert_eq!(
+        host.send_out(&mut device, address, endpoint, vec![0x11]),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    device
+        .queue_in_payload(endpoint, vec![0x22])
+        .expect("IN payload fits endpoint");
+    assert_eq!(
+        host.receive_in(&mut device, address, endpoint),
+        Ok(HostTransactionResponse::Data(vec![0x22]))
+    );
+
+    device
+        .queue_in_payload(endpoint, vec![0x33])
+        .expect("second IN payload fits endpoint");
+    let in_token =
+        UsbPacket::token(TokenPid::In, address.get(), endpoint.get()).expect("IN token fields fit");
+    assert_eq!(
+        device.handle_packet(&in_token),
+        Ok(Some(UsbPacket::data(DataPid::Data1, vec![0x33])))
+    );
+    device
+        .set_endpoint_halted(endpoint, EndpointDirection::Out, true)
+        .expect("OUT endpoint is configured");
+    device
+        .set_endpoint_halted(endpoint, EndpointDirection::In, true)
+        .expect("IN endpoint is configured");
+
+    let out_token = UsbPacket::token(TokenPid::Out, address.get(), endpoint.get())
+        .expect("OUT token fields fit");
+    assert_eq!(device.handle_packet(&out_token), Ok(None));
+    assert_eq!(host.bus_reset(&mut device), Ok(()));
+    assert_eq!(device.address(), default_address);
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, vec![0x44])),
+        Err(DeviceError::UnexpectedPacketSequence),
+        "reset should cancel the pending OUT data stage"
+    );
+
+    assert_eq!(
+        host.send_setup(
+            &mut device,
+            default_address,
+            SetupPacket::new(0x80, 8, 0, 0, 1),
+        ),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        host.receive_in(
+            &mut device,
+            default_address,
+            Endpoint::new(0).expect("endpoint zero fits")
+        ),
+        Ok(HostTransactionResponse::Data(vec![0])),
+        "reset should restore the unconfigured state"
+    );
+    assert_eq!(
+        host.send_out(
+            &mut device,
+            default_address,
+            Endpoint::new(0).expect("endpoint zero fits"),
+            Vec::new(),
+        ),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+
+    assert_eq!(
+        host.send_setup(
+            &mut device,
+            default_address,
+            SetupPacket::new(0, 5, u16::from(address.get()), 0, 0),
+        ),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        host.receive_in(
+            &mut device,
+            default_address,
+            Endpoint::new(0).expect("endpoint zero fits")
+        ),
+        Ok(HostTransactionResponse::Data(Vec::new()))
+    );
+    assert_eq!(device.address(), address);
+    assert_eq!(
+        host.receive_in(&mut device, address, endpoint),
+        Ok(HostTransactionResponse::Data(vec![0x33])),
+        "reset should restart the preserved IN payload at DATA0 and clear its halt"
+    );
+    assert_eq!(
+        host.send_out(&mut device, address, endpoint, vec![0x55]),
+        Ok(HostTransactionResponse::Acknowledged),
+        "reset should restart OUT at DATA0 and clear its halt"
+    );
+    assert_eq!(
+        device.received_out_payloads(endpoint),
+        Some(&[vec![0x11], vec![0x55]][..]),
+        "reset DATA0 should be delivered once after the earlier DATA0 transaction"
+    );
+}
+
+#[test]
+fn host_reset_errors_preserve_endpoint_toggles() {
+    let address = Address::new(7).expect("address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut bus = ScriptedBus::default();
+    bus.fail_reset();
+    bus.respond(None);
+    bus.respond(Some(UsbPacket::handshake(HandshakePid::Ack)));
+    let mut host = FullSpeedHost::new();
+    assert_eq!(
+        host.accept_out_response(address, endpoint, HandshakePid::Ack),
+        HostTransactionResponse::Acknowledged
+    );
+
+    assert_eq!(host.bus_reset(&mut bus), Err(ScriptedBusError));
+    assert_eq!(bus.resets, 1, "the bus should receive one reset attempt");
+    assert_eq!(
+        host.send_out(&mut bus, address, endpoint, vec![0x55]),
+        Ok(HostTransactionResponse::Acknowledged)
+    );
+    assert_eq!(
+        bus.packets.get(1),
+        Some(&UsbPacket::data(DataPid::Data1, vec![0x55])),
+        "a failed reset must not clear host endpoint toggles"
     );
 }
 

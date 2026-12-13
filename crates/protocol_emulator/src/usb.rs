@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Builds USB 1.x and USB 2.0 packet waveforms and models full-speed host/device transactions.
 //! This is a packet-level model; it does not model the electrical PHY, receiver sampling tolerance,
-//! bus reset, timing schedules or link negotiation.
+//! bus-reset signaling and timing, frame schedules or link negotiation.
 
 use std::collections::{HashMap, VecDeque};
 use std::num::NonZeroUsize;
@@ -863,6 +863,14 @@ impl FullSpeedEndpoint {
         self.pending_in = None;
     }
 
+    fn reset_bus_state(&mut self) {
+        self.halted = false;
+        self.next_pid = DataToggle::Zero;
+        if let Some(payload) = self.pending_in.take() {
+            self.transmit_queue.push_front(payload);
+        }
+    }
+
     const fn clear_halt(&mut self) {
         self.halted = false;
         self.next_pid = DataToggle::Zero;
@@ -986,8 +994,8 @@ const fn endpoint_address(index: u16) -> Option<(Endpoint, EndpointDirection)> {
 /// OUT and SETUP tokens are paired with the following DATA packet. IN tokens return queued endpoint
 /// data or NAK/STALL, and a later host ACK retires the pending IN packet. It serves one configured
 /// device descriptor and one configuration descriptor, plus SET_ADDRESS and configuration requests.
-/// An unaddressed token gets no response. Endpoint status and halt-feature control requests are
-/// modeled; strings, class requests and bus reset are not.
+/// An unaddressed token gets no response. Endpoint status, halt-feature requests and packet-level
+/// bus-reset state changes are modeled; reset signaling/timing, strings and class requests are not.
 pub struct FullSpeedDevice {
     address: Address,
     endpoints: Vec<ConfiguredEndpoint>,
@@ -1017,6 +1025,26 @@ impl FullSpeedDevice {
     /// Returns the address used to match incoming token packets.
     pub const fn address(&self) -> Address {
         self.address
+    }
+
+    /// Resets the device address, configuration, pending transactions, halt state and DATA toggles.
+    ///
+    /// Configured endpoints, descriptors and application payload history remain available. An
+    /// unacknowledged non-control IN payload is returned to its queue for retransmission.
+    pub fn bus_reset(&mut self) {
+        self.address = Address(0);
+        self.configuration = 0;
+        self.pending_out = None;
+        self.pending_in = None;
+        self.control_transfer = ControlTransferState::Idle;
+        for configured in &mut self.endpoints {
+            if configured.number == CONTROL_ENDPOINT {
+                configured.endpoint.reset_control_transfer();
+                configured.endpoint.next_pid = DataToggle::Zero;
+            } else {
+                configured.endpoint.reset_bus_state();
+            }
+        }
     }
 
     /// Applies a newly assigned address after the caller completes the SET_ADDRESS status stage.
@@ -1579,6 +1607,15 @@ pub trait FullSpeedPacketBus {
     /// # Errors
     /// Returns a transport or device-model error if the exchange fails.
     fn exchange(&mut self, packet: &UsbPacket) -> Result<Option<UsbPacket>, Self::Error>;
+
+    /// Asserts a bus reset and restores the device's packet-level state.
+    ///
+    /// Implementations provide the physical reset signal or reset their device model. Reset timing
+    /// is outside this packet interface.
+    ///
+    /// # Errors
+    /// Returns a transport error if the reset cannot be issued.
+    fn bus_reset(&mut self) -> Result<(), Self::Error>;
 }
 
 impl FullSpeedPacketBus for FullSpeedDevice {
@@ -1586,6 +1623,11 @@ impl FullSpeedPacketBus for FullSpeedDevice {
 
     fn exchange(&mut self, packet: &UsbPacket) -> Result<Option<UsbPacket>, Self::Error> {
         self.handle_packet(packet)
+    }
+
+    fn bus_reset(&mut self) -> Result<(), Self::Error> {
+        FullSpeedDevice::bus_reset(self);
+        Ok(())
     }
 }
 
@@ -1680,8 +1722,8 @@ impl Default for HostEndpointToggles {
 /// Runs packet-level full-speed host transactions over a [`FullSpeedPacketBus`].
 ///
 /// It maintains DATA toggles, ACKs received IN packets, suppresses duplicates, supports bounded
-/// retries after no response, and can enumerate one configuration. It does not model bus timing,
-/// polling schedules or class requests.
+/// retries after no response, can enumerate one configuration, and resets protocol state on bus reset.
+/// It does not model electrical reset timing, frame timing, polling schedules or class requests.
 #[derive(Default)]
 pub struct FullSpeedHost {
     toggles: HashMap<(Address, Endpoint), HostEndpointToggles>,
@@ -1691,6 +1733,19 @@ impl FullSpeedHost {
     /// Creates a host with DATA0 as the initial toggle for every endpoint.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Issues a packet-level bus reset and clears host-side endpoint DATA toggles.
+    ///
+    /// The bus implementation is responsible for applying the device-side reset. Signal duration
+    /// and electrical reset timing are not modeled here.
+    ///
+    /// # Errors
+    /// Returns the packet-bus error if the reset cannot be issued.
+    pub fn bus_reset<B: FullSpeedPacketBus>(&mut self, bus: &mut B) -> Result<(), B::Error> {
+        bus.bus_reset()?;
+        self.toggles.clear();
+        Ok(())
     }
 
     /// Enumerates one device with a single configuration at the supplied nonzero address.
