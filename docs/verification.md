@@ -13,11 +13,11 @@ container (see [development.md](development.md)), in the order a change should p
 | OCaml coverage | `cargo xtask coverage-ocaml` (or `scripts/coverage_ocaml.sh`) | `src/`, `bin/`, `hardcaml/src/` and `hardcaml/bin/`, except `hardcaml/src/ports.ml` | 100% of every file and the project, no zero-count point |
 | Cross-model traces | `cargo xtask diff-traces [cycles]` (or `scripts/diff_traces.sh [cycles]`) | Rust, OCaml, Hardcaml and SystemC, for programs without LD or ST | stdout, stderr and exit status identical to Rust |
 | xtask tests | `cargo test -p xtask` | command dispatch, generated files, coverage policy and trace comparisons on scratch repositories | all pass |
-| SystemC format | `make -C systemc format-check` | `systemc/` C++, not `third_party/` | clang-format reports no change |
-| SystemC headers | `make -C systemc header-guards` | project headers | `#pragma once` in every header, no `#ifndef` guards |
-| SystemC lint | `make -C systemc lint` | `systemc/` C++, not `third_party/` | clang-tidy, every warning is an error |
-| SystemC tests | `make -C systemc test` | unit tests and scenario traces | all pass |
-| SystemC compilers | `make -C systemc test-compilers` | `test` with g++ and clang++ | both pass, at or above the minimum versions in `systemc/Makefile` |
+| SystemC format | `cargo xtask systemc format-check` | `systemc/` C++, not `third_party/` | clang-format reports no change |
+| SystemC headers | `cargo xtask systemc header-guards` | project headers | `#pragma once` in every header, no `#ifndef` guards |
+| SystemC lint | `cargo xtask systemc lint` | `systemc/` C++, not `third_party/` | clang-tidy, every warning is an error |
+| SystemC tests | `cargo xtask systemc test` | unit tests and scenario traces | all pass |
+| SystemC compilers | `cargo xtask systemc test-compilers` | tests with g++ and clang++ | both pass at or above the supported compiler versions |
 | Compiler matrix | `cargo xtask compiler-matrix [row...]` | the version gate against gcc 13 to 16 and clang 17 to 19 | the gate, the build and the tests agree in every row |
 | eTPU Rust model | `cargo test --locked -p etpu` | cycle model, operation parser and signed/wrap boundary cases | all pass |
 | eTPU RTL with Marlin | `cargo test --locked -p hw_marlin --test etpu --target x86_64-unknown-linux-gnu` | eTPU RTL versus Rust model through Marlin and Verilator | every cycle matches |
@@ -201,10 +201,9 @@ passing static config tests is not evidence of timing closure or precheck.
 `systemc/tests/brick_unit.h` covers the shared SRAM map, round robin, CPU loads and stores,
 fabric configuration and a single-client eTPU job.
 
-`make -C systemc check` runs the format, header-guard, lint and compiler gates above.
-`test-compilers` runs `make test` with g++ and with clang++, each in its own build tree, after
-`check-toolchain` has rejected any compiler older than `MIN_GCC` or `MIN_CLANG` (set in
-`systemc/Makefile`, next to the reasons for the values). The style is set by
+`cargo xtask systemc check` runs formatting, header-guard, lint and compiler gates.
+`cargo xtask systemc test-compilers` builds and tests with g++ and clang++, each in its own build
+tree, after checking the minimum versions (GCC 14 and Clang 19). The style is set by
 `systemc/.clang-format`, and the checks by `systemc/.clang-tidy`. Neither tool runs on
 `third_party/`, which holds vendored code.
 
@@ -212,10 +211,10 @@ fabric configuration and a single-client eTPU job.
 that build the code. Run it on the host after the dev image is built. The optional row names are
 `dev-gcc14`, `dev-clang19`, `clang17`, `clang18`, and `gcc13` through `gcc16`; the default runs all
 rows. `scripts/compiler_matrix.sh` remains a compatibility wrapper. Each row runs in its own
-container and reports three results: the gate, the build without the gate, and `make test`. A
-run fails when the three disagree, or when a row prints no result, so a wrong minimum cannot
-pass silently. A run passes with either verdict, because a rejected compiler is correct when it
-also fails to build.
+container and reports three results: the version gate, the build without the gate, and the tests on
+the built executables. A run fails when the three disagree, or when a row prints no result, so a
+wrong minimum cannot pass silently. A run passes with either verdict, because a rejected compiler
+is correct when it also fails to build.
 
 | Row | Compiler | Verdict |
 | --- | --- | --- |

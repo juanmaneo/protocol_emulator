@@ -13,6 +13,7 @@ use std::process::{Command, ExitStatus, Stdio};
 
 use anyhow::{Context, Result, bail};
 
+use crate::systemc::{self, Action};
 use crate::{EXAMPLES_DIR, cargo, owned};
 
 /// The cycle count when the command line gives none.
@@ -150,7 +151,7 @@ pub fn has_memory_op(listing: &str) -> Result<bool> {
 
 /// Builds the models in the order `scripts/diff_traces.sh` does. The OCaml build is plain, because
 /// dune does not track BISECT_ENABLE, so a leftover instrumented build must go. SystemC is always
-/// relinked, because its binary keeps the RUNPATH of the install it was linked against.
+/// rebuilt so its binary keeps the RUNPATH of the selected install.
 fn build_models(root: &Path) -> Result<()> {
     cargo(
         root,
@@ -177,14 +178,7 @@ fn build_models(root: &Path) -> Result<()> {
             .env("DUNE_CACHE", "disabled"),
         "dune build",
     )?;
-    run_tool(
-        Command::new("make")
-            .arg("-C")
-            .arg(root.join("systemc"))
-            .args(["clean", "all"])
-            .stdout(Stdio::null()),
-        "make -C systemc clean all",
-    )
+    systemc::run(root, Action::Build)
 }
 
 /// Runs an external tool and fails, naming it, unless it succeeds. The tool's output is left on

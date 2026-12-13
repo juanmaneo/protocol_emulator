@@ -1,4 +1,4 @@
-# Style of the SystemC model. Enforced by `make -C systemc format-check`.
+# Style of the SystemC model. Enforced by `cargo xtask systemc format-check`.
 BasedOnStyle: LLVM
 Language: Cpp
 Standard: Latest

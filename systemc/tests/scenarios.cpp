@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Scenario tests on the SystemC model. Each scenario runs one program on the bench and
 // checks the trace cycle by cycle against the timing in docs/isa.md. SystemC allows one
-// sc_start per process, so every scenario runs in its own process (`make test` does this).
+// sc_start per process, so every scenario runs in its own process (`cargo xtask systemc test` does
+// this).
 //
 // Usage: pe_tests --list
 //        pe_tests <examples-dir> <scenario> [slices|brick]
@@ -550,7 +551,7 @@ const Scenario* find_scenario(std::string_view name) {
     return found == kScenarios.end() ? nullptr : &*found;
 }
 
-// Prints one line per scenario, with the models it runs on, so the Makefile can loop over them.
+// Prints one line per scenario and width so the Rust test runner can launch each in a new process.
 int list_scenarios() {
     for (const Scenario& scenario : kScenarios) {
         std::string line{scenario.name};

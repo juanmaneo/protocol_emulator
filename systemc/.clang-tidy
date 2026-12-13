@@ -1,6 +1,6 @@
-# Checks for the SystemC model. Enforced by `make -C systemc lint`. Every warning is an error.
+# Checks for the SystemC model. Enforced by `cargo xtask systemc lint`; every warning is an error.
 # portability-avoid-pragma-once is off because every header uses #pragma once. clang-tidy can
-# only ban that form, so `make -C systemc header-guards` enforces it instead.
+# only ban that form, so `cargo xtask systemc header-guards` enforces it instead.
 Checks: >
   bugprone-*,
   cert-*,

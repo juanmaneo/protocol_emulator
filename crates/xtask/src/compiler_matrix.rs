@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 use std::env;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -215,6 +215,16 @@ pub(crate) fn matrix(root: &Path, selected: &[String]) -> Result<()> {
     Ok(())
 }
 
+fn matrix_step(step: &str, result: Result<()>) -> &'static str {
+    match result {
+        Ok(()) => "pass",
+        Err(error) => {
+            eprintln!("matrix {step}: {error:#}");
+            "fail"
+        }
+    }
+}
+
 pub(crate) fn row(name: &str, cxx: &str, prep: &str) -> Result<()> {
     ensure!(
         ROWS.iter()
@@ -239,22 +249,14 @@ pub(crate) fn row(name: &str, cxx: &str, prep: &str) -> Result<()> {
             .next()
             .unwrap_or_default()
     );
-    let build = format!("/tmp/build/{name}");
-    let make = |targets: &[OsString]| -> Result<&str> {
-        let status = Command::new("make")
-            .args(["-C", "/work/systemc"])
-            .arg(format!("CXX={cxx}"))
-            .arg(format!("COMPILERS={cxx}"))
-            .arg(format!("BUILD={build}"))
-            .args(targets)
-            .status()
-            .context("run SystemC make")?;
-        Ok(if status.success() { "pass" } else { "fail" })
-    };
-    let gate = make(&["check-toolchain".into()])?;
-    let built =
-        make(&["pe_cli", "pe_tests", "pe_unit"].map(|target| format!("{build}/{target}").into()))?;
-    let tested = make(&["test".into()])?;
+    let root = Path::new("/work");
+    let build = PathBuf::from(format!("/tmp/build/{name}"));
+    let gate = matrix_step(
+        "gate",
+        crate::systemc::matrix_check_toolchain(root, cxx, &build),
+    );
+    let built = matrix_step("build", crate::systemc::matrix_build(root, cxx, &build));
+    let tested = matrix_step("test", crate::systemc::matrix_test(root, &build));
     println!("matrix-result gate={gate} built={built} tested={tested}");
     Ok(())
 }

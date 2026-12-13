@@ -43,6 +43,7 @@ mod hdl_tests;
 mod lint_stubs;
 mod ocaml_coverage;
 mod sv_check;
+mod systemc;
 mod tools;
 pub mod tt_precheck;
 
@@ -67,6 +68,7 @@ pub const USAGE: &str = "usage: cargo xtask <command>
   test-veryl-brick [--keep] compare four-state Veryl and RTL brick traces
   test-veryl-checks    verify parameter diagnostics and mutation sensitivity
   compiler-matrix [row...] qualify SystemC compiler-version gates in containers
+  systemc [action]       build, test, format or lint the SystemC model
   tt-precheck [build|precheck] harden the Tiny Tapeout project and run its precheck
   sv-check [cycles]      lint, synthesize and simulate RTL against the Rust model
   build-libstdcxx-backtrace <gcc-source-root> <output-dir> build stacktrace support
@@ -118,6 +120,8 @@ pub enum Task {
     },
     TestVerylChecks,
     CompilerMatrix(Vec<String>),
+    /// Builds, tests, formats or lints the SystemC model.
+    Systemc(String),
     /// Hardens the Tiny Tapeout project, runs its precheck, or runs both.
     TtPrecheck(tt_precheck::Stage),
     SvCheck(String),
@@ -164,6 +168,12 @@ impl Task {
             Some((task, [])) if task == "test-veryl-checks" => Some(Self::TestVerylChecks),
             Some((task, rows)) if task == "compiler-matrix" => {
                 Some(Self::CompilerMatrix(rows.to_vec()))
+            }
+            Some((task, [])) if task == "systemc" => Some(Self::Systemc("all".to_owned())),
+            Some((task, [action]))
+                if task == "systemc" && systemc::parse_action(action).is_some() =>
+            {
+                Some(Self::Systemc(action.clone()))
             }
             Some((task, args)) if task == "tt-precheck" => {
                 tt_precheck::Stage::from_args(args).map(Self::TtPrecheck)
@@ -216,6 +226,10 @@ impl Task {
             Self::TestVerylBrick { keep } => hdl_tests::veryl_brick(root, *keep),
             Self::TestVerylChecks => hdl_tests::veryl_checks(root),
             Self::CompilerMatrix(rows) => compiler_matrix::matrix(root, rows),
+            Self::Systemc(action) => {
+                let action = systemc::parse_action(action).context("invalid SystemC action")?;
+                systemc::run(root, action)
+            }
             Self::TtPrecheck(stage) => tt_precheck::run(root, *stage),
             Self::SvCheck(cycles) => sv_check::run(root, cycles),
             Self::CompilerMatrixRow { name, cxx, prep } => compiler_matrix::row(name, cxx, prep),

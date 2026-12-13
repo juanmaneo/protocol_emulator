@@ -87,8 +87,10 @@ From the repository root, run the example. Cargo builds the Rust model first:
 cargo run -q -- examples/toggle.hex 20      # cycle, pc, pins_out
 ```
 
-The development container and the pinned tools are described in [docs/development.md](docs/development.md).
-The list of checks, with their commands, is in [docs/verification.md](docs/verification.md).
+Build and test the SystemC model with `cargo xtask systemc test`. Run its full style,
+lint and compiler gate with `cargo xtask systemc check`. The development container and
+pinned tools are described in [docs/development.md](docs/development.md), and the complete
+check list is in [docs/verification.md](docs/verification.md).
 
 ## Documentation
 

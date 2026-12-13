@@ -71,6 +71,14 @@ fn each_command_name_selects_its_task() {
         Some(Task::CompilerMatrix(words(&["gcc14", "clang18"])))
     );
     assert_eq!(
+        Task::parse(&words(&["systemc"])),
+        Some(Task::Systemc("all".to_owned()))
+    );
+    assert_eq!(
+        Task::parse(&words(&["systemc", "test"])),
+        Some(Task::Systemc("test".to_owned()))
+    );
+    assert_eq!(
         Task::parse(&words(&[
             "build-libstdcxx-backtrace",
             "gcc-source",
@@ -81,6 +89,28 @@ fn each_command_name_selects_its_task() {
             output: "target/libbacktrace".into(),
         })
     );
+}
+
+#[test]
+fn systemc_takes_a_known_optional_action() {
+    for action in [
+        "all",
+        "build",
+        "test",
+        "check",
+        "format",
+        "format-check",
+        "header-guards",
+        "lint",
+        "test-compilers",
+        "check-toolchain",
+    ] {
+        assert_eq!(
+            Task::parse(&words(&["systemc", action])),
+            Some(Task::Systemc(action.to_owned()))
+        );
+    }
+    assert_eq!(Task::parse(&words(&["systemc", "unknown"])), None);
 }
 
 #[test]
@@ -139,6 +169,8 @@ fn unknown_names_and_extra_arguments_select_no_task() {
     assert_eq!(Task::parse(&words(&["diff-traces", "1", "2"])), None);
     assert_eq!(Task::parse(&words(&["benchmark", "1", "2"])), None);
     assert_eq!(Task::parse(&words(&["sv-check", "1", "2"])), None);
+    assert_eq!(Task::parse(&words(&["systemc", "clean"])), None);
+    assert_eq!(Task::parse(&words(&["systemc", "test", "extra"])), None);
 }
 
 #[test]
@@ -159,6 +191,7 @@ fn usage_lists_every_command() {
         "hdl-check",
         "sv-check [cycles]",
         "compiler-matrix [row...]",
+        "systemc [action]",
         "tt-precheck [build|precheck]",
         "build-libstdcxx-backtrace <gcc-source-root> <output-dir>",
     ] {
