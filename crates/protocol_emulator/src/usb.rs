@@ -261,8 +261,8 @@ pub enum PacketError {
     /// A PID does not contain a nibble and its complement.
     #[error("USB PID byte 0x{0:02X} has an invalid complement")]
     InvalidPidComplement(u8),
-    /// The PID nibble is not supported by this packet model.
-    #[error("USB PID 0x{0:X} is not supported by this packet model")]
+    /// The PID nibble is not supported by the current USB speed or packet model.
+    #[error("USB PID 0x{0:X} is not supported in this decoding context")]
     UnsupportedPid(u8),
     /// A packet has a field length that does not match its PID.
     #[error("USB packet has an invalid field length")]
@@ -474,7 +474,7 @@ impl UsbPacket {
         full_speed_states.extend(sync_line_states(FULL_SPEED_SYNC_STATES));
         full_speed_states.extend_from_slice(&states[1 + SYNC_BITS..eop_start]);
         full_speed_states.extend(FULL_SPEED_EOP_STATES);
-        Self::decode_full_speed_line_states(&full_speed_states)
+        Self::decode_packet_line_states(&full_speed_states, true)
     }
 
     /// Decodes one low-speed packet from sampled J, K and SE0 bit-slot states.
@@ -497,6 +497,13 @@ impl UsbPacket {
     /// # Errors
     /// Returns a typed error for invalid framing, SYNC, stuffing, PID, packet length or CRC.
     pub fn decode_full_speed_line_states(states: &[LineState]) -> Result<Self, PacketError> {
+        Self::decode_packet_line_states(states, false)
+    }
+
+    fn decode_packet_line_states(
+        states: &[LineState],
+        allow_high_speed_pids: bool,
+    ) -> Result<Self, PacketError> {
         if states.len() < 1 + 8 + 3
             || states.first() != Some(&LineState::J)
             || states[states.len() - 3..] != [LineState::Se0, LineState::Se0, LineState::J]
@@ -563,6 +570,9 @@ impl UsbPacket {
 
         match pid {
             0b0001 | 0b0100 | 0b1001 | 0b1101 => {
+                if pid == 0b0100 && !allow_high_speed_pids {
+                    return Err(PacketError::UnsupportedPid(pid));
+                }
                 if bytes.len() != 3 {
                     return Err(PacketError::InvalidPacketLength);
                 }
@@ -604,6 +614,9 @@ impl UsbPacket {
                 })
             }
             0b0011 | 0b0111 | 0b1011 | 0b1111 => {
+                if matches!(pid, 0b0111 | 0b1111) && !allow_high_speed_pids {
+                    return Err(PacketError::UnsupportedPid(pid));
+                }
                 if bytes.len() < 3 {
                     return Err(PacketError::InvalidPacketLength);
                 }
@@ -628,6 +641,9 @@ impl UsbPacket {
                 })
             }
             0b0010 | 0b0110 | 0b1010 | 0b1110 => {
+                if pid == 0b0110 && !allow_high_speed_pids {
+                    return Err(PacketError::UnsupportedPid(pid));
+                }
                 if bytes.len() != 1 {
                     return Err(PacketError::InvalidPacketLength);
                 }

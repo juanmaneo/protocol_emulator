@@ -4605,21 +4605,17 @@ fn handshake_packet_encodes_the_nak_pid() {
 }
 
 #[test]
-fn all_packet_types_round_trip_through_the_public_decoder() {
+fn full_speed_packet_types_round_trip_through_the_public_decoder() {
     let packets = [
         UsbPacket::token(TokenPid::Out, 7, 0).expect("OUT token fields fit"),
         UsbPacket::token(TokenPid::In, 127, 15).expect("IN token fields fit"),
         UsbPacket::token(TokenPid::Setup, 1, 2).expect("SETUP token fields fit"),
-        UsbPacket::token(TokenPid::Ping, 7, 0).expect("PING token fields fit"),
         UsbPacket::sof(0x123).expect("frame number fits"),
         UsbPacket::data(DataPid::Data0, vec![0xFF; 4]),
         UsbPacket::data(DataPid::Data1, b"payload".to_vec()),
-        UsbPacket::data(DataPid::Data2, vec![0xA5]),
-        UsbPacket::data(DataPid::Mdata, vec![0x5A]),
         UsbPacket::handshake(HandshakePid::Ack),
         UsbPacket::handshake(HandshakePid::Nak),
         UsbPacket::handshake(HandshakePid::Stall),
-        UsbPacket::handshake(HandshakePid::Nyet),
     ];
     for packet in packets {
         let waveform = packet.full_speed_line_states();
@@ -4627,6 +4623,26 @@ fn all_packet_types_round_trip_through_the_public_decoder() {
             UsbPacket::decode_full_speed_line_states(&waveform),
             Ok(packet),
             "packet must decode to its original fields"
+        );
+    }
+}
+
+#[test]
+fn full_speed_decoder_rejects_high_speed_only_pids() {
+    let packets = [
+        (
+            UsbPacket::token(TokenPid::Ping, 7, 0).expect("PING fields fit"),
+            0b0100,
+        ),
+        (UsbPacket::data(DataPid::Data2, vec![0xA5]), 0b0111),
+        (UsbPacket::data(DataPid::Mdata, vec![0x5A]), 0b1111),
+        (UsbPacket::handshake(HandshakePid::Nyet), 0b0110),
+    ];
+    for (packet, pid) in packets {
+        assert_eq!(
+            UsbPacket::decode_full_speed_line_states(&packet.full_speed_line_states()),
+            Err(protocol_emulator::usb::PacketError::UnsupportedPid(pid)),
+            "Full-Speed must reject High-Speed-only PID 0x{pid:X}"
         );
     }
 }
