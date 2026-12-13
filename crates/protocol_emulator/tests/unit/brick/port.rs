@@ -1,31 +1,36 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 
-use super::CpuPort;
-use crate::cpu::DataMemory;
+use protocol_emulator::asm::assemble;
+use protocol_emulator::brick::Brick;
 
 #[test]
-fn out_of_range_access_completes_without_requesting_sram() {
-    let mut port = CpuPort::default();
-    assert_eq!(port.access(false, 32, 0), Some(0));
-    assert!(port.request().is_none());
-    assert_eq!(port.access(true, 127, 0xDEAD_BEEF), Some(0));
-    assert!(port.request().is_none());
-}
+fn public_cpu_memory_accesses_outside_the_map_read_zero_and_do_not_write_sram() {
+    let program = assemble("ld r1, 32\nst r1, 127\nloop: jmp loop")
+        .expect("program assembles")
+        .iter()
+        .map(|instruction| instruction.word)
+        .collect::<Vec<_>>();
+    let mut brick = Brick::new();
+    brick
+        .load(&program)
+        .expect("program fits instruction memory");
+    brick.set_sram(0, 0xBEEF);
+    brick.set_sram(63, 0xCAFE);
 
-#[test]
-fn cpu_access_requests_low_half_before_high_half() {
-    let mut port = CpuPort::default();
-    assert_eq!(port.access(false, 3, 0), None);
-    assert_eq!(port.request().map(|request| request.addr), Some(6));
-    port.grant(true);
-    port.begin_cycle(Some(0x5678));
+    for _ in 0..80 {
+        brick.step().expect("program runs without a trap");
+    }
 
-    assert_eq!(port.access(false, 3, 0), None);
-    assert_eq!(port.request().map(|request| request.addr), Some(7));
-    port.grant(true);
-    port.begin_cycle(Some(0x1234));
-
-    assert_eq!(port.access(false, 3, 0), Some(0x1234_5678));
-    assert!(port.request().is_none());
+    assert_eq!(brick.cpu().reg(1), 0, "out-of-range CPU reads return zero");
+    assert_eq!(
+        brick.sram(0),
+        0xBEEF,
+        "out-of-range writes do not alias word zero"
+    );
+    assert_eq!(
+        brick.sram(63),
+        0xCAFE,
+        "out-of-range writes do not alias the last word"
+    );
 }

@@ -337,7 +337,3 @@ pub const fn decode(word: u16) -> Result<Instr, IllegalWord> {
     };
     Ok(instr)
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/isa.rs"]
-mod tests;

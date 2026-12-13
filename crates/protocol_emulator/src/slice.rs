@@ -179,7 +179,3 @@ impl<const SLICES: usize> Datapath<SLICES> {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/slice.rs"]
-mod tests;

@@ -342,7 +342,3 @@ fn target(text: &str, labels: &Labels) -> Result<u8, String> {
         ))
     }
 }
-
-#[cfg(test)]
-#[path = "../tests/unit/asm.rs"]
-mod tests;

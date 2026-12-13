@@ -1,7 +1,10 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use protocol_emulator::isa::{
+    AluOp, CONDS, Cond, DSTS, Dst, EncodeError, IllegalWord, Instr, MEM_WORDS, NOP_WORD, SRCS, Src,
+    decode,
+};
 
 #[test]
 fn known_encodings() {
@@ -108,6 +111,19 @@ fn reserved_fields_are_illegal() {
 fn memory_words_select_load_or_store_by_bit_eleven() {
     assert_eq!(decode(0xF105), Ok(Instr::Load { reg: 1, addr: 5 }));
     assert_eq!(decode(0xF905), Ok(Instr::Store { reg: 1, addr: 5 }));
+}
+
+#[test]
+fn encode_error_names_the_field_and_width() {
+    assert_eq!(
+        EncodeError {
+            field: "DLY count",
+            value: 4096,
+            bits: 12,
+        }
+        .to_string(),
+        "DLY count 4096 does not fit in 12 bits"
+    );
 }
 
 #[test]

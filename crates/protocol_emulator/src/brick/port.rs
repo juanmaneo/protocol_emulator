@@ -98,7 +98,3 @@ impl DataMemory for CpuPort {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/brick/port.rs"]
-mod tests;

@@ -94,7 +94,3 @@ impl Bridge {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/brick/bridge.rs"]
-mod tests;

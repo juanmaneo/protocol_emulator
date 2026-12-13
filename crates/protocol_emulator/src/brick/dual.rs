@@ -257,7 +257,3 @@ impl EtpuSingle {
         self.start_q = start;
     }
 }
-
-#[cfg(test)]
-#[path = "../../tests/unit/brick/dual.rs"]
-mod tests;

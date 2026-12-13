@@ -1,11 +1,11 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use protocol_emulator::{isa::AluOp, slice::Datapath};
 
 /// Computes the expected result and carry of `op` on one 8-bit word with plain integers, so the
 /// sliced ALU is checked against code that does not slice.
-fn reference(op: AluOp, r: u32, s: u32, cin: u32) -> (u32, Option<bool>) {
+const fn reference(op: AluOp, r: u32, s: u32, cin: u32) -> (u32, Option<bool>) {
     match op {
         AluOp::Add | AluOp::Adc => {
             let t = r + s + cin;
@@ -41,7 +41,7 @@ fn eight_bit_alu_matches_integer_reference() {
 }
 
 #[test]
-fn carry_ripples_across_sixteen_bits() {
+fn carry_crosses_sixteen_bit_boundaries() {
     let dp = Datapath::<4>::new();
     let add = dp.alu(AluOp::Add, 0x00FF, 1, false);
     assert_eq!((add.f, add.carry), (0x0100, Some(false)));
@@ -50,16 +50,22 @@ fn carry_ripples_across_sixteen_bits() {
 }
 
 #[test]
-fn carry_ripples_across_thirty_two_bits() {
+fn carry_crosses_thirty_two_bit_boundaries() {
     let dp = Datapath::<8>::new();
-    let add = dp.alu(AluOp::Add, 0xFFFF_FFFF, 1, false);
-    assert_eq!((add.f, add.carry), (0, Some(true)));
-    let add = dp.alu(AluOp::Add, 0x00FF_FFFF, 1, false);
-    assert_eq!((add.f, add.carry), (0x0100_0000, Some(false)));
-    let sub = dp.alu(AluOp::Sub, 0x0100_0000, 1, true);
-    assert_eq!((sub.f, sub.carry), (0x00FF_FFFF, Some(true)));
-    let sub = dp.alu(AluOp::Sub, 0, 1, true);
-    assert_eq!((sub.f, sub.carry), (0xFFFF_FFFF, Some(false)));
+    let wrapped_add = dp.alu(AluOp::Add, 0xFFFF_FFFF, 1, false);
+    assert_eq!((wrapped_add.f, wrapped_add.carry), (0, Some(true)));
+    let boundary_add = dp.alu(AluOp::Add, 0x00FF_FFFF, 1, false);
+    assert_eq!(
+        (boundary_add.f, boundary_add.carry),
+        (0x0100_0000, Some(false))
+    );
+    let borrow_sub = dp.alu(AluOp::Sub, 0x0100_0000, 1, true);
+    assert_eq!((borrow_sub.f, borrow_sub.carry), (0x00FF_FFFF, Some(true)));
+    let underflow_sub = dp.alu(AluOp::Sub, 0, 1, true);
+    assert_eq!(
+        (underflow_sub.f, underflow_sub.carry),
+        (0xFFFF_FFFF, Some(false))
+    );
 }
 
 #[test]
@@ -72,8 +78,6 @@ fn full_width_datapath_masks_to_thirty_two_bits() {
     dp.write_reg(7, 0xDEAD_BEEF);
     dp.set_q(0x0123_4567);
     assert_eq!((dp.read_reg(7), dp.q()), (0xDEAD_BEEF, 0x0123_4567));
-    assert_eq!(dp.slices[7].ram[7], 0xD);
-    assert_eq!(dp.slices[0].ram[7], 0xF);
 }
 
 #[test]
@@ -83,12 +87,10 @@ fn logic_ops_leave_carry_alone() {
 }
 
 #[test]
-fn register_is_split_into_nibbles() {
+fn register_and_q_round_trip_through_the_public_datapath() {
     let mut dp = Datapath::<2>::new();
     dp.write_reg(3, 0xA5);
     assert_eq!(dp.read_reg(3), 0xA5);
-    assert_eq!(dp.slices[0].ram[3], 0x5);
-    assert_eq!(dp.slices[1].ram[3], 0xA);
     dp.set_q(0x3C);
     assert_eq!(dp.q(), 0x3C);
 }

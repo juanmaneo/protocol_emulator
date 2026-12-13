@@ -55,8 +55,8 @@ for how to run the flow.
 
 Rules are in [coding_rules](../coding_rules/). These do not follow them yet:
 
-- Rust: 38 unit tests in `crates/protocol_emulator/tests/unit/` use `use super::*` and test private items,
-  which the rules forbid. They are attached to 19 `src` files with `#[path]`.
+- Rust: private tests still use `#[path]` and `use super::*` in `crates/partitioner` and `crates/xtask`;
+  migrate them to separate tests that exercise public entry points. `protocol_emulator` tests now use its public API.
 - C++: the committed `systemc/include/pe/efpga.h` uses `.at()`, which throws `std::out_of_range`. The
   uncommitted working copy has none. Other headers use `.at()` with indices from constant bounds
   (`brick.h`, `bridge.h`, `datapath.h`, `etpu.h`, `machine.h`); whether any can be out of range is not

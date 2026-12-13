@@ -1,7 +1,35 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 
-use super::*;
+use protocol_emulator::asm::{AsmError, assemble};
+use protocol_emulator::isa::{AluOp, Cond, Dst, IMEM_WORDS, Instr, Src};
+
+const ALU_OPS: [(&str, AluOp); 8] = [
+    ("add", AluOp::Add),
+    ("adc", AluOp::Adc),
+    ("sub", AluOp::Sub),
+    ("sbc", AluOp::Sbc),
+    ("and", AluOp::And),
+    ("or", AluOp::Or),
+    ("xor", AluOp::Xor),
+    ("andn", AluOp::Andn),
+];
+
+const SOURCES: [(&str, Src); 5] = [
+    ("aq", Src::Aq),
+    ("ab", Src::Ab),
+    ("zq", Src::Zq),
+    ("zb", Src::Zb),
+    ("za", Src::Za),
+];
+
+const DESTINATIONS: [(&str, Dst); 5] = [
+    ("q", Dst::Q),
+    ("nop", Dst::Nop),
+    ("ram", Dst::Ram),
+    ("shr", Dst::RamShr),
+    ("shl", Dst::RamShl),
+];
 
 /// Assembles `source` and returns its words, so a test checks encodings without the listing.
 fn words(source: &str) -> Vec<u16> {
@@ -268,15 +296,6 @@ fn oversized_program_is_rejected_at_the_first_extra_word() {
 #[test]
 fn full_memory_is_accepted() {
     assert_eq!(words(&"nop\n".repeat(IMEM_WORDS)).len(), IMEM_WORDS);
-}
-
-#[test]
-fn encode_failure_names_the_field() {
-    let error = Instr::Dly { cycles: 4096 }.encode().expect_err("too wide");
-    assert_eq!(
-        encode_failure(error),
-        "DLY count 4096 does not fit in 12 bits"
-    );
 }
 
 #[test]
