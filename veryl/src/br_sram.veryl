@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Single-port bridge SRAM model, 64 words of 16 bits. An access takes effect on the rising edge
 // that ends its cycle, and rdata holds the word read or written during the following cycle. A
-// write is write-through, so rdata is the new word. The hardware version is rtl/br_sram_macro.sv,
+// write is write-through, so rdata is the new word. The hardware version is systemverilog/rtl/br_sram_macro.sv,
 // which wraps the IHP CMOS5L macro RM_IHPSG13_1P_64x16_c2 (see docs/verification.md). This model
 // is the reference for that wrapper's tests.
 module br_sram #(

@@ -1,1 +1,1 @@
-../../rtl/protocol_emulator.sv
+../../systemverilog/rtl/protocol_emulator.sv

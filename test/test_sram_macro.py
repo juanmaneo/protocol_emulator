@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: Apache-2.0
 
 # Unit and co-simulation tests for RM_IHPSG13_1P_64x16_c2, the 64 x 16
-# IHP SRAM macro that rtl/br_sram_macro.sv wraps. The same tests run on
+# IHP SRAM macro that systemverilog/rtl/br_sram_macro.sv wraps. The same tests run on
 # the stand-in in RM_IHPSG13_1P_64x16_c2_sim.sv, which CI uses, and on
 # the PDK model when the PDK is installed (the sram targets in the
 # Makefile). Every output cycle is checked against ReferenceSram, which

@@ -16,7 +16,7 @@ The runner copies `veryl/src/`, `Veryl.toml`, and `Veryl.lock` into a unique
 `target/tmp/veryl-brick.*` directory and runs `veryl build` there. It does **not**
 regenerate Veryl from RTL: doing that could hide drift in the checked-in Veryl
 sources. `veryl/sv/` and other existing build products are not modified or trusted.
-The production `rtl/` and freshly generated SV are compiled in **separate** Icarus
+The production `systemverilog/rtl/` and freshly generated SV are compiled in **separate** Icarus
 elaborations with the identical `tb_brick_equivalence.sv`. There is no renaming,
 collision between module/package names, rewriting of normal generated SV, or
 replacement of the CPU/cache/eFPGA/eTPU implementations.

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Software model of the eTPU: a 2 × 2 INT8 weight-stationary MAC array with `acc_w`-bit
 //! accumulators (32 by default), a ReLU on the read-out and a small sequencer. It is the reference
-//! for `rtl/etpu.sv`, and the two agree cycle for cycle on every trace in `tests/vectors/`. The RTL
+//! for `systemverilog/rtl/etpu.sv`, and the two agree cycle for cycle on every trace in `tests/vectors/`. The RTL
 //! registers the operation port on entry, so each operation takes effect one clock after it is
 //! presented.
 
@@ -10,10 +10,10 @@
 pub const DIM: usize = 2;
 
 /// Holds the accumulator width of a unit made by `Etpu::default()`. It is the default `ACC_W` of
-/// `rtl/etpu.sv`, so the two change together.
+/// `systemverilog/rtl/etpu.sv`, so the two change together.
 pub const DEFAULT_ACC_W: u32 = 32;
 
-/// Names one operation on the `op` port. The codes match the localparams in `rtl/etpu.sv`.
+/// Names one operation on the `op` port. The codes match the localparams in `systemverilog/rtl/etpu.sv`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Op {
     /// Does nothing. The output holds.
@@ -131,7 +131,7 @@ impl Etpu {
     /// Advances the unit by one clock with `op` on the port, and returns the output registers after
     /// that edge. The operation takes effect on the following clock, so the output returned here
     /// reflects the operation presented on the clock before. Accumulator arithmetic wraps modulo
-    /// 2^acc_w. The MAC is two-stage, as in `rtl/etpu.sv`: a STREAM registers its products on the
+    /// 2^acc_w. The MAC is two-stage, as in `systemverilog/rtl/etpu.sv`: a STREAM registers its products on the
     /// step it applies and adds them into the accumulators on the next step, and a READ that lands
     /// on that completing step returns the completing value.
     pub fn step(&mut self, op: Op) -> Output {

@@ -138,43 +138,62 @@ struct Benches {
 
 fn build_benches(check: &Check<'_>) -> Result<Benches> {
     let core = [
-        "rtl/pe_pkg.sv",
-        "rtl/pe_alu_slice.sv",
-        "rtl/pe_nibble.sv",
-        "rtl/pe_instruction_memory_bank.sv",
-        "rtl/pe_instruction_memory.sv",
-        "rtl/protocol_emulator.sv",
+        "systemverilog/rtl/pe_pkg.sv",
+        "systemverilog/rtl/pe_alu_slice.sv",
+        "systemverilog/rtl/pe_nibble.sv",
+        "systemverilog/rtl/pe_instruction_memory_bank.sv",
+        "systemverilog/rtl/pe_instruction_memory.sv",
+        "systemverilog/rtl/protocol_emulator.sv",
     ];
-    let cpu32 = [&core[..], &["rtl/pe_cpu32.sv"]].concat();
-    let fabric = ["rtl/br_efpga.sv", "rtl/br_sram.sv"];
-    let sram = ["rtl/br_sram_arbiter.sv", "rtl/br_sram.sv"];
+    let cpu32 = [&core[..], &["systemverilog/rtl/pe_cpu32.sv"]].concat();
+    let fabric = [
+        "systemverilog/rtl/br_efpga.sv",
+        "systemverilog/rtl/br_sram.sv",
+    ];
+    let sram = [
+        "systemverilog/rtl/br_sram_arbiter.sv",
+        "systemverilog/rtl/br_sram.sv",
+    ];
     let bridge = [
-        "rtl/br_efpga.sv",
-        "rtl/br_efpga_client.sv",
-        "rtl/br_sram_arbiter.sv",
-        "rtl/br_cache.sv",
-        "rtl/br_sram_macro.sv",
-        "rtl/br_bridge.sv",
+        "systemverilog/rtl/br_efpga.sv",
+        "systemverilog/rtl/br_efpga_client.sv",
+        "systemverilog/rtl/br_sram_arbiter.sv",
+        "systemverilog/rtl/br_cache.sv",
+        "systemverilog/rtl/br_sram_macro.sv",
+        "systemverilog/rtl/br_bridge.sv",
     ];
     let cache = [
-        "rtl/pe_cache.sv",
-        "rtl/pe_cache_bridge.sv",
-        "rtl/pe_cache_hier.sv",
+        "systemverilog/rtl/pe_cache.sv",
+        "systemverilog/rtl/pe_cache_bridge.sv",
+        "systemverilog/rtl/pe_cache_hier.sv",
     ];
-    let etpu = ["rtl/etpu.sv", "rtl/etpu_port.sv", "rtl/etpu_dual.sv"];
-    let single = ["rtl/etpu.sv", "rtl/etpu_port.sv", "rtl/etpu_single.sv"];
-    let grid = [&bridge[..], &etpu, &["rtl/br_etpu_grid.sv"]].concat();
+    let etpu = [
+        "systemverilog/rtl/etpu.sv",
+        "systemverilog/rtl/etpu_port.sv",
+        "systemverilog/rtl/etpu_dual.sv",
+    ];
+    let single = [
+        "systemverilog/rtl/etpu.sv",
+        "systemverilog/rtl/etpu_port.sv",
+        "systemverilog/rtl/etpu_single.sv",
+    ];
+    let grid = [&bridge[..], &etpu, &["systemverilog/rtl/br_etpu_grid.sv"]].concat();
     let brick_components = [
-        "rtl/br_cpu_sram_client.sv",
-        "rtl/br_efpga.sv",
-        "rtl/br_efpga_client.sv",
-        "rtl/br_sram_arbiter.sv",
-        "rtl/br_sram_macro.sv",
-        "rtl/etpu.sv",
-        "rtl/etpu_port.sv",
-        "rtl/etpu_single.sv",
+        "systemverilog/rtl/br_cpu_sram_client.sv",
+        "systemverilog/rtl/br_efpga.sv",
+        "systemverilog/rtl/br_efpga_client.sv",
+        "systemverilog/rtl/br_sram_arbiter.sv",
+        "systemverilog/rtl/br_sram_macro.sv",
+        "systemverilog/rtl/etpu.sv",
+        "systemverilog/rtl/etpu_port.sv",
+        "systemverilog/rtl/etpu_single.sv",
     ];
-    let brick = [&cpu32[..], &brick_components, &["rtl/br_brick.sv"]].concat();
+    let brick = [
+        &cpu32[..],
+        &brick_components,
+        &["systemverilog/rtl/br_brick.sv"],
+    ]
+    .concat();
     let tt = [&brick[..], &["tiny_tapeout/src/tt_um_protocol_emulator.sv"]].concat();
 
     check.design("protocol_emulator", &core)?;
@@ -193,9 +212,13 @@ fn build_benches(check: &Check<'_>) -> Result<Benches> {
         "etpu",
         "etpu_port",
     ] {
-        check.design(module, &[&format!("rtl/{module}.sv")])?;
+        check.design(module, &[&format!("systemverilog/rtl/{module}.sv")])?;
     }
-    check.lint("br_sram_macro", &[], &["rtl/br_sram_macro.sv", STUB])?;
+    check.lint(
+        "br_sram_macro",
+        &[],
+        &["systemverilog/rtl/br_sram_macro.sv", STUB],
+    )?;
     check.design("pe_cache_hier", &cache)?;
     for (module, files) in [
         ("br_bridge", &bridge[..]),
@@ -226,13 +249,16 @@ fn build_benches(check: &Check<'_>) -> Result<Benches> {
     for module in ["br_cpu_sram_client", "br_efpga_client", "br_cache"] {
         check.self_test(
             &format!("tb_{module}"),
-            &[&[&format!("rtl/{module}.sv")[..]], &sram[..]].concat(),
+            &[&[&format!("systemverilog/rtl/{module}.sv")[..]], &sram[..]].concat(),
             false,
         )?;
     }
     check.self_test(
         "tb_br_sram_macro",
-        &["rtl/br_sram.sv", "rtl/br_sram_macro.sv"],
+        &[
+            "systemverilog/rtl/br_sram.sv",
+            "systemverilog/rtl/br_sram_macro.sv",
+        ],
         true,
     )?;
     check.self_test("tb_br_bridge", &bridge, true)?;

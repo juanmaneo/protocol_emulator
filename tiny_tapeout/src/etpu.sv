@@ -1,1 +1,1 @@
-../../rtl/etpu.sv
+../../systemverilog/rtl/etpu.sv

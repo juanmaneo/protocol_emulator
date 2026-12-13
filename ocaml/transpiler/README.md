@@ -32,7 +32,7 @@ files to one command so the backend can resolve packages and module references a
 List the units parsed from SystemVerilog:
 
 ```sh
-dune exec ./transpiler/bin/main.exe -- parse ../rtl/pe_pkg.sv ../rtl/pe_alu_slice.sv
+dune exec ./transpiler/bin/main.exe -- parse ../systemverilog/rtl/pe_pkg.sv ../systemverilog/rtl/pe_alu_slice.sv
 ```
 
 Generate Veryl or Spade into an existing output directory:
@@ -40,9 +40,9 @@ Generate Veryl or Spade into an existing output directory:
 ```sh
 mkdir -p ../target/transpiler/veryl ../target/transpiler/spade
 dune exec ./transpiler/bin/main.exe -- veryl ../target/transpiler/veryl \
-  ../rtl/pe_pkg.sv ../rtl/pe_alu_slice.sv
+  ../systemverilog/rtl/pe_pkg.sv ../systemverilog/rtl/pe_alu_slice.sv
 dune exec ./transpiler/bin/main.exe -- spade ../target/transpiler/spade \
-  ../rtl/pe_pkg.sv ../rtl/pe_alu_slice.sv
+  ../systemverilog/rtl/pe_pkg.sv ../systemverilog/rtl/pe_alu_slice.sv
 ```
 
 The generated filenames are selected by the backend. The command overwrites files of the same
@@ -52,7 +52,7 @@ lowering errors are written to stderr and return a nonzero status.
 
 ## Working on generated HDL
 
-Treat `rtl/` as the authored hardware source. When changing it, regenerate the relevant alternate
+Treat `systemverilog/rtl/` as the authored hardware source. When changing it, regenerate the relevant alternate
 HDL with the repository's test/generation scripts and run the corresponding HDL checks. For
 example, `scripts/test_spade_alu.sh` verifies the generated Spade ALU, while
 `scripts/test_spade_memory.sh` regenerates and co-simulates the supported Spade leaf memories.

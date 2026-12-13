@@ -46,7 +46,7 @@ let wrap32 value = ((value + 0x80000000) land 0xFFFFFFFF) - 0x80000000
 
 (* Applies the operation presented on the last clock, and presents [op] for the next one. The
    output reflects the operation of the clock before, so a READ is visible two clocks later. The
-   MAC is two-stage, as in rtl/etpu.sv: a STREAM registers its products on the step it applies and
+   MAC is two-stage, as in systemverilog/rtl/etpu.sv: a STREAM registers its products on the step it applies and
    adds them into the accumulators on the next step, and a READ that lands on that completing step
    returns the completing value. *)
 let matrix_step m op =

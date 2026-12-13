@@ -1,1 +1,1 @@
-../../rtl/pe_cpu32.sv
+../../systemverilog/rtl/pe_cpu32.sv

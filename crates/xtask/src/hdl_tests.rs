@@ -81,8 +81,8 @@ pub(crate) fn spade_alu(root: &Path) -> Result<()> {
     run(Command::new(transpiler(&build)).current_dir(root).args([
         "spade",
         "spade/src",
-        "rtl/pe_pkg.sv",
-        "rtl/pe_alu_slice.sv",
+        "systemverilog/rtl/pe_pkg.sv",
+        "systemverilog/rtl/pe_alu_slice.sv",
     ]))?;
     let generated = work.join("pe_alu_slice.v");
     run(Command::new(spade)
@@ -92,7 +92,7 @@ pub(crate) fn spade_alu(root: &Path) -> Result<()> {
         .arg("spade/src/pe_alu_slice.spade"))?;
     let reference = work.join("pe_alu_slice_original.sv");
     let text = replace_once(
-        &read(&root.join("rtl/pe_alu_slice.sv"))?,
+        &read(&root.join("systemverilog/rtl/pe_alu_slice.sv"))?,
         "module pe_alu_slice (",
         "module sv_pe_alu_slice (",
     )?;
@@ -113,7 +113,7 @@ pub(crate) fn spade_alu(root: &Path) -> Result<()> {
     fs::write(&reference, renamed)?;
     let binary = work.join("alu.vvp");
     run(compile(root, "tb", &binary)
-        .arg("rtl/pe_pkg.sv")
+        .arg("systemverilog/rtl/pe_pkg.sv")
         .arg(reference)
         .arg(generated)
         .arg("spade/test/tb_alu.sv"))?;
@@ -191,7 +191,7 @@ impl MemoryCase {
             root.join(format!("spade/src/{module}.spade"))
         } else {
             let mut text = replace_once(
-                &read(&root.join(format!("rtl/{module}.sv")))?,
+                &read(&root.join(format!("systemverilog/rtl/{module}.sv")))?,
                 &format!("parameter int WORDS = {default_words}"),
                 &format!("parameter int WORDS = {words}"),
             )?;
@@ -283,14 +283,14 @@ pub(crate) fn spade_memory(root: &Path) -> Result<()> {
         Command::new(&transpile).current_dir(root).args([
             "spade",
             "spade/src",
-            "rtl/br_sram.sv",
-            "rtl/pe_instruction_memory_bank.sv",
+            "systemverilog/rtl/br_sram.sv",
+            "systemverilog/rtl/pe_instruction_memory_bank.sv",
         ]),
         &out.join("generate.log"),
     )?;
     for module in ["br_sram", "pe_instruction_memory_bank"] {
         let text = replace_once(
-            &read(&root.join(format!("rtl/{module}.sv")))?,
+            &read(&root.join(format!("systemverilog/rtl/{module}.sv")))?,
             &format!("module {module} "),
             &format!("module sv_{module} "),
         )?;

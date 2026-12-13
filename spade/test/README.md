@@ -17,7 +17,7 @@ The runner resolves the repository from its own path, so it also works from anot
 working directory. A relative `SPADE` path is relative to the invocation directory.
 It uses an isolated Dune build under `target/spade-memory/dune`, runs the transpiler
 unit tests, and **regenerates only** `spade/src/br_sram.spade` and
-`spade/src/pe_instruction_memory_bank.spade` from `rtl/` on every run. Edit the RTL,
+`spade/src/pe_instruction_memory_bank.spade` from `systemverilog/rtl/` on every run. Edit the RTL,
 not those generated sources. It does not regenerate Veryl or the Spade ALU, and
 does not invoke `hdl_check.sh`.
 

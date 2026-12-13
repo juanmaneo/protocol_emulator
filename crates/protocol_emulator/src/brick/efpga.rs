@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! Models one bridge's eFPGA, as `rtl/br_efpga.sv` and `rtl/br_efpga_client.sv` do. The fabric is
+//! Models one bridge's eFPGA, as `systemverilog/rtl/br_efpga.sv` and `systemverilog/rtl/br_efpga_client.sv` do. The fabric is
 //! four LUT4 cells, each with an optional output register, and a switch matrix over a 16-line bus.
 //! Its configuration is a 176-bit scan chain. The serial client turns two fabric outputs into
 //! requests on arbiter client 2, so the fabric can reach the shared SRAM. The bit layout is in

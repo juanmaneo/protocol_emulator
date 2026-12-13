@@ -52,7 +52,7 @@ data, and words 4 through 7 receive the two 32-bit results (low half first).
 
 ### 4.1 Configuration
 
-The scan chain has `CFG_BITS` = 176 bits. Bit `n` is numbered as in the header of `rtl/br_efpga.sv`.
+The scan chain has `CFG_BITS` = 176 bits. Bit `n` is numbered as in the header of `systemverilog/rtl/br_efpga.sv`.
 `load_config` shifts bit 175 first and bit 0 last, one bit per clock, then makes one update clock:
 177 clocks in all. On the update clock, the active configuration takes the chain. Every brick
 block runs during these clocks, so a loaded program keeps running. A fabric starts with an all-zero

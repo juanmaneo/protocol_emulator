@@ -1,1 +1,1 @@
-../../rtl/pe_cache_bridge.sv
+../../systemverilog/rtl/pe_cache_bridge.sv

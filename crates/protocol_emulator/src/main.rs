@@ -13,7 +13,7 @@
 //! as docs/isa.md section 6 describes. Use it for programs that access data memory.
 //!
 //! `--brick` runs the program on one whole brick instead of a bare CPU: the 32-bit CPU with its
-//! bridge SRAM, eTPUs and eFPGAs, as `rtl/br_brick.sv` wires them. The brick's CPU is 32 bits wide,
+//! bridge SRAM, eTPUs and eFPGAs, as `systemverilog/rtl/br_brick.sv` wires them. The brick's CPU is 32 bits wide,
 //! so `--slices` must be 8 or omitted. The output format is the same.
 
 use std::env;

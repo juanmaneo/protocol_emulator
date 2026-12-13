@@ -2,10 +2,10 @@
 
 These are **separate diagnostic structural copies**, not replacements for production RTL:
 
-- `br_stage.sv` derives from `rtl/br_brick.sv` (`br_brick`). The actual `pe_cpu32`
+- `br_stage.sv` derives from `systemverilog/rtl/br_brick.sv` (`br_brick`). The actual `pe_cpu32`
   instance `cpu`, actual `pe_cache_hier` instance `cache`, their wiring, brick-link
   ports, parameters and default cache sizes are preserved.
-- `br_stage_grid.sv` derives from `rtl/br_etpu_grid.sv` (`br_etpu_grid`). Its
+- `br_stage_grid.sv` derives from `systemverilog/rtl/br_etpu_grid.sv` (`br_etpu_grid`). Its
   `C1_ETPU`, `C1_PORT`, `C2_ETPU`, `C2_PORT` tables, client order, shared response
   data, snoops and all present-component connections are preserved. The only
   structural additions are mask-controlled generate branches, absent tieoffs and
@@ -137,7 +137,7 @@ Run the following from the repository root. Requires `python3`, `iverilog`,
 `target/br_stage`, not configs or production RTL.
 
 The source list selects **`fpga/br_sram_macro.sv` instead of
-`rtl/br_sram_macro.sv`** as the documented behavioural SRAM implementation.
+`systemverilog/rtl/br_sram_macro.sv`** as the documented behavioural SRAM implementation.
 It implements real synchronous storage; it is not a blackbox. No PDK install
 is required for these checks. ASIC integration must use the production SRAM
 wrapper and real macro timing/physical views, not the FPGA model.
@@ -149,7 +149,7 @@ import subprocess
 
 out = Path('target/br_stage')
 out.mkdir(parents=True, exist_ok=True)
-rtl = ['rtl/pe_pkg.sv'] + [
+rtl = ['systemverilog/rtl/pe_pkg.sv'] + [
     str(p) for p in sorted(Path('rtl').glob('*.sv'))
     if p.name not in ('pe_pkg.sv', 'br_sram_macro.sv')
 ] + ['fpga/br_sram_macro.sv']

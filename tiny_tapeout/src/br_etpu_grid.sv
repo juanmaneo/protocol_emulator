@@ -1,1 +1,1 @@
-../../rtl/br_etpu_grid.sv
+../../systemverilog/rtl/br_etpu_grid.sv

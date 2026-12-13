@@ -1,6 +1,6 @@
 (* SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email> *)
 (* SPDX-License-Identifier: Apache-2.0 *)
-(* Builds the serial client of rtl/br_efpga_client.sv, which lets a fabric use one arbiter client.
+(* Builds the serial client of systemverilog/rtl/br_efpga_client.sv, which lets a fabric use one arbiter client.
    While idle, each shift takes one bit into a 23-bit command {write, addr, data} and moves the
    response out by one bit. A rising go starts the command, which waits for its grant and then its
    response. The fabric reads busy and rsp_bit, and both are registers. *)

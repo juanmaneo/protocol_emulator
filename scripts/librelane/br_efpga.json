@@ -1,6 +1,6 @@
 {
   "DESIGN_NAME": "br_efpga",
-  "VERILOG_FILES": ["dir::../../rtl/br_efpga.sv"],
+  "VERILOG_FILES": ["dir::../../systemverilog/rtl/br_efpga.sv"],
   "PDK": "ihp-sg13cmos5l",
   "STD_CELL_LIBRARY": "sg13cmos5l_stdcell",
   "CLOCK_PORT": "clk",

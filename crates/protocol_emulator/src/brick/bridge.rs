@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! Models one bridge's 64 x 16 SRAM and its four-client arbiter, as `rtl/br_sram_arbiter.sv` does.
+//! Models one bridge's 64 x 16 SRAM and its four-client arbiter, as `systemverilog/rtl/br_sram_arbiter.sv` does.
 //! A grant in cycle g performs the access on the edge that ends it, and the response is visible in
 //! cycle g + 2. The model has no cache, so a response is the SRAM word itself.
 

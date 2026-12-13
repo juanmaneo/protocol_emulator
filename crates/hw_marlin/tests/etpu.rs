@@ -1,12 +1,12 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! Drives `rtl/etpu.sv` through Marlin's Verilator runtime and checks it against the `etpu`
+//! Drives `systemverilog/rtl/etpu.sv` through Marlin's Verilator runtime and checks it against the `etpu`
 //! software model. The model is the reference: every test compares `out_valid` and `out_data`
 //! after every clock edge, not only the final result.
 //!
 //! Environment overrides, both relative to the workspace root when not absolute:
 //! - `MARLIN_TEST_BUILD_DIR`: Verilator artifact directory (default `target/marlin`).
-//! - `MARLIN_ETPU_RTL`: SystemVerilog file under test (default `rtl/etpu.sv`).
+//! - `MARLIN_ETPU_RTL`: SystemVerilog file under test (default `systemverilog/rtl/etpu.sv`).
 
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
@@ -61,7 +61,7 @@ fn runtime(rtl: &Path) -> VerilatorRuntime {
     let options = VerilatorRuntimeOptions::default()
         .verilator_executable(env!("MARLIN_VERILATOR_EXECUTABLE").into());
     VerilatorRuntime::new(&artifacts, &[rtl], &[], std::iter::empty(), options)
-        .expect("Verilator builds rtl/etpu.sv")
+        .expect("Verilator builds systemverilog/rtl/etpu.sv")
 }
 
 /// Drives the ports of the Verilated `etpu` module and reads its outputs.
@@ -120,7 +120,7 @@ impl<'ctx> Dut<'ctx> {
 /// Runs `ops` through the RTL and the model from the same reset state, and checks the outputs
 /// after every clock.
 fn check_against_model(ops: &[Op]) {
-    let rtl = resolve("MARLIN_ETPU_RTL", "rtl/etpu.sv");
+    let rtl = resolve("MARLIN_ETPU_RTL", "systemverilog/rtl/etpu.sv");
     let source = rtl.to_str().expect("the RTL path is UTF-8");
     let runtime = runtime(&rtl);
     let mut dut = Dut::new(&runtime, source);

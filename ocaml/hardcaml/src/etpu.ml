@@ -1,12 +1,12 @@
 (* SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email> *)
 (* SPDX-License-Identifier: Apache-2.0 *)
 (* Builds one single-client eTPU: a matrix unit, one sequencer and one SRAM port. The sequencer
-   follows rtl/etpu_port.sv and presents at most one SRAM request at a time. *)
+   follows systemverilog/rtl/etpu_port.sv and presents at most one SRAM request at a time. *)
 
 open Hardcaml
 open Signal
 
-(* Holds the states of a port. Their numbers are the order of rtl/etpu_port.sv. *)
+(* Holds the states of a port. Their numbers are the order of systemverilog/rtl/etpu_port.sv. *)
 let st_idle = 0
 let st_req_base0 = 1
 let st_wait_base0 = 2

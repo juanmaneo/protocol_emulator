@@ -294,7 +294,7 @@ class RotationTests(unittest.TestCase):
         self,
     ) -> None:
         production = v.production_clients(
-            (v.ROOT / "rtl/br_etpu_grid.sv").read_text()
+            (v.ROOT / "systemverilog/rtl/br_etpu_grid.sv").read_text()
         )
         self.assertEqual(
             production,

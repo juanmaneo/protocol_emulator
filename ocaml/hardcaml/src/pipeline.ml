@@ -1,11 +1,11 @@
 (* SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email> *)
 (* SPDX-License-Identifier: Apache-2.0 *)
 (* Builds the five-stage pipeline of docs/isa.md as a Hardcaml netlist. Its structure follows
-   rtl/protocol_emulator.sv and its behaviour follows src/cpu.rs, so the three can be compared
+   systemverilog/rtl/protocol_emulator.sv and its behaviour follows src/cpu.rs, so the three can be compared
    cycle by cycle. Every register updates on the rising clock edge.
 
    With [memory] set, the same netlist runs LD and ST through a data-memory port, as the 32-bit
-   CPU of rtl/pe_cpu32.sv does. The port serves each 32-bit access as two 16-bit shared-SRAM
+   CPU of systemverilog/rtl/pe_cpu32.sv does. The port serves each 32-bit access as two 16-bit shared-SRAM
    accesses, and EX stalls until the high half responds, as
    crates/protocol_emulator/src/brick/port.rs does. The arbiter is outside this netlist, so the
    port's grant and response are inputs. *)

@@ -20,7 +20,7 @@ Verified against the existing outputs:
 - `target/librelane/runs/br_bridge_B7/final/lef/br_bridge.lef` and its
   `06-yosys-synthesis/br_bridge.nl.v` (Yosys 0.70).
 - `target/librelane/runs/S_etpu_dual_1/final/lef/etpu_dual.lef`.
-- Current `rtl/br_bridge.sv` and `rtl/etpu_dual.sv` ANSI port declarations.
+- Current `systemverilog/rtl/br_bridge.sv` and `systemverilog/rtl/etpu_dual.sv` ANSI port declarations.
 
 The bridge's packed `req_addr[2:0][5:0]` becomes **`req_addr[17:0]`**;
 `req_wdata[2:0][15:0]` becomes **`req_wdata[47:0]`**. LEF pin names have
@@ -79,7 +79,7 @@ explicit table, corner positions, and opposing connected faces.
 ### Shared response routing limitation
 
 `rsp_data[15:0]` is **one shared output bus**, not a per-client bus.
-`rtl/br_etpu_grid.sv` connects the same bridge bus to the CPU and both attached
+`systemverilog/rtl/br_etpu_grid.sv` connects the same bridge bus to the CPU and both attached
 eTPU response-data inputs. This config assigns each bit **once**, on inward E in
 the base. After rotation it remains on the inward face. Top-level routing must
 fan out from that one location to the CPU and around to the two bridge ends.
@@ -117,7 +117,7 @@ W, cfg/ext on S, response/snoop on E, and has no N end class. It does not implem
 the new bridge classes. `scripts/librelane/etpu_dual.json` has no
 `IO_PIN_ORDER_CFG`, so it does not select adjacent-side operand-port classes.
 
-`rtl/br_etpu_grid.sv` is functionally consistent: all eight operand endpoints
+`systemverilog/rtl/br_etpu_grid.sv` is functionally consistent: all eight operand endpoints
 appear once. Its current corner/port convention is not the rotation convention
 above. There are two independent differences:
 

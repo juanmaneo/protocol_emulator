@@ -1,7 +1,7 @@
 (* SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email> *)
 (* SPDX-License-Identifier: Apache-2.0 *)
 (* Builds the bit-sliced ALU of docs/isa.md section 3.1 as a netlist. Each 4-bit slice has its
-   own ALU, and the carry ripples from slice 0 upwards, as in rtl/pe_alu_slice.sv. *)
+   own ALU, and the carry ripples from slice 0 upwards, as in systemverilog/rtl/pe_alu_slice.sv. *)
 
 open Hardcaml
 open Signal

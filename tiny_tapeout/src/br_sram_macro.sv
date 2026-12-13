@@ -1,1 +1,1 @@
-../../rtl/br_sram_macro.sv
+../../systemverilog/rtl/br_sram_macro.sv

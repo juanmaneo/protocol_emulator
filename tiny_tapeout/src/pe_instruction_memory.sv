@@ -1,1 +1,1 @@
-../../rtl/pe_instruction_memory.sv
+../../systemverilog/rtl/pe_instruction_memory.sv

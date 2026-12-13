@@ -86,7 +86,7 @@ the trapping word's address.
    - `--view N` sets `out_sel` (for example 6 to show `trap_pc` on JB).
    - `--efpga BRIDGE=FILE` sends a 22-byte eFPGA configuration, hex bytes in `FILE`,
      for fabric slot 0 to 3 (`BRIDGE` is the tool’s argument name).
-     The chain layout is in the header of `rtl/br_efpga.sv`. Byte 0 is shifted in first, bit 7 of each
+     The chain layout is in the header of `systemverilog/rtl/br_efpga.sv`. Byte 0 is shifted in first, bit 7 of each
      byte first, so byte 0 is bits 175:168 of the configuration vector.
    - `--dump FILE` writes the byte stream to `FILE` instead of sending it.
 

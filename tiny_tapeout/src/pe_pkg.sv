@@ -1,1 +1,1 @@
-../../rtl/pe_pkg.sv
+../../systemverilog/rtl/pe_pkg.sv

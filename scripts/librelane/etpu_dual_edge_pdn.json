@@ -1,9 +1,9 @@
 {
   "DESIGN_NAME": "etpu_dual",
   "VERILOG_FILES": [
-    "dir::../../rtl/etpu.sv",
-    "dir::../../rtl/etpu_port.sv",
-    "dir::../../rtl/etpu_dual.sv"
+    "dir::../../systemverilog/rtl/etpu.sv",
+    "dir::../../systemverilog/rtl/etpu_port.sv",
+    "dir::../../systemverilog/rtl/etpu_dual.sv"
   ],
   "PDK": "ihp-sg13cmos5l",
   "STD_CELL_LIBRARY": "sg13cmos5l_stdcell",

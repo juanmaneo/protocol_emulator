@@ -142,7 +142,7 @@ USB 2.0 High Speed (480 Mb/s), USB 3.x (SuperSpeed) and USB4 are not implemented
 
 ## Full brick
 
-The ten protocol examples in the summary (all except `wait_echo`) run on the Rust model of the full brick, in `crates/protocol_emulator/tests/brick_examples.rs`. Each run uses the stimulus of that example's `proto_*.rs` test, and the test compares pc and pins_out with the 8-bit CPU cycle by cycle. All ten match for those stimuli. The test does not run the RTL (`rtl/br_brick.sv`).
+The ten protocol examples in the summary (all except `wait_echo`) run on the Rust model of the full brick, in `crates/protocol_emulator/tests/brick_examples.rs`. Each run uses the stimulus of that example's `proto_*.rs` test, and the test compares pc and pins_out with the 8-bit CPU cycle by cycle. All ten match for those stimuli. The test does not run the RTL (`systemverilog/rtl/br_brick.sv`).
 
 Four examples needed width fixes for the 32-bit CPU: `i2c_write` and `i3c_write` (a borrow from 0x7F, not a carry), and `spi_master` and `rs232_echo` (masked lanes).
 

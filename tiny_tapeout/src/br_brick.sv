@@ -1,1 +1,1 @@
-../../rtl/br_brick.sv
+../../systemverilog/rtl/br_brick.sv

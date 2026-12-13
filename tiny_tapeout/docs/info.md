@@ -38,7 +38,7 @@ stream, sampled on each rising clock edge. Each command starts with a header byt
 The byte after the last data byte is the next header, so several commands can follow one another
 in one load. Dropping `uio[0]` aborts a command in progress.
 
-eFPGA chain bit order: the 176-bit configuration vector of `rtl/br_efpga.sv` is sent most
+eFPGA chain bit order: the 176-bit configuration vector of `systemverilog/rtl/br_efpga.sv` is sent most
 significant bit first. Byte 0 bit 7 is vector bit 175, byte 0 bit 0 is bit 168, and byte 21 bit 0
 is bit 0. A chain is marked valid only when all 22 bytes are in; a new `1b` header clears it.
 

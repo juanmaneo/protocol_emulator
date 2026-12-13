@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! Models one eTPU, as `rtl/etpu_dual.sv` and `rtl/etpu_port.sv` do: a matrix unit from the `etpu`
+//! Models one eTPU, as `systemverilog/rtl/etpu_dual.sv` and `systemverilog/rtl/etpu_port.sv` do: a matrix unit from the `etpu`
 //! crate and two operand ports. The ports sit on two bridges, and a job runs from the one that
 //! `sel` picks. Each port steps through its job one SRAM request at a time.
 

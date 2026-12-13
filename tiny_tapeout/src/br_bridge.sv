@@ -1,1 +1,1 @@
-../../rtl/br_bridge.sv
+../../systemverilog/rtl/br_bridge.sv

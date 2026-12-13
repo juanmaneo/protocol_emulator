@@ -1,13 +1,13 @@
 {
   "DESIGN_NAME": "pe_cpu32",
   "VERILOG_FILES": [
-    "dir::../../rtl/pe_pkg.sv",
-    "dir::../../rtl/pe_alu_slice.sv",
-    "dir::../../rtl/pe_nibble.sv",
-    "dir::../../rtl/pe_instruction_memory_bank.sv",
-    "dir::../../rtl/pe_instruction_memory.sv",
-    "dir::../../rtl/protocol_emulator.sv",
-    "dir::../../rtl/pe_cpu32.sv"
+    "dir::../../systemverilog/rtl/pe_pkg.sv",
+    "dir::../../systemverilog/rtl/pe_alu_slice.sv",
+    "dir::../../systemverilog/rtl/pe_nibble.sv",
+    "dir::../../systemverilog/rtl/pe_instruction_memory_bank.sv",
+    "dir::../../systemverilog/rtl/pe_instruction_memory.sv",
+    "dir::../../systemverilog/rtl/protocol_emulator.sv",
+    "dir::../../systemverilog/rtl/pe_cpu32.sv"
   ],
   "PDK": "ihp-sg13cmos5l",
   "STD_CELL_LIBRARY": "sg13cmos5l_stdcell",

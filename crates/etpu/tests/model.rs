@@ -320,10 +320,10 @@ fn acc_width_must_be_8_to_32_bits() {
 // DEFAULT_ACC_W, so the two defaults must match.
 #[test]
 fn default_width_is_the_rtl_default() {
-    let rtl = include_str!("../../../rtl/etpu.sv");
+    let rtl = include_str!("../../../systemverilog/rtl/etpu.sv");
     assert!(
         rtl.contains(&format!("parameter int ACC_W = {DEFAULT_ACC_W}")),
-        "rtl/etpu.sv must default ACC_W to {DEFAULT_ACC_W}"
+        "systemverilog/rtl/etpu.sv must default ACC_W to {DEFAULT_ACC_W}"
     );
 }
 

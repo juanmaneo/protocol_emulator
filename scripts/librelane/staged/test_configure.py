@@ -353,7 +353,7 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual((path.parent / "regions.tcl").read_bytes(), before)
 
     def test_missing_input_fails_before_output(self):
-        (self.root / "rtl/pe_nibble.sv").unlink()
+        (self.root / "systemverilog/rtl/pe_nibble.sv").unlink()
         with self.assertRaisesRegex(ValueError, "missing stage inputs"):
             configure.generate("bridge", root=self.root)
         self.assertFalse((self.root / "target/brick-stages").exists())

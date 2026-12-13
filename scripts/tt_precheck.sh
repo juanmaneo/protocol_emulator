@@ -72,9 +72,9 @@ setup() {
 # Hardens the project and writes the submission. A fresh, fixed build path gives the tools the
 # local remote and commit they expect without deleting artifacts from a previous run.
 build_submission() {
-  worktree_status=$(git -c safe.directory="${root}" -C "${root}" status --porcelain -- tiny_tapeout rtl LICENSE)
+  worktree_status=$(git -c safe.directory="${root}" -C "${root}" status --porcelain -- tiny_tapeout systemverilog/rtl LICENSE)
   if [ -n "${worktree_status}" ]; then
-    printf '%s\n' "warning: uncommitted changes in tiny_tapeout/, rtl/ or LICENSE are in this build" >&2
+    printf '%s\n' "warning: uncommitted changes in tiny_tapeout/, systemverilog/rtl/ or LICENSE are in this build" >&2
   fi
   if [ -e "${build}" ]; then
     printf 'build directory already exists: %s (move it aside before rebuilding)\n' "${build}" >&2

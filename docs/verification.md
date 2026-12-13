@@ -96,8 +96,8 @@ Spade through separate backends; see [README](../README.md#implementations) for 
 are used. Unsupported constructs return explicit errors rather than silently changing semantics.
 Edit the RTL, not the generated HDL sources.
 
-Spade covers the unsigned combinational ALU and the leaf memories `rtl/br_sram.sv` and
-`rtl/pe_instruction_memory_bank.sv`; it is **not a full-core or full-brick translation**.
+Spade covers the unsigned combinational ALU and the leaf memories `systemverilog/rtl/br_sram.sv` and
+`systemverilog/rtl/pe_instruction_memory_bank.sv`; it is **not a full-core or full-brick translation**.
 Sequential lowering supports default parameters, `$clog2`, constant size casts, one rising-edge
 input clock, nonblocking whole-scalar/whole-word assignments and nested `if`/`else`. Old-state
 reads, holds and last-assignment priority are preserved. Zero-based packed/unpacked word arrays
@@ -177,8 +177,8 @@ timing, connectivity or signoff.
 
 ## SRAM
 
-`rtl/br_sram.sv` is a behavioral 64 × 16 single-port memory with registered read data.
-`rtl/br_sram_macro.sv` wraps the IHP `RM_IHPSG13_1P_64x16_c2` macro; it maps `ce` to `A_MEN`
+`systemverilog/rtl/br_sram.sv` is a behavioral 64 × 16 single-port memory with registered read data.
+`systemverilog/rtl/br_sram_macro.sv` wraps the IHP `RM_IHPSG13_1P_64x16_c2` macro; it maps `ce` to `A_MEN`
 and `A_REN`, `we` to `A_WEN` and ties `A_DLY` high. The pinned CMOS5L LEF measures
 236.8 × 64.36 µm. The arbiter returns the tagged response two clocks after the grant.
 

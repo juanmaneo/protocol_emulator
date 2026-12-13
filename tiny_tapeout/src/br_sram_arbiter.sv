@@ -1,1 +1,1 @@
-../../rtl/br_sram_arbiter.sv
+../../systemverilog/rtl/br_sram_arbiter.sv

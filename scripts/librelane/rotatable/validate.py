@@ -468,7 +468,7 @@ def _run_checks(
         _emit(_validate_macro(macro, cfg, classes, lef))
     validate_rotations()
     _emit("Rotations: 4 bridge rows, 4 eTPU corners, 8 client endpoints PASS")
-    production = production_clients((ROOT / "rtl/br_etpu_grid.sv").read_text())
+    production = production_clients((ROOT / "systemverilog/rtl/br_etpu_grid.sv").read_text())
     mismatches = mapping_mismatches(production)
     _emit(
         f"Production mapping: {len(mismatches)}/8 endpoints differ; "

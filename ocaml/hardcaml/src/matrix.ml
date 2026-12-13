@@ -1,13 +1,13 @@
 (* SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email> *)
 (* SPDX-License-Identifier: Apache-2.0 *)
-(* Builds the matrix unit of rtl/etpu.sv, the 2 x 2 INT8 array of crates/etpu. The operation and its
+(* Builds the matrix unit of systemverilog/rtl/etpu.sv, the 2 x 2 INT8 array of crates/etpu. The operation and its
    data are registered on entry, so an operation takes effect one clock after the port presents it,
    and a READ shows its output on the clock after that. The accumulators are 32 bits and wrap. *)
 
 open Hardcaml
 open Signal
 
-(* Holds the operation codes that the ports drive, as rtl/etpu_port.sv encodes them. *)
+(* Holds the operation codes that the ports drive, as systemverilog/rtl/etpu_port.sv encodes them. *)
 let op_load = 1
 let op_stream = 2
 let op_read = 3

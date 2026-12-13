@@ -45,7 +45,7 @@ The ASIC data memory is one `RM_IHPSG13_1P_64x16_c2` hard macro, separate from C
 
 ### Tiny CPU as two 4-bit CPUs
 
-Two 4-bit slices form an 8-bit byte lane; four byte lanes form the 32-bit datapath. The slices implement portions of one instruction stream, not independently programmable cores. In `rtl/protocol_emulator.sv`, `SLICES = 2` selects the 8-bit core and `SLICES = 8` is the configuration used by `pe_cpu32`.
+Two 4-bit slices form an 8-bit byte lane; four byte lanes form the 32-bit datapath. The slices implement portions of one instruction stream, not independently programmable cores. In `systemverilog/rtl/protocol_emulator.sv`, `SLICES = 2` selects the 8-bit core and `SLICES = 8` is the configuration used by `pe_cpu32`.
 
 Each slice contributes four bits to the register file, `Q`, ALU and writeback path. Carry and zero detection span the configured width, and left/right shifts pass bits across slice boundaries. Flags are shared in the control path. `OUT` takes bits 7:0 from the operand.
 
