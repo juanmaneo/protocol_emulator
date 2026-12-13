@@ -15,6 +15,7 @@ ClientTable = Mapping[str, Sequence[Endpoint]]
 BridgeTable = Mapping[str, tuple[str, ...]]
 CornerRow = tuple[str, int, str, str]
 CLIENT_IDS = (1, 2)
+CORNER_WIDTH = 2
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -60,7 +61,9 @@ def rtl_signal_pins(text: str) -> list[str]:
     """
     text = re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.S)
     header = text.split(");", 1)[0]
-    params = dict(re.findall(r"parameter\s+int\s+(\w+)\s*=\s*(\d+)", header))
+    params: dict[str, str] = dict(
+        re.findall(r"parameter\s+int\s+(\w+)\s*=\s*(\d+)", header)
+    )
 
     def bound(expr: str) -> int:
         match = re.fullmatch(r"\s*(\w+)(?:\s*-\s*(\d+))?\s*", expr)
@@ -68,9 +71,12 @@ def rtl_signal_pins(text: str) -> list[str]:
             message = f"unsupported RTL bound: {expr}"
             raise ValueError(message)
         value, subtract = match.groups()
-        return int(params.get(value, value)) - int(subtract or 0)
+        if value is None:
+            raise ValueError
+        parameter_value = params.get(value, value)
+        return int(parameter_value) - int(subtract or 0)
 
-    pins = []
+    pins: list[str] = []
     for line in header.splitlines():
         if not re.match(r"\s*(input|output|inout)\b", line):
             continue
@@ -308,7 +314,9 @@ def rotate(side: str, turns: int) -> str:
 
 def corner_faces(corner: str) -> dict[str, str]:
     """Return corner faces towards the two edge-centred bridges."""
-    ns, ew = corner
+    if len(corner) != CORNER_WIDTH:
+        raise ValueError
+    ns, ew = corner[0], corner[1]
     return {ns: "W" if ew == "E" else "E", ew: "S" if ns == "N" else "N"}
 
 
