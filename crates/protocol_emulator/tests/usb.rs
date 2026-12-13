@@ -9,7 +9,7 @@ use protocol_emulator::usb::{
     Address, DataPid, DeviceError, Endpoint, EndpointDirection, EndpointError,
     EndpointTransferType, EnumerationError, FrameNumber, FullSpeedDevice, FullSpeedEndpoint,
     FullSpeedHost, FullSpeedPacketBus, HandshakePid, HostTransactionResponse, LineState,
-    SetupPacket, SetupPacketError, TokenPid, UsbPacket,
+    SetupPacket, SetupPacketError, StandardRequestError, TokenPid, UsbPacket,
 };
 use std::collections::VecDeque;
 use std::error::Error;
@@ -2054,6 +2054,91 @@ fn configuration_requests_apply_after_status_and_report_current_value() {
     assert_eq!(
         device.handle_packet(&UsbPacket::data(DataPid::Data1, Vec::new())),
         Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+}
+
+#[test]
+fn host_standard_state_requests_read_and_change_configuration_and_interfaces() {
+    let address = Address::new(0).expect("default address fits");
+    let mut device = interface_alternate_device();
+    let mut host = FullSpeedHost::new();
+
+    assert_eq!(
+        host.get_configuration(&mut device, address),
+        Ok(0),
+        "GET_CONFIGURATION should report the unconfigured state"
+    );
+    assert_eq!(host.set_configuration(&mut device, address, 1), Ok(()));
+    assert_eq!(
+        host.get_configuration(&mut device, address),
+        Ok(1),
+        "SET_CONFIGURATION should select the requested configuration"
+    );
+    assert_eq!(
+        host.get_interface(&mut device, address, 0),
+        Ok(0),
+        "interfaces should start at alternate setting zero"
+    );
+    assert_eq!(host.set_interface(&mut device, address, 0, 1), Ok(()));
+    assert_eq!(
+        host.get_interface(&mut device, address, 0),
+        Ok(1),
+        "SET_INTERFACE should select the requested alternate setting"
+    );
+
+    assert_eq!(host.set_configuration(&mut device, address, 0), Ok(()));
+    assert_eq!(host.get_configuration(&mut device, address), Ok(0));
+    assert_eq!(host.set_configuration(&mut device, address, 1), Ok(()));
+    assert_eq!(
+        host.get_interface(&mut device, address, 0),
+        Ok(0),
+        "changing configuration should restore the default alternate setting"
+    );
+}
+
+#[test]
+fn host_standard_state_requests_report_stalls_lengths_and_transport_errors() {
+    let address = Address::new(0).expect("default address fits");
+    let mut device = active_interface_device();
+    let mut host = FullSpeedHost::new();
+    assert_eq!(
+        host.set_interface(&mut device, address, 0, 2),
+        Err(StandardRequestError::UnexpectedResponse(
+            HostTransactionResponse::Stall
+        )),
+        "an unsupported alternate setting should be reported as STALL"
+    );
+
+    let mut malformed_data = ScriptedBus::default();
+    malformed_data.setup_acknowledged();
+    malformed_data.in_data_acknowledged(DataPid::Data1, vec![0, 1]);
+    assert_eq!(
+        host.get_configuration(&mut malformed_data, address),
+        Err(StandardRequestError::ResponseLengthMismatch {
+            expected: 1,
+            actual: 2,
+        }),
+        "a GET_CONFIGURATION data stage must contain exactly one byte"
+    );
+
+    let mut malformed_status = ScriptedBus::default();
+    malformed_status.setup_acknowledged();
+    malformed_status.in_data_acknowledged(DataPid::Data1, vec![0]);
+    assert_eq!(
+        host.set_configuration(&mut malformed_status, address, 1),
+        Err(StandardRequestError::ResponseLengthMismatch {
+            expected: 0,
+            actual: 1,
+        }),
+        "a SET_CONFIGURATION status stage must be empty"
+    );
+
+    let mut failed_bus = ScriptedBus::default();
+    failed_bus.fail();
+    assert_eq!(
+        host.get_configuration(&mut failed_bus, address),
+        Err(StandardRequestError::Bus(ScriptedBusError)),
+        "standard control requests should preserve transport failures"
     );
 }
 

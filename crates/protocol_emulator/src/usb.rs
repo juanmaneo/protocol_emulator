@@ -2227,6 +2227,21 @@ pub enum HostTransactionResponse {
     Unexpected(UsbPacket),
 }
 
+/// Reports a failed full-speed standard control request.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum StandardRequestError<E: std::error::Error + 'static> {
+    /// The device did not return the response expected for a standard request stage.
+    #[error("USB standard request received an unexpected response: {0:?}")]
+    UnexpectedResponse(HostTransactionResponse),
+    /// A one-byte value or zero-length status packet had the wrong length.
+    #[error("USB standard request expected {expected} bytes but received {actual}")]
+    ResponseLengthMismatch { expected: usize, actual: usize },
+    /// A packet transport exchange failed.
+    #[error(transparent)]
+    Bus(#[from] E),
+}
+
 /// Reports a failed full-speed enumeration or descriptor exchange.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -2342,6 +2357,110 @@ impl FullSpeedHost {
         bus.bus_reset()?;
         self.toggles.clear();
         Ok(())
+    }
+
+    /// Reads the device's selected configuration value over endpoint zero.
+    ///
+    /// # Errors
+    /// Returns [`StandardRequestError::UnexpectedResponse`] if a control stage is not accepted,
+    /// [`StandardRequestError::ResponseLengthMismatch`] if the data stage is not one byte, or
+    /// [`StandardRequestError::Bus`] if the packet transport fails.
+    pub fn get_configuration<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+    ) -> Result<u8, StandardRequestError<B::Error>> {
+        self.read_standard_byte(
+            bus,
+            address,
+            SetupPacket::new(
+                REQUEST_TYPE_STANDARD_DEVICE_IN,
+                REQUEST_GET_CONFIGURATION,
+                0,
+                0,
+                1,
+            ),
+        )
+    }
+
+    /// Selects a configuration value, or zero to unconfigure the device.
+    ///
+    /// The device applies the change after acknowledging the status packet.
+    ///
+    /// # Errors
+    /// Returns [`StandardRequestError::UnexpectedResponse`] if a control stage is not accepted,
+    /// [`StandardRequestError::ResponseLengthMismatch`] if the status packet is not empty, or
+    /// [`StandardRequestError::Bus`] if the packet transport fails.
+    pub fn set_configuration<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        configuration: u8,
+    ) -> Result<(), StandardRequestError<B::Error>> {
+        self.send_standard_status_request(
+            bus,
+            address,
+            SetupPacket::new(
+                REQUEST_TYPE_STANDARD_DEVICE_OUT,
+                REQUEST_SET_CONFIGURATION,
+                u16::from(configuration),
+                0,
+                0,
+            ),
+        )
+    }
+
+    /// Reads an interface's current alternate setting over endpoint zero.
+    ///
+    /// # Errors
+    /// Returns [`StandardRequestError::UnexpectedResponse`] if a control stage is not accepted,
+    /// [`StandardRequestError::ResponseLengthMismatch`] if the data stage is not one byte, or
+    /// [`StandardRequestError::Bus`] if the packet transport fails.
+    pub fn get_interface<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        interface_number: u8,
+    ) -> Result<u8, StandardRequestError<B::Error>> {
+        self.read_standard_byte(
+            bus,
+            address,
+            SetupPacket::new(
+                REQUEST_TYPE_STANDARD_INTERFACE_IN,
+                REQUEST_GET_INTERFACE,
+                0,
+                u16::from(interface_number),
+                1,
+            ),
+        )
+    }
+
+    /// Selects an alternate setting for an interface over endpoint zero.
+    ///
+    /// The device applies the change after acknowledging the status packet.
+    ///
+    /// # Errors
+    /// Returns [`StandardRequestError::UnexpectedResponse`] if a control stage is not accepted,
+    /// [`StandardRequestError::ResponseLengthMismatch`] if the status packet is not empty, or
+    /// [`StandardRequestError::Bus`] if the packet transport fails.
+    pub fn set_interface<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        interface_number: u8,
+        alternate_setting: u8,
+    ) -> Result<(), StandardRequestError<B::Error>> {
+        self.send_standard_status_request(
+            bus,
+            address,
+            SetupPacket::new(
+                REQUEST_TYPE_STANDARD_INTERFACE_OUT,
+                REQUEST_SET_INTERFACE,
+                u16::from(alternate_setting),
+                u16::from(interface_number),
+                0,
+            ),
+        )
     }
 
     /// Enumerates a device and selects its first configuration at the supplied nonzero address.
@@ -2766,6 +2885,65 @@ impl FullSpeedHost {
             }
         }
         Ok(outcome)
+    }
+
+    fn read_standard_byte<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        request: SetupPacket,
+    ) -> Result<u8, StandardRequestError<B::Error>> {
+        let setup_response = self.send_setup(bus, address, request)?;
+        Self::expect_standard_acknowledgement(setup_response)?;
+        let data_response = self.receive_in(bus, address, CONTROL_ENDPOINT)?;
+        let value = match data_response {
+            HostTransactionResponse::Data(payload) => match payload.as_slice() {
+                [value] => *value,
+                _ => {
+                    return Err(StandardRequestError::ResponseLengthMismatch {
+                        expected: 1,
+                        actual: payload.len(),
+                    });
+                }
+            },
+            response => return Err(StandardRequestError::UnexpectedResponse(response)),
+        };
+        let status_response = self.send_out(bus, address, CONTROL_ENDPOINT, Vec::new())?;
+        Self::expect_standard_acknowledgement(status_response)?;
+        Ok(value)
+    }
+
+    fn send_standard_status_request<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        request: SetupPacket,
+    ) -> Result<(), StandardRequestError<B::Error>> {
+        let setup_response = self.send_setup(bus, address, request)?;
+        Self::expect_standard_acknowledgement(setup_response)?;
+        let status_response = self.receive_in(bus, address, CONTROL_ENDPOINT)?;
+        match status_response {
+            HostTransactionResponse::Data(payload) if payload.is_empty() => Ok(()),
+            HostTransactionResponse::Data(payload) => {
+                Err(StandardRequestError::ResponseLengthMismatch {
+                    expected: 0,
+                    actual: payload.len(),
+                })
+            }
+            response => Err(StandardRequestError::UnexpectedResponse(response)),
+        }
+    }
+
+    fn expect_standard_acknowledgement<E>(
+        response: HostTransactionResponse,
+    ) -> Result<(), StandardRequestError<E>>
+    where
+        E: std::error::Error + 'static,
+    {
+        match response {
+            HostTransactionResponse::Acknowledged => Ok(()),
+            response => Err(StandardRequestError::UnexpectedResponse(response)),
+        }
     }
 
     fn retry_no_response<E>(
