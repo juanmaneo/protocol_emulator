@@ -1,8 +1,8 @@
 # Python rules
 
 These rules add to `generic_rules.md` and win over it for Python. The baseline is Python 3.11 or newer,
-PEP 8 (style) and PEP 257 (docstrings). The project's tools enforce them: its linter, formatter and type
-checker are configured in `pyproject.toml`. Do not change that configuration without asking.
+PEP 8 (style) and PEP 257 (docstrings). The project's linter, formatter and type checker enforce them,
+and their configuration lives in the project's packaging metadata. Do not change that configuration without asking.
 
 ## 1. Done means verified
 1. Minimum: `python3 -m py_compile file.py`. It checks syntax only; a misspelled name still passes.
@@ -64,7 +64,7 @@ checker are configured in `pyproject.toml`. Do not change that configuration wit
 3. One behaviour per test. The assertion message says what should have happened.
 
 ## 8. Packaging and scripts
-1. Keep project metadata, dependencies and tool settings in one `pyproject.toml`.
+1. Keep project metadata, dependencies and tool settings in one packaging file.
 2. Never `pip install` into the system Python. Use a virtual environment.
 3. Put `if __name__ == "__main__":` at the end of a script. It calls a `main()` that returns an exit code.
 4. Use plain `.py` files only: no notebooks and no IPython magics.

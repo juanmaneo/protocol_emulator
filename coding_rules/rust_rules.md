@@ -1,13 +1,13 @@
 # Rust rules
 
-These rules add to `generic_rules.md` and win over it for Rust. The baseline is the Rust edition
-set in `Cargo.toml`, the toolchain pinned in `rust-toolchain.toml`, and the workspace lints.
+These rules add to `generic_rules.md` and win over it for Rust. The baseline is the Rust edition,
+the toolchain pinned for the project, and the project's lint configuration.
 
 ## 1. Done means verified
 1. Minimum: `cargo check` for each crate touched.
 2. Full: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, and the tests of the
    workspace.
-3. Clippy warnings are errors. The workspace lints deny `clippy::all`, `unwrap_used`, `expect_used`,
+3. Clippy warnings are errors. The project's lints deny `clippy::all`, `unwrap_used`, `expect_used`,
    `panic` and `missing_const_for_fn`. Do not weaken them.
 4. Each `#[allow(...)]` has a comment saying WHY.
 5. Never write `#[allow(dead_code)]`. Delete dead code.

@@ -2,8 +2,8 @@
 
 These rules add to `generic_rules.md` and win over it for C++ and SystemC code. The baseline is C++23
 with SystemC. The model is header-only: every function a user needs is defined in a header, and only
-the executables and tests are translation units. The project's format and lint settings live in
-`.clang-format` and `.clang-tidy`. Change them there, not here.
+the executables and tests are translation units. The format and lint settings are project configuration
+files, kept with the code and changed only on request.
 
 ## 1. Done means verified
 1. Minimum: build and run the tests with both g++ and clang++.
