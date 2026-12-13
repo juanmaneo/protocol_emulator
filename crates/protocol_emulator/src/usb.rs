@@ -1014,7 +1014,13 @@ pub enum DeviceError {
     /// A configured USB string descriptor uses the reserved zero language ID.
     #[error("USB string descriptors require a nonzero language ID")]
     InvalidStringLanguageId,
-    /// A configured string descriptor exceeds the one-byte USB descriptor length field.
+    /// A language ID appears more than once in the configured language sets.
+    #[error("USB language ID 0x{0:04X} is configured more than once")]
+    DuplicateStringLanguageId(u16),
+    /// The language-ID descriptor cannot contain more than 126 language IDs.
+    #[error("{count} USB string languages supplied; maximum is 126")]
+    TooManyStringLanguages { count: usize },
+    /// A configured USB string descriptor exceeds the one-byte USB descriptor length field.
     #[error("USB string descriptor has {utf16_units} UTF-16 code units; maximum is 126")]
     StringDescriptorTooLong { utf16_units: usize },
     /// More string descriptors were supplied than can be addressed by an 8-bit descriptor index.
@@ -1097,6 +1103,7 @@ const DESCRIPTOR_INTERFACE: u8 = 4;
 const DESCRIPTOR_ENDPOINT: u8 = 5;
 const STRING_DESCRIPTOR_HEADER_LENGTH: usize = 2;
 const MAX_STRING_DESCRIPTOR_INDEX: usize = u8::MAX as usize;
+const MAX_STRING_LANGUAGES: usize = (u8::MAX as usize - STRING_DESCRIPTOR_HEADER_LENGTH) / 2;
 const DEVICE_DESCRIPTOR_LENGTH: usize = 18;
 const CONFIGURATION_DESCRIPTOR_LENGTH: usize = 9;
 const DEVICE_DESCRIPTOR_LENGTH_U16: u16 = DEVICE_DESCRIPTOR_LENGTH as u16;
@@ -1327,7 +1334,7 @@ pub struct FullSpeedDevice {
     device_descriptor: Option<[u8; 18]>,
     configuration_descriptors: Vec<Vec<u8>>,
     configuration_interfaces: Vec<Vec<UsbInterfaceDescriptor>>,
-    string_descriptors: Option<StringDescriptorSet>,
+    string_descriptors: Option<Vec<StringDescriptorSet>>,
     configuration: u8,
     interface_alternates: Vec<(u8, u8)>,
     control_transfer: ControlTransferState,
@@ -1467,8 +1474,8 @@ impl FullSpeedDevice {
     /// Configures one language ID and its indexed USB string descriptors.
     ///
     /// `strings[0]` is descriptor index 1; descriptor index 0 is generated as the language-ID
-    /// descriptor. Text is encoded as UTF-16LE. Calling this method replaces the current language
-    /// and string descriptors.
+    /// descriptor. Text is encoded as UTF-16LE. Calling this method replaces all configured
+    /// language and string descriptors with this one language.
     ///
     /// # Errors
     /// Returns [`DeviceError::InvalidStringLanguageId`] for language ID zero,
@@ -1479,22 +1486,54 @@ impl FullSpeedDevice {
         language_id: u16,
         strings: Vec<String>,
     ) -> Result<(), DeviceError> {
-        if language_id == 0 {
-            return Err(DeviceError::InvalidStringLanguageId);
-        }
-        if strings.len() > MAX_STRING_DESCRIPTOR_INDEX {
-            return Err(DeviceError::TooManyStringDescriptors {
-                count: strings.len(),
+        self.configure_string_descriptor_languages(vec![(language_id, strings)])
+    }
+
+    /// Configures indexed USB string descriptors for multiple language IDs.
+    ///
+    /// Each string list uses index 1 for its first string; index 0 is generated from all language
+    /// IDs. Calling this method replaces all configured language and string descriptors. An empty
+    /// list clears string-descriptor support.
+    ///
+    /// # Errors
+    /// Returns [`DeviceError::InvalidStringLanguageId`] for language ID zero,
+    /// [`DeviceError::DuplicateStringLanguageId`] for a repeated ID,
+    /// [`DeviceError::TooManyStringLanguages`] for more than 126 language IDs,
+    /// [`DeviceError::TooManyStringDescriptors`] for more than 255 strings in one language, or
+    /// [`DeviceError::StringDescriptorTooLong`] when a string cannot fit the USB length field.
+    pub fn configure_string_descriptor_languages(
+        &mut self,
+        language_sets: Vec<(u16, Vec<String>)>,
+    ) -> Result<(), DeviceError> {
+        if language_sets.len() > MAX_STRING_LANGUAGES {
+            return Err(DeviceError::TooManyStringLanguages {
+                count: language_sets.len(),
             });
         }
-        let descriptors = strings
-            .iter()
-            .map(|string| encode_string_descriptor(string))
-            .collect::<Result<Vec<_>, _>>()?;
-        self.string_descriptors = Some(StringDescriptorSet {
-            language_id,
-            descriptors,
-        });
+        let mut language_ids = HashSet::new();
+        let mut configured_sets = Vec::with_capacity(language_sets.len());
+        for (language_id, strings) in language_sets {
+            if language_id == 0 {
+                return Err(DeviceError::InvalidStringLanguageId);
+            }
+            if !language_ids.insert(language_id) {
+                return Err(DeviceError::DuplicateStringLanguageId(language_id));
+            }
+            if strings.len() > MAX_STRING_DESCRIPTOR_INDEX {
+                return Err(DeviceError::TooManyStringDescriptors {
+                    count: strings.len(),
+                });
+            }
+            let descriptors = strings
+                .iter()
+                .map(|string| encode_string_descriptor(string))
+                .collect::<Result<Vec<_>, _>>()?;
+            configured_sets.push(StringDescriptorSet {
+                language_id,
+                descriptors,
+            });
+        }
+        self.string_descriptors = (!configured_sets.is_empty()).then_some(configured_sets);
         Ok(())
     }
 
@@ -2125,15 +2164,23 @@ impl FullSpeedDevice {
     fn string_descriptor(&self, index: u8, language_id: u16) -> Option<Vec<u8>> {
         let configured = self.string_descriptors.as_ref()?;
         if index == 0 {
-            return (language_id == 0).then(|| {
-                let language_bytes = configured.language_id.to_le_bytes();
-                vec![4, DESCRIPTOR_STRING, language_bytes[0], language_bytes[1]]
-            });
+            if language_id != 0 {
+                return None;
+            }
+            let length = STRING_DESCRIPTOR_HEADER_LENGTH + configured.len() * 2;
+            let mut descriptor = Vec::with_capacity(length);
+            descriptor.extend([u8::try_from(length).ok()?, DESCRIPTOR_STRING]);
+            for language_set in configured {
+                descriptor.extend_from_slice(&language_set.language_id.to_le_bytes());
+            }
+            return Some(descriptor);
         }
-        if language_id != configured.language_id {
-            return None;
-        }
-        configured.descriptors.get(usize::from(index - 1)).cloned()
+        configured
+            .iter()
+            .find(|language_set| language_set.language_id == language_id)?
+            .descriptors
+            .get(usize::from(index - 1))
+            .cloned()
     }
 
     fn endpoint(
@@ -2923,12 +2970,14 @@ impl FullSpeedHost {
         {
             return Err(EnumerationError::InvalidStringDescriptor);
         }
-        if descriptor_index == 0
-            && descriptor[2..].chunks_exact(2).any(|language_bytes| {
-                u16::from_le_bytes([language_bytes[0], language_bytes[1]]) == 0
-            })
-        {
-            return Err(EnumerationError::InvalidStringDescriptor);
+        if descriptor_index == 0 {
+            let mut language_ids = HashSet::new();
+            if descriptor[2..].chunks_exact(2).any(|language_bytes| {
+                let language_id = u16::from_le_bytes([language_bytes[0], language_bytes[1]]);
+                language_id == 0 || !language_ids.insert(language_id)
+            }) {
+                return Err(EnumerationError::InvalidStringDescriptor);
+            }
         }
         Ok(descriptor)
     }

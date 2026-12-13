@@ -1968,6 +1968,34 @@ fn host_reads_language_ids_and_complete_string_descriptors() {
 }
 
 #[test]
+fn host_reads_string_descriptors_from_multiple_languages() {
+    let mut device = enumerable_device();
+    device
+        .configure_string_descriptor_languages(vec![
+            (0x0409, vec!["Hello".to_owned()]),
+            (0x0411, vec!["こんにちは".to_owned()]),
+        ])
+        .expect("language sets are valid");
+    let mut host = FullSpeedHost::new();
+    let address = Address::new(0).expect("default address fits");
+
+    assert_eq!(
+        host.read_string_descriptor(&mut device, address, 0, 0),
+        Ok(vec![6, 3, 0x09, 0x04, 0x11, 0x04])
+    );
+    assert_eq!(
+        host.read_string_descriptor(&mut device, address, 1, 0x0409),
+        Ok(vec![12, 3, 72, 0, 101, 0, 108, 0, 108, 0, 111, 0])
+    );
+    assert_eq!(
+        host.read_string_descriptor(&mut device, address, 1, 0x0411),
+        Ok(vec![
+            12, 3, 0x53, 0x30, 0x93, 0x30, 0x6b, 0x30, 0x61, 0x30, 0x6f, 0x30
+        ])
+    );
+}
+
+#[test]
 fn host_rejects_invalid_string_descriptor_requests_and_headers() {
     let mut bus = ScriptedBus::default();
     let mut host = FullSpeedHost::new();
@@ -1989,6 +2017,18 @@ fn host_rejects_invalid_string_descriptor_requests_and_headers() {
         host.read_string_descriptor(&mut bus, address, 1, 0x0409),
         Err(EnumerationError::InvalidStringDescriptor),
         "string descriptors with odd byte lengths must be rejected"
+    );
+
+    bus.setup_acknowledged();
+    bus.in_data_acknowledged(DataPid::Data1, vec![6, 3]);
+    bus.status_out_acknowledged();
+    bus.setup_acknowledged();
+    bus.in_data_acknowledged(DataPid::Data1, vec![6, 3, 0x09, 0x04, 0x09, 0x04]);
+    bus.status_out_acknowledged();
+    assert_eq!(
+        host.read_string_descriptor(&mut bus, address, 0, 0),
+        Err(EnumerationError::InvalidStringDescriptor),
+        "language-ID descriptors must not repeat a language"
     );
 }
 
@@ -2039,6 +2079,20 @@ fn string_descriptor_configuration_rejects_unrepresentable_counts_and_lengths() 
     assert_eq!(
         device.configure_string_descriptors(0x0409, too_many_strings),
         Err(DeviceError::TooManyStringDescriptors { count: 256 })
+    );
+    assert_eq!(
+        device.configure_string_descriptor_languages(vec![
+            (0x0409, Vec::new()),
+            (0x0409, Vec::new()),
+        ]),
+        Err(DeviceError::DuplicateStringLanguageId(0x0409))
+    );
+    let too_many_languages = (1..=127)
+        .map(|language_id| (language_id, Vec::new()))
+        .collect();
+    assert_eq!(
+        device.configure_string_descriptor_languages(too_many_languages),
+        Err(DeviceError::TooManyStringLanguages { count: 127 })
     );
 }
 
