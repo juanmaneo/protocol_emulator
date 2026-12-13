@@ -119,7 +119,7 @@ def portable_path(value: object, prefix: str, label: str) -> Path:
 
 def view_paths(config: Config) -> list[tuple[str, str, str]]:
     macro = sram(config)
-    result = []
+    result: list[tuple[str, str, str]] = []
     for view, prefix in (
         ("gds", "pdk_dir::"),
         ("lef", "pdk_dir::"),
