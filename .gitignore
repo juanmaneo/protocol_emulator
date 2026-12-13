@@ -1,4 +1,5 @@
 /target
+.Xil/
 _build/
 bisect*.coverage
 .DS_Store
