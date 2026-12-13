@@ -38,7 +38,7 @@ type port_in = { granted : Signal.t; rsp_valid : Signal.t; rsp_data : Signal.t }
 (* Holds what one port drives: its SRAM request, its matrix operation, and whether it is busy. Its
    done pulse is high in the clock after the last write's response. *)
 type port_out = {
-  request : Bridge.request;
+  sram_request : Bridge.request;
   op : Signal.t;
   op_data : Signal.t;
   port_busy : Signal.t;
@@ -103,7 +103,7 @@ let port ~clock ~clear ~start ~(job : job) ~(input : port_in) ~out_valid ~out_da
   let write_half =
     mux index [ select row0 15 0; select row0 31 16; select row1 15 0; select row1 31 16 ]
   in
-  let request =
+  let sram_request =
     {
       Bridge.valid = is st_req_base0 |: is st_req_base1 |: is st_req_stream |: is st_req_write;
       write = is st_req_write;
@@ -134,7 +134,7 @@ let port ~clock ~clear ~start ~(job : job) ~(input : port_in) ~out_valid ~out_da
       ~default:(zero 16)
   in
   {
-    request;
+    sram_request;
     op;
     op_data;
     port_busy = ~:at_idle;
@@ -148,9 +148,10 @@ let create ~clock ~clear ~start ~job ~(input : port_in) : t =
   let out_valid = wire 1 and out_data = wire 32 in
   let sequencer = port ~clock ~clear ~start:start_port ~job ~input ~out_valid ~out_data in
   let start_q = reg spec start in
-  let accept = start &: ~:start_q &: ~:sequencer.port_busy in
+  let accept = start &: ~:start_q &: ~:(sequencer.port_busy) in
   start_port <== accept;
   let matrix = Matrix.create ~clock ~clear ~op:sequencer.op ~op_data:sequencer.op_data in
   out_valid <== matrix.Matrix.out_valid;
   out_data <== matrix.Matrix.out_data;
-  { busy = sequencer.port_busy; finished = sequencer.port_done; request = sequencer.request }
+  let request = sequencer.sram_request in
+  { busy = sequencer.port_busy; finished = sequencer.port_done; request }
