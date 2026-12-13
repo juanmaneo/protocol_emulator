@@ -1,16 +1,13 @@
 # SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 # SPDX-License-Identifier: Apache-2.0
 
-# Unit and co-simulation tests for RM_IHPSG13_1P_64x16_c2, the 64 x 16
-# IHP SRAM macro that systemverilog/rtl/br_sram_macro.sv wraps. The same tests run on
-# the stand-in in RM_IHPSG13_1P_64x16_c2_sim.sv, which CI uses, and on
-# the PDK model when the PDK is installed (the sram targets in the
-# Makefile). Every output cycle is checked against ReferenceSram, which
-# follows the PDK functional model, SRAM_1P_behavioral in
-# RM_IHPSG13_1P_core_behavioral.v.
+# Unit and co-simulation tests for the 64 x 16 IHP SRAM macro wrapped by
+# systemverilog/rtl/br_sram_macro.sv. CI uses a stand-in; local runs can
+# use the PDK model through Makefile targets. ReferenceSram checks each
+# cycle against the PDK behavioral model.
 
-import random
 from dataclasses import dataclass
+from random import Random
 from typing import cast
 
 import cocotb
@@ -183,8 +180,8 @@ async def random_cycles_match_reference(dut: HierarchyObject) -> None:
     bench = Bench(dut)
     seed = cocotb.RANDOM_SEED
     cocotb.log.info(f"random stimulus seed {seed}, {RANDOM_CYCLES} cycles")
-    # Stimulus only needs a seed that replays, not strong randomness.
-    rng = random.Random(seed)  # noqa: S311
+    # Replayable simulation does not need secure randomness.
+    rng = Random(seed)  # ruff: ignore[suspicious-non-cryptographic-random-usage]
     for step in range(RANDOM_CYCLES):
         op = Op(
             men=rng.random() < 0.9,
