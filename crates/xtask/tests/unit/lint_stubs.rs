@@ -35,6 +35,36 @@ fn lint_stubs_task_replaces_stale_output_with_the_tracked_template() {
 }
 
 #[test]
+fn lint_stubs_task_generates_from_the_checkout_template() {
+    let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(std::path::Path::parent)
+        .expect("workspace root");
+    let template = "crates/xtask/templates/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv";
+    let contents = std::fs::read_to_string(checkout.join(template))
+        .expect("checkout template and any symlink target must exist");
+    let scratch = Scratch::new("lint-stubs-checkout").expect("scratch repository");
+    scratch
+        .write(template, &contents)
+        .expect("copy checkout template");
+
+    Task::LintStubs
+        .run(scratch.root())
+        .expect("generate from checkout template");
+
+    let generated = std::fs::read_to_string(
+        scratch
+            .root()
+            .join("target/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv"),
+    )
+    .expect("generated lint stub");
+    assert_eq!(
+        generated, contents,
+        "generated stub must match the checkout template"
+    );
+}
+
+#[test]
 fn lint_stubs_task_reports_a_missing_template() {
     let scratch = Scratch::new("lint-stubs-missing").expect("scratch repository");
 
