@@ -1657,6 +1657,9 @@ impl FullSpeedDevice {
         if address != self.address {
             return Ok(None);
         }
+        if !self.endpoint_is_active(number, EndpointDirection::In) {
+            return Ok(Some(UsbPacket::handshake(HandshakePid::Stall)));
+        }
         let Some(endpoint) = self.endpoint_mut(number, EndpointDirection::In) else {
             return Ok(Some(UsbPacket::handshake(HandshakePid::Stall)));
         };
@@ -1715,6 +1718,9 @@ impl FullSpeedDevice {
         pid: DataPid,
         payload: &[u8],
     ) -> Result<HandshakePid, DeviceError> {
+        if !self.endpoint_is_active(number, EndpointDirection::Out) {
+            return Ok(HandshakePid::Stall);
+        }
         if number == CONTROL_ENDPOINT {
             match self.control_transfer {
                 ControlTransferState::StatusOut => {
@@ -1778,6 +1784,65 @@ impl FullSpeedDevice {
             .map(Vec::as_slice)
     }
 
+    fn endpoint_is_active(&self, number: Endpoint, direction: EndpointDirection) -> bool {
+        if number == CONTROL_ENDPOINT || self.device_descriptor.is_none() {
+            return true;
+        }
+        let Some(interfaces) = self.active_configuration_interfaces() else {
+            return false;
+        };
+        interfaces.iter().any(|interface| {
+            self.interface_alternates
+                .iter()
+                .any(|(interface_number, alternate_setting)| {
+                    *interface_number == interface.number
+                        && *alternate_setting == interface.alternate_setting
+                })
+                && interface
+                    .endpoints
+                    .iter()
+                    .any(|endpoint| endpoint.endpoint == number && endpoint.direction == direction)
+        })
+    }
+
+    fn reset_non_control_endpoint_state(&mut self) {
+        for configured in &mut self.endpoints {
+            if configured.number != CONTROL_ENDPOINT {
+                configured.endpoint.reset_bus_state();
+            }
+        }
+    }
+
+    fn reset_interface_endpoint_state(&mut self, interface_number: u8, next_setting: u8) {
+        let current_setting = self
+            .interface_alternates
+            .iter()
+            .find(|(number, _)| *number == interface_number)
+            .map(|(_, alternate_setting)| *alternate_setting);
+        let Some(interfaces) = self.active_configuration_interfaces() else {
+            return;
+        };
+        let affected_endpoints: Vec<(Endpoint, EndpointDirection)> = interfaces
+            .iter()
+            .filter(|interface| {
+                interface.number == interface_number
+                    && (Some(interface.alternate_setting) == current_setting
+                        || interface.alternate_setting == next_setting)
+            })
+            .flat_map(|interface| {
+                interface
+                    .endpoints
+                    .iter()
+                    .map(|endpoint| (endpoint.endpoint, endpoint.direction))
+            })
+            .collect();
+        for configured in &mut self.endpoints {
+            if affected_endpoints.contains(&(configured.number, configured.endpoint.direction)) {
+                configured.endpoint.reset_bus_state();
+            }
+        }
+    }
+
     fn start_control_request(&mut self, request: SetupPacket) -> Result<(), DeviceError> {
         match (request.request_type(), request.request()) {
             (REQUEST_TYPE_STANDARD_DEVICE_IN, REQUEST_GET_DESCRIPTOR) => {
@@ -1819,6 +1884,9 @@ impl FullSpeedDevice {
                 }
                 let halted = if endpoint == CONTROL_ENDPOINT {
                     false
+                } else if !self.endpoint_is_active(endpoint, direction) {
+                    self.stall_control_endpoints();
+                    return Ok(());
                 } else if let Some(configured) = self.endpoint(endpoint, direction) {
                     configured.halted
                 } else {
@@ -1836,7 +1904,10 @@ impl FullSpeedDevice {
                     self.stall_control_endpoints();
                     return Ok(());
                 }
-                if endpoint == CONTROL_ENDPOINT || self.endpoint(endpoint, direction).is_none() {
+                if endpoint == CONTROL_ENDPOINT
+                    || !self.endpoint_is_active(endpoint, direction)
+                    || self.endpoint(endpoint, direction).is_none()
+                {
                     self.stall_control_endpoints();
                     return Ok(());
                 }
@@ -2010,11 +2081,13 @@ impl FullSpeedDevice {
                         if let Some(default_alternates) = default_alternates {
                             self.interface_alternates.extend(default_alternates);
                         }
+                        self.reset_non_control_endpoint_state();
                     }
                     Some(ControlStatusAction::SetInterface {
                         interface_number,
                         alternate_setting,
                     }) => {
+                        self.reset_interface_endpoint_state(interface_number, alternate_setting);
                         if let Some((_, current_setting)) = self
                             .interface_alternates
                             .iter_mut()

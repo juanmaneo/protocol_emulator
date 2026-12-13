@@ -376,6 +376,59 @@ fn active_interface_device() -> FullSpeedDevice {
     device
 }
 
+fn duplex_endpoint_device() -> FullSpeedDevice {
+    let configuration = configuration_with_descriptors(
+        1,
+        &[
+            9, 4, 0, 0, 2, 0xff, 0, 0, 0, 7, 5, 0x01, 2, 64, 0, 0, 7, 5, 0x81, 2, 64, 0, 0,
+        ],
+    );
+    let mut device = enumerable_device();
+    device
+        .configure_descriptors(device_descriptor(), configuration)
+        .expect("bidirectional endpoint descriptors are valid");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    device
+        .configure_endpoint(endpoint, EndpointDirection::Out, 64)
+        .expect("OUT endpoint matches a descriptor");
+    device
+        .configure_endpoint(endpoint, EndpointDirection::In, 64)
+        .expect("IN endpoint matches a descriptor");
+    device
+}
+
+fn active_duplex_endpoint_device() -> FullSpeedDevice {
+    let mut device = duplex_endpoint_device();
+    complete_status_in_request(&mut device, SetupPacket::new(0, 9, 1, 0, 0));
+    device
+}
+
+fn active_endpoint_alternate_device() -> FullSpeedDevice {
+    let configuration = configuration_with_descriptors(
+        1,
+        &[
+            9, 4, 0, 0, 2, 0xff, 0, 0, 0, 7, 5, 0x01, 2, 8, 0, 0, 7, 5, 0x82, 2, 8, 0, 0, 9, 4, 0,
+            1, 2, 0xff, 0, 0, 0, 7, 5, 0x03, 2, 8, 0, 0, 7, 5, 0x84, 2, 8, 0, 0,
+        ],
+    );
+    let mut device = enumerable_device();
+    device
+        .configure_descriptors(device_descriptor(), configuration)
+        .expect("alternate endpoint descriptors are valid");
+    for (number, direction) in [
+        (1, EndpointDirection::Out),
+        (2, EndpointDirection::In),
+        (3, EndpointDirection::Out),
+        (4, EndpointDirection::In),
+    ] {
+        device
+            .configure_endpoint(Endpoint::new(number).expect("endpoint fits"), direction, 8)
+            .expect("endpoint matches a descriptor");
+    }
+    complete_status_in_request(&mut device, SetupPacket::new(0, 9, 1, 0, 0));
+    device
+}
+
 fn complete_endpoint_feature(device: &mut FullSpeedDevice, request: u8, endpoint_address: u16) {
     assert_eq!(
         send_setup(
@@ -1330,14 +1383,8 @@ fn packet_level_bus_reset_restores_default_state_and_requeues_unacknowledged_in_
     let address = Address::new(7).expect("address fits");
     let endpoint = Endpoint::new(1).expect("endpoint fits");
     let default_address = Address::new(0).expect("default address fits");
-    let mut device = enumerable_device();
+    let mut device = duplex_endpoint_device();
     device.assign_address(address);
-    device
-        .configure_endpoint(endpoint, EndpointDirection::Out, 64)
-        .expect("OUT endpoint is valid");
-    device
-        .configure_endpoint(endpoint, EndpointDirection::In, 64)
-        .expect("IN endpoint is valid");
     let mut host = FullSpeedHost::new();
 
     assert_eq!(
@@ -1435,6 +1482,19 @@ fn packet_level_bus_reset_restores_default_state_and_requeues_unacknowledged_in_
         Ok(HostTransactionResponse::Data(Vec::new()))
     );
     assert_eq!(device.address(), address);
+    assert_eq!(
+        host.send_setup(&mut device, address, SetupPacket::new(0, 9, 1, 0, 0)),
+        Ok(HostTransactionResponse::Acknowledged),
+        "the host should select the configuration again after bus reset"
+    );
+    assert_eq!(
+        host.receive_in(
+            &mut device,
+            address,
+            Endpoint::new(0).expect("endpoint zero fits")
+        ),
+        Ok(HostTransactionResponse::Data(Vec::new()))
+    );
     assert_eq!(
         host.receive_in(&mut device, address, endpoint),
         Ok(HostTransactionResponse::Data(vec![0x33])),
@@ -2026,6 +2086,143 @@ fn interface_requests_select_and_report_alternate_settings_after_status_ack() {
 }
 
 #[test]
+fn endpoint_traffic_and_control_requests_follow_the_active_alternate_setting() {
+    let mut device = active_endpoint_alternate_device();
+    let endpoint_one_out = UsbPacket::token(TokenPid::Out, 0, 1).expect("OUT token fields fit");
+    let endpoint_two_in = UsbPacket::token(TokenPid::In, 0, 2).expect("IN token fields fit");
+    let endpoint_three_out = UsbPacket::token(TokenPid::Out, 0, 3).expect("OUT token fields fit");
+    let endpoint_four_in = UsbPacket::token(TokenPid::In, 0, 4).expect("IN token fields fit");
+    device
+        .queue_in_payload(Endpoint::new(2).expect("endpoint fits"), vec![0x22])
+        .expect("active IN payload fits");
+    device
+        .queue_in_payload(Endpoint::new(4).expect("endpoint fits"), vec![0x44])
+        .expect("inactive IN payload fits");
+
+    assert_eq!(device.handle_packet(&endpoint_one_out), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, vec![0x11])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "an endpoint in alternate setting zero should accept OUT data"
+    );
+    assert_eq!(device.handle_packet(&endpoint_three_out), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, vec![0x33])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall))),
+        "an endpoint in an inactive alternate setting should stall OUT data"
+    );
+    assert_eq!(
+        device.handle_packet(&endpoint_two_in),
+        Ok(Some(UsbPacket::data(DataPid::Data0, vec![0x22]))),
+        "an endpoint in alternate setting zero should return IN data"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "the host should acknowledge the active IN packet"
+    );
+    assert_eq!(
+        device.handle_packet(&endpoint_four_in),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall))),
+        "an endpoint in an inactive alternate setting should stall IN tokens"
+    );
+    assert_control_request_stalls(&mut device, SetupPacket::new(0x82, 0, 0, 3, 2));
+    assert_control_request_stalls(&mut device, SetupPacket::new(0x02, 3, 0, 3, 0));
+    assert_control_request_stalls(&mut device, SetupPacket::new(0x82, 0, 0, 0x84, 2));
+    assert_control_request_stalls(&mut device, SetupPacket::new(0x02, 1, 0, 0x84, 0));
+
+    complete_status_in_request(&mut device, SetupPacket::new(0x01, 11, 1, 0, 0));
+    assert_eq!(device.handle_packet(&endpoint_one_out), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, vec![0x55])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall))),
+        "the previous alternate setting's OUT endpoint should become inactive"
+    );
+    assert_eq!(device.handle_packet(&endpoint_three_out), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, vec![0x33])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "the selected alternate setting's OUT endpoint should become active"
+    );
+    assert_eq!(
+        device.handle_packet(&endpoint_two_in),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Stall))),
+        "the previous alternate setting's IN endpoint should become inactive"
+    );
+    assert_eq!(
+        device.handle_packet(&endpoint_four_in),
+        Ok(Some(UsbPacket::data(DataPid::Data0, vec![0x44]))),
+        "the selected alternate setting's IN endpoint should become active"
+    );
+}
+
+#[test]
+fn configuration_and_interface_changes_reset_endpoint_data_toggles() {
+    let mut device = active_endpoint_alternate_device();
+    let endpoint_one = Endpoint::new(1).expect("endpoint fits");
+    let endpoint_two = Endpoint::new(2).expect("endpoint fits");
+    let endpoint_one_out =
+        UsbPacket::token(TokenPid::Out, 0, endpoint_one.get()).expect("OUT token fields fit");
+    let endpoint_two_in =
+        UsbPacket::token(TokenPid::In, 0, endpoint_two.get()).expect("IN token fields fit");
+
+    assert_eq!(device.handle_packet(&endpoint_one_out), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, vec![0x10])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    device
+        .queue_in_payload(endpoint_two, vec![0x20])
+        .expect("first IN payload fits");
+    assert_eq!(
+        device.handle_packet(&endpoint_two_in),
+        Ok(Some(UsbPacket::data(DataPid::Data0, vec![0x20])))
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None)
+    );
+
+    complete_status_in_request(&mut device, SetupPacket::new(0x01, 11, 1, 0, 0));
+    complete_status_in_request(&mut device, SetupPacket::new(0x01, 11, 0, 0, 0));
+    assert_eq!(device.handle_packet(&endpoint_one_out), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, vec![0x11])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "returning to an alternate setting should restart its OUT toggle at DATA0"
+    );
+    device
+        .queue_in_payload(endpoint_two, vec![0x21])
+        .expect("second IN payload fits");
+    assert_eq!(
+        device.handle_packet(&endpoint_two_in),
+        Ok(Some(UsbPacket::data(DataPid::Data0, vec![0x21]))),
+        "returning to an alternate setting should restart its IN toggle at DATA0"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None)
+    );
+
+    complete_status_in_request(&mut device, SetupPacket::new(0, 9, 0, 0, 0));
+    complete_status_in_request(&mut device, SetupPacket::new(0, 9, 1, 0, 0));
+    assert_eq!(device.handle_packet(&endpoint_one_out), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, vec![0x12])),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
+        "selecting a configuration should restart its OUT toggle at DATA0"
+    );
+    device
+        .queue_in_payload(endpoint_two, vec![0x22])
+        .expect("third IN payload fits");
+    assert_eq!(
+        device.handle_packet(&endpoint_two_in),
+        Ok(Some(UsbPacket::data(DataPid::Data0, vec![0x22]))),
+        "selecting a configuration should restart its IN toggle at DATA0"
+    );
+}
+
+#[test]
 fn interface_requests_stall_for_invalid_alternate_settings_and_fields() {
     for setup in [
         SetupPacket::new(0x81, 10, 0, 1, 1),
@@ -2045,14 +2242,8 @@ fn interface_requests_stall_for_invalid_alternate_settings_and_fields() {
 
 #[test]
 fn endpoint_get_status_reports_halt_for_each_direction() {
-    let mut device = enumerable_device();
+    let mut device = active_duplex_endpoint_device();
     let endpoint = Endpoint::new(1).expect("endpoint fits");
-    device
-        .configure_endpoint(endpoint, EndpointDirection::Out, 64)
-        .expect("OUT endpoint is valid");
-    device
-        .configure_endpoint(endpoint, EndpointDirection::In, 64)
-        .expect("IN endpoint is valid");
     device
         .set_endpoint_halted(endpoint, EndpointDirection::Out, true)
         .expect("OUT endpoint is configured");
@@ -2065,14 +2256,8 @@ fn endpoint_get_status_reports_halt_for_each_direction() {
 
 #[test]
 fn endpoint_halt_features_wait_for_status_ack_and_clear_toggles() {
-    let mut device = enumerable_device();
+    let mut device = active_duplex_endpoint_device();
     let endpoint = Endpoint::new(1).expect("endpoint fits");
-    device
-        .configure_endpoint(endpoint, EndpointDirection::Out, 64)
-        .expect("OUT endpoint is valid");
-    device
-        .configure_endpoint(endpoint, EndpointDirection::In, 64)
-        .expect("IN endpoint is valid");
     let endpoint_out = UsbPacket::token(TokenPid::Out, 0, 1).expect("OUT token fields fit");
     let endpoint_in = UsbPacket::token(TokenPid::In, 0, 1).expect("IN token fields fit");
 
