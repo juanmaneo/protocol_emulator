@@ -10,7 +10,7 @@ use testkit::{assert_only_driven, program, run_closed_loop};
 
 const BIT_CYCLES: usize = 8;
 const FIRST_SLOT_CYCLE: usize = 7;
-const TRACE_CYCLES: usize = 400;
+const TRACE_CYCLES: usize = 520;
 
 /// Expands a packet's bit-slot line states into the core's eight-cycle trace.
 fn expected_trace(packet: &UsbPacket) -> Vec<u8> {
@@ -92,6 +92,14 @@ fn data0_one_byte_waveform_matches_the_packet_model() {
     assert_waveform(
         "usb_fs_data0_ff",
         UsbPacket::data(DataPid::Data0, vec![0xFF]),
+    );
+}
+
+#[test]
+fn data0_two_byte_waveform_matches_the_packet_model() {
+    assert_waveform(
+        "usb_fs_data0_ff_ff",
+        UsbPacket::data(DataPid::Data0, vec![0xFF, 0xFF]),
     );
 }
 

@@ -1,0 +1,43 @@
+# Assembled from examples/usb_fs_data0_ff_ff.asm by `cargo xtask examples`. Do not edit.
+C201  # ldi r1, 1
+C402  # ldi r2, 2
+C600  # ldi r3, 0
+9200  # out r1
+D006  # dly 6
+9400  # out r2
+D006  # dly 6
+9200  # out r1
+D006  # dly 6
+9400  # out r2
+D006  # dly 6
+9200  # out r1
+D006  # dly 6
+9400  # out r2
+D006  # dly 6
+9200  # out r1
+D006  # dly 6
+9400  # out r2
+D01E  # dly 30
+9200  # out r1
+D006  # dly 6
+9400  # out r2
+D006  # dly 6
+9200  # out r1
+D006  # dly 6
+9400  # out r2
+D036  # dly 54
+9200  # out r1
+D036  # dly 54
+9400  # out r2
+D036  # dly 54
+9200  # out r1
+D036  # dly 54
+9400  # out r2
+D036  # dly 54
+9200  # out r1
+D026  # dly 38
+9600  # out r3
+D00E  # dly 14
+9200  # out r1
+D006  # dly 6
+8029  # jmp hold
