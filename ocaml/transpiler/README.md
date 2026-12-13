@@ -16,8 +16,8 @@ functional equivalence; use the target HDL compiler and the project's simulation
 From the `ocaml/` directory:
 
 ```sh
-dune build ./transpiler
-dune runtest ./transpiler
+DUNE_BUILD_DIR=../target/dune/ocaml dune build ./transpiler
+DUNE_BUILD_DIR=../target/dune/ocaml dune runtest ./transpiler
 ```
 
 The tests cover parsing, elaboration, emitted source, explicit rejection of unsupported constructs,

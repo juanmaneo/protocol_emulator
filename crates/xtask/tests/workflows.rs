@@ -132,7 +132,7 @@ fn benchmark_builds_both_models_and_writes_metadata_and_hyperfine_table() {
         &root,
         "dune",
         r#"
-        test "$DUNE_BUILD_DIR" = "$XTASK_TEST_ROOT/target/ocaml"
+        test "$DUNE_BUILD_DIR" = "$XTASK_TEST_ROOT/target/dune/ocaml"
         case "$*" in
             clean) ;;
             'build --profile release ./bin/main.exe') test "$DUNE_CACHE" = disabled;;
@@ -146,7 +146,7 @@ fn benchmark_builds_both_models_and_writes_metadata_and_hyperfine_table() {
         r#"
         test "$1 $2 $3 $4 $5 $6" = '--warmup 2 --runs 10 --shell=none --export-markdown'
         case "$8" in *target/x86_64-unknown-linux-musl/release/protocol_emulator*toggle.hex*5000000) ;; *) exit 3;; esac
-        case "$9" in *target/ocaml/default/bin/main.exe*toggle.hex*5000000) ;; *) exit 4;; esac
+        case "$9" in *target/dune/ocaml/default/bin/main.exe*toggle.hex*5000000) ;; *) exit 4;; esac
         printf '| Command | Mean |\n|---|---|\n' > "$7"
     "#,
     );

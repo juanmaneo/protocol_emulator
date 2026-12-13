@@ -192,7 +192,7 @@ RUN uv python install "${TEST_PYTHON_VERSION}" \
       --requirements /tmp/requirements.txt --requirements /tmp/requirements-dev.txt
 
 # OCaml build output goes under the Cargo target directory, so `cargo clean` removes it too.
-ENV DUNE_BUILD_DIR=/work/target/ocaml
+ENV DUNE_BUILD_DIR=/work/target/dune/ocaml
 
 WORKDIR /work
 ENTRYPOINT ["/usr/local/bin/dev-container-entrypoint"]

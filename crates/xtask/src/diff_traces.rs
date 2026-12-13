@@ -21,7 +21,7 @@ pub const DEFAULT_CYCLES: &str = "200";
 const PINS: [&str; 4] = ["00", "02", "A5", "FF"];
 /// Holds the OCaml build, relative to the repository root. The OCaml build sets this directory
 /// through `DUNE_BUILD_DIR`, so an instrumented build elsewhere is never reused.
-const OCAML_BUILD_DIR: &str = "target/ocaml";
+const OCAML_BUILD_DIR: &str = "target/dune/ocaml";
 /// Holds the Rust model, relative to the repository root. The musl target is the default of
 /// `.cargo/config.toml`.
 const RUST_EXE: &str = "target/x86_64-unknown-linux-musl/debug/protocol_emulator";

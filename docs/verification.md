@@ -9,7 +9,7 @@ container (see [development.md](development.md)), in the order a change should p
 | Workspace Rust tests | `cargo test --locked --workspace --exclude hw_marlin` | all non-hardware Rust crates | all pass |
 | Rust coverage | `cargo xtask coverage` | `crates/protocol_emulator/src/` | 100% lines, regions and functions |
 | Partitioner tests | `cargo test -p partitioner` | placement, cost and search in the software grid model | all pass, clippy clean |
-| OCaml tests | `cd ocaml && dune test --force` | ISA, slices, pipeline, CLI | all pass |
+| OCaml tests | `cd ocaml && DUNE_BUILD_DIR=../target/dune/ocaml dune test --force` | ISA, slices, pipeline, CLI | all pass |
 | OCaml coverage | `cargo xtask coverage-ocaml` (or `scripts/coverage_ocaml.sh`) | `src/`, `bin/`, `hardcaml/src/` and `hardcaml/bin/`, except `hardcaml/src/ports.ml` | 100% of every file and the project, no zero-count point |
 | Cross-model traces | `cargo xtask diff-traces [cycles]` (or `scripts/diff_traces.sh [cycles]`) | Rust, OCaml, Hardcaml and SystemC, for programs without LD or ST | stdout, stderr and exit status identical to Rust |
 | xtask tests | `cargo test -p xtask` | command dispatch, generated files, coverage policy and trace comparisons on scratch repositories | all pass |
@@ -127,8 +127,8 @@ SPADE=target/tools/bin/spade scripts/test_spade_memory.sh
 For standalone transpiler tests, from `ocaml/` in the dev container:
 
 ```sh
-opam exec -- dune build ./transpiler
-opam exec -- dune runtest ./transpiler
+DUNE_BUILD_DIR=../target/dune/ocaml opam exec -- dune build ./transpiler
+DUNE_BUILD_DIR=../target/dune/ocaml opam exec -- dune runtest ./transpiler
 ```
 
 The Veryl backend also generates the ALU and these memory modules, independently of the Spade

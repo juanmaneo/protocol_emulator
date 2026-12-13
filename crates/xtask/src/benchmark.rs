@@ -22,7 +22,7 @@ pub(crate) fn run_benchmark(root: &Path, cycles: &str) -> Result<()> {
         "benchmark cycle count must be a positive integer"
     );
 
-    let build_dir = root.join("target/ocaml");
+    let build_dir = root.join("target/dune/ocaml");
     let ocaml_binary = build_dir.join("default/bin/main.exe");
     let scratch = Scratch::new(root, "benchmark")?;
     let table = scratch.path().join("table.md");

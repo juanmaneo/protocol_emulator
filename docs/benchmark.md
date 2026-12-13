@@ -9,4 +9,4 @@ Rust: `cargo build --release`. OCaml: `dune build --profile release` (ocamlopt, 
 | Command | Mean [ms] | Min [ms] | Max [ms] | Relative |
 |:---|---:|---:|---:|---:|
 | `/work/target/x86_64-unknown-linux-musl/release/protocol_emulator /work/examples/toggle.hex 5000000` | 751.5 ± 120.0 | 552.9 | 850.6 | 1.00 |
-| `/work/target/ocaml/default/bin/main.exe /work/examples/toggle.hex 5000000` | 1832.6 ± 96.1 | 1750.6 | 2054.1 | 2.44 ± 0.41 |
+| `/work/target/dune/ocaml/default/bin/main.exe /work/examples/toggle.hex 5000000` | 1832.6 ± 96.1 | 1750.6 | 2054.1 | 2.44 ± 0.41 |

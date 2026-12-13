@@ -92,7 +92,8 @@ command to list available tasks.
 ## Output directories
 
 Build output from both languages goes under `target/`, so `cargo clean` removes it. The image
-sets `DUNE_BUILD_DIR` to `target/ocaml`. A `dune build` run outside the image must set it too.
+sets `DUNE_BUILD_DIR` to `target/dune/ocaml`. A `dune` command run outside the image must set it
+too (from `ocaml/`, use `DUNE_BUILD_DIR=../target/dune/ocaml`).
 
 ## Scratch files
 
