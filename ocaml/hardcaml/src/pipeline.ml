@@ -258,7 +258,7 @@ let core ~slices ~memory (i : core_in) : core_out =
     ev_mem_st = reg spec mem_st;
     ev_mem_addr = reg spec mem_addr;
     ev_mem_value =
-      reg spec (mux2 mem_oob (zero 32) (mux2 mem_st mem_word mem_loaded));
+      reg spec (mux2 mem_st mem_word (mux2 mem_oob (zero 32) mem_loaded));
   }
 
 (* Builds the 8-bit netlist of [Ports], with the memory port unused. The command line runs it

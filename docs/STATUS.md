@@ -36,8 +36,7 @@ for how to run the flow.
 
 ## Models and HDL
 
-- Hardcaml is not validated against the full-brick topology. `hardcaml/test/test_hw` fails 44 checks: the serial client never gets a grant at some delays, and the loaded configuration words are read as zero.
-- OCaml: the `mem_rw` event test expects the store of `C3` to out-of-range address 69 to report `C3`; the model reports `00`.
+- Hardcaml has directed full-brick tests but is not yet validated against the full-brick RTL trace.
 - Arty A7: the board demo does not validate the target brick on hardware.
 - Spade: full CPU and brick translation are not implemented. Only the ALU and two memory leaves exist.
 

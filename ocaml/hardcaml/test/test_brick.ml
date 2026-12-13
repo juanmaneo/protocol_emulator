@@ -382,7 +382,7 @@ let stores_land_in_the_shared_sram () =
 let cpu_out_of_range_accesses_are_ignored () =
   let brick = brick_with [| ldi 1 0x5A; st 1 32; ld 2 32; out 2; jmp 4 |] in
   check_lines "out-of-range accesses return zero and do not write" ~expected:
-    [ "st 20 00000000"; "ld 20 00000000"; "out 00" ] (events brick 40);
+    [ "st 20 0000005A"; "ld 20 00000000"; "out 00" ] (events brick 40);
   check_sram "out-of-range store" brick []
 
 let an_access_holds_ex_for_five_clocks () =
