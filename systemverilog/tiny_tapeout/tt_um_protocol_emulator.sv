@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Tiny Tapeout top level: one Matriochki brick (32-bit CPU, shared SRAM, one eFPGA and one eTPU)
-// behind a byte-wide command loader. The protocol is in tiny_tapeout/docs/info.md, and the pinout
+// behind a byte-wide command loader. The protocol is in docs/info.md, and the pinout
 // is in tiny_tapeout/info.yaml.
 //
 // Run mode (uio_in[0] low): ui_in is pins_in and the eFPGA's external input bus; uo_out is the

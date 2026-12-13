@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // Bench for the Tiny Tapeout top (one br_brick behind the command loader, see
-// tiny_tapeout/docs/info.md). Two modes:
+// docs/info.md). Two modes:
 //
 // Trace mode (default). Loads a program with the IMEM command (header 00, then high byte and low
 // byte of each word, one byte per clock) and prints the trace in the Rust CLI format:

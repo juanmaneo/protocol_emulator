@@ -102,7 +102,7 @@ check list is in [docs/verification.md](docs/verification.md).
 - [Coding rules](coding_rules/): rules for every language in the repository, applied to all changes.
 - [Status](docs/STATUS.md): open work, including component validation and signoff gates.
 - [Arty A7-35T](docs/arty_a7.md) test board and [benchmark](docs/benchmark.md).
-- [Tiny Tapeout datasheet](tiny_tapeout/docs/info.md).
+- [Tiny Tapeout datasheet](docs/info.md).
 
 ## Status
 
