@@ -48,9 +48,10 @@ files, kept with the code and changed only on request.
 
 ### Equality comparisons (Yoda style)
 
-When exactly one operand of `==` is a literal, an enumerator, or a named compile-time constant,
-put it on the left: write `Phase::Idle == phase` or `kSliceBits == width`. This makes a mistaken
-`=` an error because the left operand cannot be assigned to. When neither operand is such a
+When exactly one operand of `==` or `!=` is a literal, an enumerator, or a named compile-time
+constant, put it on the left: write `Phase::Idle == phase` or `0 != count`. For `==`, this makes a
+mistaken `=` an error because the left operand cannot be assigned to. Use the same order for `!=`
+so negating a comparison does not require swapping its operands. When neither operand is such a
 constant, keep the natural reading order. This convention does not apply to ordering comparisons
 such as `<` or `>=`.
 
