@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Builds USB 1.x and USB 2.0 packet waveforms and models full-speed host/device transactions.
 //! This is a packet-level model; it does not model the electrical PHY, receiver sampling tolerance,
-//! bus-reset signaling and timing, SOF timing, periodic-transfer scheduling or link negotiation.
+//! bus-reset signaling and timing, SOF cadence, isochronous scheduling or link negotiation.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::num::NonZeroUsize;
@@ -95,6 +95,9 @@ impl Endpoint {
     }
 }
 
+const FRAME_NUMBER_MAX: u16 = 2047;
+const FRAME_NUMBER_MODULUS: u16 = FRAME_NUMBER_MAX + 1;
+
 /// Holds a validated USB frame number in the range `0..=2047`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameNumber(u16);
@@ -105,7 +108,7 @@ impl FrameNumber {
     /// # Errors
     /// Returns [`PacketError::FrameOutOfRange`] for values above 2047.
     pub const fn new(value: u16) -> Result<Self, PacketError> {
-        if value <= 2047 {
+        if value <= FRAME_NUMBER_MAX {
             Ok(Self(value))
         } else {
             Err(PacketError::FrameOutOfRange(value))
@@ -115,6 +118,16 @@ impl FrameNumber {
     /// Returns the eleven-bit frame number.
     pub const fn get(self) -> u16 {
         self.0
+    }
+}
+
+const fn elapsed_frames(current: FrameNumber, previous: FrameNumber) -> u16 {
+    let current_value = current.get();
+    let previous_value = previous.get();
+    if current_value >= previous_value {
+        current_value - previous_value
+    } else {
+        (FRAME_NUMBER_MODULUS - previous_value) + current_value
     }
 }
 
@@ -629,7 +642,7 @@ fn crc16(payload: &[u8]) -> u16 {
 }
 
 /// Names the direction of a USB endpoint relative to the device.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum EndpointDirection {
     /// Host sends DATA packets to the device.
     Out,
@@ -2675,6 +2688,30 @@ pub enum StartOfFrameError<E: std::error::Error + 'static> {
     Bus(#[from] E),
 }
 
+/// Reports an invalid endpoint or transport failure while scheduling an interrupt transfer.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum InterruptTransferError<E: std::error::Error + 'static> {
+    /// The endpoint is not active in the selected configuration and alternate setting.
+    #[error("USB endpoint {endpoint:?} {direction:?} is not active")]
+    EndpointNotActive {
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    },
+    /// The endpoint is active but is not an interrupt endpoint.
+    #[error("USB endpoint {endpoint:?} {direction:?} is not an interrupt endpoint")]
+    NotInterruptEndpoint {
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    },
+    /// An OUT payload exceeds the endpoint's advertised maximum packet size.
+    #[error("USB interrupt OUT payload length {length} exceeds endpoint maximum {maximum}")]
+    PayloadTooLarge { length: usize, maximum: usize },
+    /// The packet transport failed.
+    #[error(transparent)]
+    Bus(#[from] E),
+}
+
 /// Reports a failed full-speed class/vendor control request.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 #[non_exhaustive]
@@ -2830,18 +2867,17 @@ impl HostDeviceState {
             .map(Vec::as_slice)
     }
 
-    fn endpoint_transfer_type(
+    fn endpoint_descriptor(
         &self,
         endpoint: Endpoint,
         direction: EndpointDirection,
-    ) -> Option<EndpointTransferType> {
+    ) -> Option<&UsbEndpointDescriptor> {
         active_endpoint_descriptor(
             self.active_interfaces()?,
             &self.interface_alternates,
             endpoint,
             direction,
         )
-        .map(UsbEndpointDescriptor::transfer_type)
     }
 
     fn select_configuration(&mut self, configuration: u8) {
@@ -2880,14 +2916,15 @@ fn default_interface_alternates(interfaces: &[UsbInterfaceDescriptor]) -> Vec<(u
 ///
 /// It maintains DATA toggles, ACKs non-isochronous IN packets, suppresses duplicates, supports bounded
 /// non-isochronous retries after no response, parses configuration interface and endpoint descriptors,
-/// selects the first configuration, emits sequential SOF frame numbers, and resets protocol state on
-/// bus reset. It does not model electrical reset timing, SOF cadence, periodic transfer schedules or
-/// class requests.
+/// selects the first configuration, emits sequential SOF frame numbers, and schedules interrupt
+/// endpoint transfers from their descriptor intervals. It resets protocol state on bus reset. It does
+/// not model electrical reset timing, SOF cadence, isochronous scheduling or class-specific behavior.
 #[derive(Default)]
 pub struct FullSpeedHost {
     toggles: HashMap<(Address, Endpoint), HostEndpointToggles>,
     devices: HashMap<Address, HostDeviceState>,
     next_frame: u16,
+    last_interrupt_poll: HashMap<(Address, Endpoint, EndpointDirection), FrameNumber>,
 }
 
 impl FullSpeedHost {
@@ -2902,15 +2939,40 @@ impl FullSpeedHost {
         });
     }
 
+    fn endpoint_descriptor(
+        &self,
+        address: Address,
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    ) -> Option<&UsbEndpointDescriptor> {
+        self.devices
+            .get(&address)?
+            .endpoint_descriptor(endpoint, direction)
+    }
+
     fn endpoint_transfer_type(
         &self,
         address: Address,
         endpoint: Endpoint,
         direction: EndpointDirection,
     ) -> Option<EndpointTransferType> {
-        self.devices
-            .get(&address)?
-            .endpoint_transfer_type(endpoint, direction)
+        self.endpoint_descriptor(address, endpoint, direction)
+            .map(UsbEndpointDescriptor::transfer_type)
+    }
+
+    fn interrupt_poll_is_due(
+        &self,
+        address: Address,
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+        frame: FrameNumber,
+        interval: u8,
+    ) -> bool {
+        let key = (address, endpoint, direction);
+        match self.last_interrupt_poll.get(&key) {
+            None => true,
+            Some(previous_frame) => elapsed_frames(frame, *previous_frame) >= u16::from(interval),
+        }
     }
 
     fn interface_endpoints_to_reset(
@@ -2944,6 +3006,22 @@ impl FullSpeedHost {
         )
     }
 
+    fn reset_interrupt_polls(&mut self, address: Address) {
+        self.last_interrupt_poll
+            .retain(|(candidate_address, _, _), _| *candidate_address != address);
+    }
+
+    fn reset_endpoint_interrupt_polls(
+        &mut self,
+        address: Address,
+        endpoints: &[(Endpoint, EndpointDirection)],
+    ) {
+        self.last_interrupt_poll
+            .retain(|(candidate_address, endpoint, direction), _| {
+                *candidate_address != address || !endpoints.contains(&(*endpoint, *direction))
+            });
+    }
+
     fn reset_endpoint_toggles(
         &mut self,
         address: Address,
@@ -2969,8 +3047,10 @@ impl FullSpeedHost {
             self.interface_endpoints_to_reset(address, interface_number, next_setting)
         {
             self.reset_endpoint_toggles(address, &endpoints);
+            self.reset_endpoint_interrupt_polls(address, &endpoints);
         } else {
             self.reset_non_control_toggles(address);
+            self.reset_interrupt_polls(address);
         }
     }
 
@@ -2994,12 +3074,101 @@ impl FullSpeedHost {
         if let Some(response) = bus.exchange(&packet)? {
             return Err(StartOfFrameError::UnexpectedResponse(response));
         }
-        self.next_frame = if self.next_frame == 2047 {
+        self.next_frame = if self.next_frame == FRAME_NUMBER_MAX {
             0
         } else {
             self.next_frame + 1
         };
         Ok(frame)
+    }
+
+    /// Polls an active interrupt IN endpoint if its descriptor interval is due.
+    ///
+    /// `frame` must be the most recently emitted frame number from [`Self::send_start_of_frame`].
+    /// The first poll is immediately due; subsequent polls are due after the endpoint's advertised
+    /// number of frames. Returns `None` without a bus transaction when the interval has not elapsed.
+    ///
+    /// # Errors
+    /// Returns [`InterruptTransferError::EndpointNotActive`] if the endpoint is absent from the
+    /// selected interface setting, [`InterruptTransferError::NotInterruptEndpoint`] for a different
+    /// transfer type, or [`InterruptTransferError::Bus`] if the packet transport fails.
+    pub fn poll_interrupt_in<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        endpoint: Endpoint,
+        frame: FrameNumber,
+    ) -> Result<Option<HostTransactionResponse>, InterruptTransferError<B::Error>> {
+        let Some(descriptor) = self.endpoint_descriptor(address, endpoint, EndpointDirection::In)
+        else {
+            return Err(InterruptTransferError::EndpointNotActive {
+                endpoint,
+                direction: EndpointDirection::In,
+            });
+        };
+        if descriptor.transfer_type() != EndpointTransferType::Interrupt {
+            return Err(InterruptTransferError::NotInterruptEndpoint {
+                endpoint,
+                direction: EndpointDirection::In,
+            });
+        }
+        let interval = descriptor.interval();
+        if !self.interrupt_poll_is_due(address, endpoint, EndpointDirection::In, frame, interval) {
+            return Ok(None);
+        }
+        let response = self.receive_in(bus, address, endpoint)?;
+        self.last_interrupt_poll
+            .insert((address, endpoint, EndpointDirection::In), frame);
+        Ok(Some(response))
+    }
+
+    /// Sends an interrupt OUT payload if its descriptor interval is due.
+    ///
+    /// `frame` must be the most recently emitted frame number from [`Self::send_start_of_frame`].
+    /// The first transfer is immediately due; subsequent transfers are due after the endpoint's
+    /// advertised number of frames. Returns `None` without a bus transaction when not due.
+    ///
+    /// # Errors
+    /// Returns [`InterruptTransferError::EndpointNotActive`] if the endpoint is absent from the
+    /// selected interface setting, [`InterruptTransferError::NotInterruptEndpoint`] for a different
+    /// transfer type, [`InterruptTransferError::PayloadTooLarge`] if the payload exceeds the
+    /// advertised maximum, or [`InterruptTransferError::Bus`] if the packet transport fails.
+    pub fn send_interrupt_out<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        endpoint: Endpoint,
+        frame: FrameNumber,
+        payload: Vec<u8>,
+    ) -> Result<Option<HostTransactionResponse>, InterruptTransferError<B::Error>> {
+        let Some(descriptor) = self.endpoint_descriptor(address, endpoint, EndpointDirection::Out)
+        else {
+            return Err(InterruptTransferError::EndpointNotActive {
+                endpoint,
+                direction: EndpointDirection::Out,
+            });
+        };
+        if descriptor.transfer_type() != EndpointTransferType::Interrupt {
+            return Err(InterruptTransferError::NotInterruptEndpoint {
+                endpoint,
+                direction: EndpointDirection::Out,
+            });
+        }
+        let maximum_packet_size = usize::from(descriptor.maximum_packet_size());
+        if payload.len() > maximum_packet_size {
+            return Err(InterruptTransferError::PayloadTooLarge {
+                length: payload.len(),
+                maximum: maximum_packet_size,
+            });
+        }
+        let interval = descriptor.interval();
+        if !self.interrupt_poll_is_due(address, endpoint, EndpointDirection::Out, frame, interval) {
+            return Ok(None);
+        }
+        let response = self.send_out(bus, address, endpoint, payload)?;
+        self.last_interrupt_poll
+            .insert((address, endpoint, EndpointDirection::Out), frame);
+        Ok(Some(response))
     }
 
     /// Issues a packet-level bus reset and clears host-side endpoint DATA toggles.
@@ -3013,6 +3182,7 @@ impl FullSpeedHost {
         bus.bus_reset()?;
         self.toggles.clear();
         self.devices.clear();
+        self.last_interrupt_poll.clear();
         self.next_frame = 0;
         Ok(())
     }
@@ -3099,6 +3269,7 @@ impl FullSpeedHost {
             ),
         )?;
         self.reset_non_control_toggles(address);
+        self.reset_interrupt_polls(address);
         if let Some(state) = self.devices.get_mut(&address) {
             state.select_configuration(configuration);
         }

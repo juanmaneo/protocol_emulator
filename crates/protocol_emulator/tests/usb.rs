@@ -8,8 +8,9 @@
 use protocol_emulator::usb::{
     Address, ControlRequestError, DataPid, DeviceError, Endpoint, EndpointDirection, EndpointError,
     EndpointTransferType, EnumerationError, FrameNumber, FullSpeedDevice, FullSpeedEndpoint,
-    FullSpeedHost, FullSpeedPacketBus, HandshakePid, HostTransactionResponse, LineState,
-    SetupPacket, SetupPacketError, StandardRequestError, StartOfFrameError, TokenPid, UsbPacket,
+    FullSpeedHost, FullSpeedPacketBus, HandshakePid, HostTransactionResponse,
+    InterruptTransferError, LineState, SetupPacket, SetupPacketError, StandardRequestError,
+    StartOfFrameError, TokenPid, UsbPacket,
 };
 use std::collections::VecDeque;
 use std::error::Error;
@@ -114,6 +115,72 @@ fn isochronous_configuration_descriptor() -> Vec<u8> {
             9, 4, 0, 0, 2, 0xff, 0, 0, 0, 7, 5, 0x01, 1, 64, 0, 1, 7, 5, 0x82, 1, 64, 0, 1,
         ],
     )
+}
+
+fn interrupt_configuration_descriptor() -> Vec<u8> {
+    configuration_with_descriptors(
+        1,
+        &[
+            9, 4, 0, 0, 2, 0xff, 0, 0, 0, 7, 5, 0x81, 3, 8, 0, 3, 7, 5, 0x02, 3, 8, 0, 2,
+        ],
+    )
+}
+
+fn interrupt_device() -> FullSpeedDevice {
+    let mut device = FullSpeedDevice::new(Address::new(0).expect("default address fits"));
+    let control_endpoint = Endpoint::new(0).expect("control endpoint fits");
+    device
+        .configure_endpoint(control_endpoint, EndpointDirection::Out, 8)
+        .expect("OUT control endpoint is valid");
+    device
+        .configure_endpoint(control_endpoint, EndpointDirection::In, 8)
+        .expect("IN control endpoint is valid");
+    device
+        .configure_configuration_descriptors(
+            device_descriptor(),
+            vec![interrupt_configuration_descriptor()],
+        )
+        .expect("interrupt descriptor is valid");
+    device
+        .configure_endpoint(
+            Endpoint::new(1).expect("IN endpoint fits"),
+            EndpointDirection::In,
+            8,
+        )
+        .expect("interrupt IN endpoint is valid");
+    device
+        .configure_endpoint(
+            Endpoint::new(2).expect("OUT endpoint fits"),
+            EndpointDirection::Out,
+            8,
+        )
+        .expect("interrupt OUT endpoint is valid");
+    device
+}
+
+fn multi_interface_interrupt_device() -> FullSpeedDevice {
+    let configuration = configuration_with_descriptors(
+        2,
+        &[
+            9, 4, 0, 0, 1, 0xff, 0, 0, 0, 7, 5, 0x81, 3, 8, 0, 3, 9, 4, 0, 1, 1, 0xff, 0, 0, 0, 7,
+            5, 0x83, 3, 8, 0, 3, 9, 4, 1, 0, 1, 0xff, 0, 0, 0, 7, 5, 0x82, 3, 8, 0, 3, 9, 4, 1, 1,
+            1, 0xff, 0, 0, 0, 7, 5, 0x84, 3, 8, 0, 3,
+        ],
+    );
+    let mut device = enumerable_device();
+    device
+        .configure_descriptors(device_descriptor(), configuration)
+        .expect("multi-interface interrupt descriptors are valid");
+    for number in 1..=4 {
+        device
+            .configure_endpoint(
+                Endpoint::new(number).expect("interrupt endpoint fits"),
+                EndpointDirection::In,
+                8,
+            )
+            .expect("interrupt IN endpoint is valid");
+    }
+    device
 }
 
 fn enumerable_device() -> FullSpeedDevice {
@@ -1021,6 +1088,312 @@ fn host_emits_sequential_sof_frames_and_wraps_at_eleven_bits() {
             Some(&UsbPacket::sof(expected).expect("frame number fits"))
         );
     }
+}
+
+#[test]
+fn interrupt_in_polling_obeys_descriptor_interval() {
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("interrupt IN endpoint fits");
+    let mut device = interrupt_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("interrupt device enumerates");
+    device
+        .queue_in_payload(endpoint, vec![0xa5])
+        .expect("first interrupt payload fits");
+    device
+        .queue_in_payload(endpoint, vec![0x5a])
+        .expect("second interrupt payload fits");
+
+    let first_frame = host
+        .send_start_of_frame(&mut device)
+        .expect("first SOF succeeds");
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, endpoint, first_frame),
+        Ok(Some(HostTransactionResponse::Data(vec![0xa5]))),
+        "the first interrupt IN poll should be immediately due"
+    );
+
+    for expected_frame in [1, 2] {
+        let frame = host.send_start_of_frame(&mut device).expect("SOF succeeds");
+        assert_eq!(frame.get(), expected_frame);
+        assert_eq!(
+            host.poll_interrupt_in(&mut device, address, endpoint, frame),
+            Ok(None),
+            "interrupt IN should not be polled before bInterval elapses"
+        );
+    }
+
+    let due_frame = host.send_start_of_frame(&mut device).expect("SOF succeeds");
+    assert_eq!(due_frame.get(), 3);
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, endpoint, due_frame),
+        Ok(Some(HostTransactionResponse::Data(vec![0x5a]))),
+        "the queued payload should remain until the next due interrupt poll"
+    );
+}
+
+#[test]
+fn interrupt_out_sends_only_on_due_frames() {
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(2).expect("interrupt OUT endpoint fits");
+    let mut device = interrupt_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("interrupt device enumerates");
+
+    let first_frame = host
+        .send_start_of_frame(&mut device)
+        .expect("first SOF succeeds");
+    assert_eq!(
+        host.send_interrupt_out(&mut device, address, endpoint, first_frame, vec![0xa5]),
+        Ok(Some(HostTransactionResponse::Acknowledged)),
+        "the first interrupt OUT transfer should be immediately due"
+    );
+    assert_eq!(
+        device.received_out_payloads(endpoint),
+        Some(&[vec![0xa5]][..]),
+        "the device should receive the first due payload"
+    );
+
+    let early_frame = host.send_start_of_frame(&mut device).expect("SOF succeeds");
+    assert_eq!(early_frame.get(), 1);
+    assert_eq!(
+        host.send_interrupt_out(&mut device, address, endpoint, early_frame, vec![0x5a]),
+        Ok(None),
+        "interrupt OUT should not transmit before bInterval elapses"
+    );
+    assert_eq!(
+        device.received_out_payloads(endpoint),
+        Some(&[vec![0xa5]][..]),
+        "a non-due interrupt OUT payload must not be delivered"
+    );
+
+    let due_frame = host.send_start_of_frame(&mut device).expect("SOF succeeds");
+    assert_eq!(due_frame.get(), 2);
+    assert_eq!(
+        host.send_interrupt_out(&mut device, address, endpoint, due_frame, vec![0x5a]),
+        Ok(Some(HostTransactionResponse::Acknowledged)),
+        "the interrupt OUT transfer should be sent once bInterval elapses"
+    );
+    assert_eq!(
+        device.received_out_payloads(endpoint),
+        Some(&[vec![0xa5], vec![0x5a]][..]),
+        "each due interrupt OUT payload should be delivered exactly once"
+    );
+}
+
+#[test]
+fn interrupt_in_interval_remains_correct_across_frame_wrap() {
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("interrupt IN endpoint fits");
+    let mut device = interrupt_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("interrupt device enumerates");
+
+    for expected_frame in 0..=2046_u16 {
+        let frame = host.send_start_of_frame(&mut device).expect("SOF succeeds");
+        assert_eq!(frame.get(), expected_frame);
+        if expected_frame == 2046 {
+            assert_eq!(
+                host.poll_interrupt_in(&mut device, address, endpoint, frame),
+                Ok(Some(HostTransactionResponse::Nak)),
+                "an interrupt endpoint should be polled at frame 2046"
+            );
+        }
+    }
+
+    for expected_frame in [2047, 0, 1] {
+        let frame = host
+            .send_start_of_frame(&mut device)
+            .expect("SOF succeeds across frame wrap");
+        assert_eq!(frame.get(), expected_frame);
+        if expected_frame == 1 {
+            assert_eq!(
+                host.poll_interrupt_in(&mut device, address, endpoint, frame),
+                Ok(Some(HostTransactionResponse::Nak)),
+                "the interval should elapse across the 2047-to-0 frame wrap"
+            );
+        }
+    }
+}
+
+#[test]
+fn changing_interface_does_not_reset_other_interrupt_intervals() {
+    let address = Address::new(7).expect("assigned address fits");
+    let unchanged_endpoint = Endpoint::new(1).expect("interface 0 endpoint fits");
+    let new_endpoint = Endpoint::new(4).expect("alternate setting endpoint fits");
+    let mut device = multi_interface_interrupt_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("multi-interface device enumerates");
+
+    let first_frame = host
+        .send_start_of_frame(&mut device)
+        .expect("first SOF succeeds");
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, unchanged_endpoint, first_frame),
+        Ok(Some(HostTransactionResponse::Nak)),
+        "the first active interface endpoint should be polled immediately"
+    );
+
+    let next_frame = host
+        .send_start_of_frame(&mut device)
+        .expect("next SOF succeeds");
+    host.set_interface(&mut device, address, 1, 1)
+        .expect("alternate setting selection succeeds");
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, unchanged_endpoint, next_frame),
+        Ok(None),
+        "changing another interface must not make this endpoint poll early"
+    );
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, new_endpoint, next_frame),
+        Ok(Some(HostTransactionResponse::Nak)),
+        "an endpoint activated by the alternate setting should be immediately due"
+    );
+}
+
+#[test]
+fn interrupt_poll_rejects_inactive_endpoint() {
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(3).expect("endpoint fits");
+    let mut device = interrupt_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("interrupt device enumerates");
+    let frame = FrameNumber::new(0).expect("frame number fits");
+
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, endpoint, frame),
+        Err(InterruptTransferError::EndpointNotActive {
+            endpoint,
+            direction: EndpointDirection::In,
+        }),
+        "polling an endpoint outside the active interface should fail"
+    );
+}
+
+#[test]
+fn interrupt_poll_rejects_non_interrupt_endpoint() {
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("bulk IN endpoint fits");
+    let mut device = enumerable_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("bulk endpoint device enumerates");
+    let frame = FrameNumber::new(0).expect("frame number fits");
+
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, endpoint, frame),
+        Err(InterruptTransferError::NotInterruptEndpoint {
+            endpoint,
+            direction: EndpointDirection::In,
+        }),
+        "bulk endpoints must not use interrupt scheduling"
+    );
+}
+
+#[test]
+fn interrupt_out_rejects_inactive_endpoint() {
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(3).expect("endpoint fits");
+    let mut device = interrupt_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("interrupt device enumerates");
+    let frame = FrameNumber::new(0).expect("frame number fits");
+
+    assert_eq!(
+        host.send_interrupt_out(&mut device, address, endpoint, frame, Vec::new()),
+        Err(InterruptTransferError::EndpointNotActive {
+            endpoint,
+            direction: EndpointDirection::Out,
+        }),
+        "sending to an endpoint outside the active interface should fail"
+    );
+}
+
+#[test]
+fn interrupt_out_rejects_non_interrupt_endpoint() {
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("bulk OUT endpoint fits");
+    let mut device = duplex_endpoint_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("bulk endpoint device enumerates");
+    let frame = FrameNumber::new(0).expect("frame number fits");
+
+    assert_eq!(
+        host.send_interrupt_out(&mut device, address, endpoint, frame, Vec::new()),
+        Err(InterruptTransferError::NotInterruptEndpoint {
+            endpoint,
+            direction: EndpointDirection::Out,
+        }),
+        "bulk endpoints must not use interrupt scheduling"
+    );
+}
+
+#[test]
+fn interrupt_out_rejects_payload_larger_than_endpoint_limit() {
+    let address = Address::new(7).expect("assigned address fits");
+    let endpoint = Endpoint::new(2).expect("interrupt OUT endpoint fits");
+    let mut device = interrupt_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("interrupt device enumerates");
+    let frame = FrameNumber::new(0).expect("frame number fits");
+
+    assert_eq!(
+        host.send_interrupt_out(&mut device, address, endpoint, frame, vec![0; 9]),
+        Err(InterruptTransferError::PayloadTooLarge {
+            length: 9,
+            maximum: 8,
+        }),
+        "an interrupt OUT payload must not exceed its advertised packet size"
+    );
+}
+
+#[test]
+fn interrupt_transfers_propagate_bus_errors_without_consuming_schedule() {
+    let address = Address::new(7).expect("assigned address fits");
+    let in_endpoint = Endpoint::new(1).expect("interrupt IN endpoint fits");
+    let out_endpoint = Endpoint::new(2).expect("interrupt OUT endpoint fits");
+    let mut bus = ScriptedBus::default();
+    bus.complete_enumeration_for(interrupt_configuration_descriptor());
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut bus, address)
+        .expect("interrupt device enumerates");
+    bus.respond(None);
+    let frame = host.send_start_of_frame(&mut bus).expect("SOF succeeds");
+
+    bus.fail();
+    assert_eq!(
+        host.poll_interrupt_in(&mut bus, address, in_endpoint, frame),
+        Err(InterruptTransferError::Bus(ScriptedBusError)),
+        "interrupt IN must report packet transport failures"
+    );
+    bus.respond(Some(UsbPacket::handshake(HandshakePid::Nak)));
+    assert_eq!(
+        host.poll_interrupt_in(&mut bus, address, in_endpoint, frame),
+        Ok(Some(HostTransactionResponse::Nak)),
+        "a failed interrupt IN attempt must leave the frame due"
+    );
+
+    bus.fail();
+    assert_eq!(
+        host.send_interrupt_out(&mut bus, address, out_endpoint, frame, vec![0xa5]),
+        Err(InterruptTransferError::Bus(ScriptedBusError)),
+        "interrupt OUT must report packet transport failures"
+    );
+    bus.respond(None);
+    bus.respond(Some(UsbPacket::handshake(HandshakePid::Ack)));
+    assert_eq!(
+        host.send_interrupt_out(&mut bus, address, out_endpoint, frame, vec![0xa5]),
+        Ok(Some(HostTransactionResponse::Acknowledged)),
+        "a failed interrupt OUT attempt must leave the frame due"
+    );
 }
 
 #[test]
