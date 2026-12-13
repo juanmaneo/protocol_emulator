@@ -749,8 +749,8 @@ pub enum EndpointError {
     /// A packet's payload exceeds the endpoint's configured maximum.
     #[error("payload length {length} exceeds endpoint maximum {maximum}")]
     PayloadTooLarge { length: usize, maximum: usize },
-    /// DATA2 and MDATA are not valid for this full-speed endpoint toggle model.
-    #[error("data PID {0:?} is not valid for this full-speed endpoint")]
+    /// The data PID is invalid for the selected full-speed endpoint transfer.
+    #[error("data PID {0:?} is not valid for this full-speed endpoint transfer")]
     UnsupportedDataPid(DataPid),
     /// An IN endpoint had no packet awaiting host acknowledgement.
     #[error("there is no pending IN packet to acknowledge")]
@@ -782,10 +782,10 @@ impl DataToggle {
     }
 }
 
-/// Models one full-speed endpoint's DATA toggle and packet acknowledgement state.
+/// Models one non-isochronous full-speed endpoint's DATA toggle and packet acknowledgement state.
 ///
-/// It does not implement tokens, addresses, enumeration, timeouts, retries or bus reset. Callers
-/// supply packet-level DATA and handshake values and connect this model to a host/device controller.
+/// Isochronous transactions are handled by [`FullSpeedDevice`] using the active endpoint descriptor.
+/// This type does not implement tokens, addresses, enumeration, timeouts, retries or bus reset.
 pub struct FullSpeedEndpoint {
     direction: EndpointDirection,
     maximum_packet_size: usize,
@@ -881,6 +881,22 @@ impl FullSpeedEndpoint {
         Ok(HandshakePid::Ack)
     }
 
+    fn receive_isochronous_out_data(
+        &mut self,
+        pid: DataPid,
+        payload: &[u8],
+    ) -> Result<(), EndpointError> {
+        if self.direction != EndpointDirection::Out {
+            return Err(EndpointError::WrongDirection);
+        }
+        self.validate_payload(payload)?;
+        if pid != DataPid::Data0 {
+            return Err(EndpointError::UnsupportedDataPid(pid));
+        }
+        self.received_out.push(payload.to_vec());
+        Ok(())
+    }
+
     /// Returns the next DATA packet for an IN token, or the appropriate NAK/STALL handshake.
     ///
     /// Until [`Self::acknowledge_in_packet`] receives ACK, the same packet and DATA PID are returned
@@ -902,6 +918,16 @@ impl FullSpeedEndpoint {
             Some(payload) => Ok(UsbPacket::data(self.next_pid.pid(), payload.clone())),
             None => Ok(UsbPacket::handshake(HandshakePid::Nak)),
         }
+    }
+
+    fn next_isochronous_in_packet(&mut self) -> Result<Option<UsbPacket>, EndpointError> {
+        if self.direction != EndpointDirection::In {
+            return Err(EndpointError::WrongDirection);
+        }
+        Ok(self
+            .transmit_queue
+            .pop_front()
+            .map(|payload| UsbPacket::data(DataPid::Data0, payload)))
     }
 
     /// Retires the pending IN packet after the host acknowledges it.
@@ -990,6 +1016,9 @@ pub enum DeviceError {
         endpoint: Endpoint,
         direction: EndpointDirection,
     },
+    /// An active isochronous endpoint does not support the endpoint halt feature.
+    #[error("USB isochronous endpoints cannot be halted")]
+    IsochronousEndpointCannotHalt,
     /// A packet requiring a preceding token or response has no matching transaction.
     #[error("USB device received data or handshake without its matching transaction")]
     UnexpectedPacketSequence,
@@ -1291,6 +1320,25 @@ fn parse_configuration_interfaces(
     Ok(interfaces)
 }
 
+fn active_endpoint_descriptor<'a>(
+    interfaces: &'a [UsbInterfaceDescriptor],
+    interface_alternates: &[(u8, u8)],
+    number: Endpoint,
+    direction: EndpointDirection,
+) -> Option<&'a UsbEndpointDescriptor> {
+    interfaces
+        .iter()
+        .filter(|interface| {
+            interface_alternates
+                .iter()
+                .any(|(interface_number, setting)| {
+                    *interface_number == interface.number && *setting == interface.alternate_setting
+                })
+        })
+        .flat_map(|interface| interface.endpoints.iter())
+        .find(|endpoint| endpoint.endpoint == number && endpoint.direction == direction)
+}
+
 fn encode_string_descriptor(value: &str) -> Result<Vec<u8>, DeviceError> {
     let code_units: Vec<u16> = value.encode_utf16().collect();
     let length = STRING_DESCRIPTOR_HEADER_LENGTH + code_units.len() * 2;
@@ -1585,16 +1633,22 @@ impl FullSpeedDevice {
         Ok(())
     }
 
-    /// Sets whether a configured endpoint responds with STALL.
+    /// Sets whether a configured non-isochronous endpoint responds with STALL.
     ///
     /// # Errors
-    /// Returns [`DeviceError::EndpointNotConfigured`] if the number/direction pair is absent.
+    /// Returns [`DeviceError::EndpointNotConfigured`] if the number/direction pair is absent, or
+    /// [`DeviceError::IsochronousEndpointCannotHalt`] for an active isochronous endpoint.
     pub fn set_endpoint_halted(
         &mut self,
         number: Endpoint,
         direction: EndpointDirection,
         halted: bool,
     ) -> Result<(), DeviceError> {
+        if self.active_endpoint_transfer_type(number, direction)
+            == Some(EndpointTransferType::Isochronous)
+        {
+            return Err(DeviceError::IsochronousEndpointCannotHalt);
+        }
         self.endpoint_mut(number, direction)
             .ok_or(DeviceError::EndpointNotConfigured {
                 endpoint: number,
@@ -1612,9 +1666,10 @@ impl FullSpeedDevice {
 
     /// Processes one decoded host packet and returns the device's packet response, if any.
     ///
-    /// OUT/SETUP tokens await a following DATA packet; an IN token immediately returns DATA or a
-    /// handshake; a host ACK retires the most recently returned IN data packet. SOF and tokens for
-    /// other addresses produce no response.
+    /// OUT and SETUP tokens await a following DATA packet; an IN token immediately returns DATA or a
+    /// handshake; a host ACK retires the most recently returned non-isochronous IN data packet.
+    /// Isochronous endpoints use DATA0 without handshakes. SOF and tokens for other addresses produce no
+    /// response.
     ///
     /// # Errors
     /// Returns [`DeviceError::UnexpectedPacketSequence`] for data or a handshake without a matching
@@ -1704,14 +1759,24 @@ impl FullSpeedDevice {
         if !self.endpoint_is_active(number, EndpointDirection::In) {
             return Ok(Some(UsbPacket::handshake(HandshakePid::Stall)));
         }
+        let is_isochronous = self.active_endpoint_transfer_type(number, EndpointDirection::In)
+            == Some(EndpointTransferType::Isochronous);
         let Some(endpoint) = self.endpoint_mut(number, EndpointDirection::In) else {
             return Ok(Some(UsbPacket::handshake(HandshakePid::Stall)));
         };
-        let response = endpoint.next_in_packet()?;
-        if matches!(&response.kind, PacketKind::Data { .. }) {
+        let response = if is_isochronous {
+            endpoint.next_isochronous_in_packet()?
+        } else {
+            Some(endpoint.next_in_packet()?)
+        };
+        if !is_isochronous
+            && response
+                .as_ref()
+                .is_some_and(|packet| matches!(&packet.kind, PacketKind::Data { .. }))
+        {
             self.pending_in = Some(number);
         }
-        Ok(Some(response))
+        Ok(response)
     }
 
     fn handle_out_data(
@@ -1724,9 +1789,7 @@ impl FullSpeedDevice {
             .take()
             .ok_or(DeviceError::UnexpectedPacketSequence)?;
         match pending {
-            PendingOut::Data(number) => {
-                self.handle_regular_out_data(number, pid, payload).map(Some)
-            }
+            PendingOut::Data(number) => self.handle_regular_out_data(number, pid, payload),
             PendingOut::Setup(number) => self.handle_setup_data(number, pid, payload).map(Some),
             PendingOut::Ignore => Ok(None),
         }
@@ -1761,9 +1824,20 @@ impl FullSpeedDevice {
         number: Endpoint,
         pid: DataPid,
         payload: &[u8],
-    ) -> Result<HandshakePid, DeviceError> {
+    ) -> Result<Option<HandshakePid>, DeviceError> {
         if !self.endpoint_is_active(number, EndpointDirection::Out) {
-            return Ok(HandshakePid::Stall);
+            return Ok(Some(HandshakePid::Stall));
+        }
+        if self.active_endpoint_transfer_type(number, EndpointDirection::Out)
+            == Some(EndpointTransferType::Isochronous)
+        {
+            self.endpoint_mut(number, EndpointDirection::Out)
+                .ok_or(DeviceError::EndpointNotConfigured {
+                    endpoint: number,
+                    direction: EndpointDirection::Out,
+                })?
+                .receive_isochronous_out_data(pid, payload)?;
+            return Ok(None);
         }
         if number == CONTROL_ENDPOINT {
             match self.control_transfer {
@@ -1775,7 +1849,7 @@ impl FullSpeedDevice {
                         return Err(DeviceError::InvalidControlStatusLength(payload.len()));
                     }
                 }
-                _ => return Ok(HandshakePid::Stall),
+                _ => return Ok(Some(HandshakePid::Stall)),
             }
         }
         let response = match self.endpoint_mut(number, EndpointDirection::Out) {
@@ -1788,7 +1862,7 @@ impl FullSpeedDevice {
         {
             self.control_transfer = ControlTransferState::Idle;
         }
-        Ok(response)
+        Ok(Some(response))
     }
 
     fn handle_host_handshake(&mut self, handshake: HandshakePid) -> Result<(), DeviceError> {
@@ -1844,25 +1918,22 @@ impl FullSpeedDevice {
             .map(Vec::as_slice)
     }
 
+    fn active_endpoint_transfer_type(
+        &self,
+        number: Endpoint,
+        direction: EndpointDirection,
+    ) -> Option<EndpointTransferType> {
+        let interfaces = self.active_configuration_interfaces()?;
+        active_endpoint_descriptor(interfaces, &self.interface_alternates, number, direction)
+            .map(UsbEndpointDescriptor::transfer_type)
+    }
+
     fn endpoint_is_active(&self, number: Endpoint, direction: EndpointDirection) -> bool {
         if number == CONTROL_ENDPOINT || self.device_descriptor.is_none() {
             return true;
         }
-        let Some(interfaces) = self.active_configuration_interfaces() else {
-            return false;
-        };
-        interfaces.iter().any(|interface| {
-            self.interface_alternates
-                .iter()
-                .any(|(interface_number, alternate_setting)| {
-                    *interface_number == interface.number
-                        && *alternate_setting == interface.alternate_setting
-                })
-                && interface
-                    .endpoints
-                    .iter()
-                    .any(|endpoint| endpoint.endpoint == number && endpoint.direction == direction)
-        })
+        self.active_endpoint_transfer_type(number, direction)
+            .is_some()
     }
 
     fn reset_non_control_endpoint_state(&mut self) {
@@ -1983,7 +2054,10 @@ impl FullSpeedDevice {
                     self.stall_control_endpoints();
                     return Ok(());
                 }
-                let halted = if endpoint == CONTROL_ENDPOINT {
+                let halted = if endpoint == CONTROL_ENDPOINT
+                    || self.active_endpoint_transfer_type(endpoint, direction)
+                        == Some(EndpointTransferType::Isochronous)
+                {
                     false
                 } else if !self.endpoint_is_active(endpoint, direction) {
                     self.stall_control_endpoints();
@@ -2008,6 +2082,8 @@ impl FullSpeedDevice {
                 if endpoint == CONTROL_ENDPOINT
                     || !self.endpoint_is_active(endpoint, direction)
                     || self.endpoint(endpoint, direction).is_none()
+                    || self.active_endpoint_transfer_type(endpoint, direction)
+                        == Some(EndpointTransferType::Isochronous)
                 {
                     self.stall_control_endpoints();
                     return Ok(());
@@ -2330,6 +2406,10 @@ pub enum HostTransactionResponse {
     Data(Vec<u8>),
     /// The host acknowledged an IN retry but suppressed its duplicate payload.
     DuplicateData,
+    /// The host sent an isochronous OUT packet; USB defines no handshake response.
+    IsochronousOut,
+    /// The host accepted an isochronous IN packet without sending an ACK.
+    IsochronousData(Vec<u8>),
     /// The device returned NAK for an IN token.
     Nak,
     /// The device returned STALL.
@@ -2483,6 +2563,20 @@ impl HostDeviceState {
             .map(Vec::as_slice)
     }
 
+    fn endpoint_transfer_type(
+        &self,
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    ) -> Option<EndpointTransferType> {
+        active_endpoint_descriptor(
+            self.active_interfaces()?,
+            &self.interface_alternates,
+            endpoint,
+            direction,
+        )
+        .map(UsbEndpointDescriptor::transfer_type)
+    }
+
     fn select_configuration(&mut self, configuration: u8) {
         self.selected_configuration = configuration;
         self.interface_alternates = self
@@ -2517,11 +2611,11 @@ fn default_interface_alternates(interfaces: &[UsbInterfaceDescriptor]) -> Vec<(u
 
 /// Runs packet-level full-speed host transactions over a [`FullSpeedPacketBus`].
 ///
-/// It maintains DATA toggles, ACKs received IN packets, suppresses duplicates, supports bounded
-/// retries after no response, parses configuration interface and endpoint descriptors, selects the
-/// first configuration, emits sequential SOF frame numbers, and resets protocol state on bus reset.
-/// It does not model electrical reset timing, SOF cadence, periodic transfer schedules or class
-/// requests.
+/// It maintains DATA toggles, ACKs non-isochronous IN packets, suppresses duplicates, supports bounded
+/// non-isochronous retries after no response, parses configuration interface and endpoint descriptors,
+/// selects the first configuration, emits sequential SOF frame numbers, and resets protocol state on
+/// bus reset. It does not model electrical reset timing, SOF cadence, periodic transfer schedules or
+/// class requests.
 #[derive(Default)]
 pub struct FullSpeedHost {
     toggles: HashMap<(Address, Endpoint), HostEndpointToggles>,
@@ -2539,6 +2633,17 @@ impl FullSpeedHost {
         self.toggles.retain(|(device_address, endpoint), _| {
             *device_address != address || *endpoint == CONTROL_ENDPOINT
         });
+    }
+
+    fn endpoint_transfer_type(
+        &self,
+        address: Address,
+        endpoint: Endpoint,
+        direction: EndpointDirection,
+    ) -> Option<EndpointTransferType> {
+        self.devices
+            .get(&address)?
+            .endpoint_transfer_type(endpoint, direction)
     }
 
     fn interface_endpoints_to_reset(
@@ -3240,6 +3345,7 @@ impl FullSpeedHost {
     /// Sends an OUT token followed by the endpoint's next DATA packet.
     ///
     /// The host advances its DATA toggle only after ACK; NAK, STALL and no response retain it.
+    /// Isochronous endpoints always use DATA0 and complete without a handshake.
     ///
     /// # Errors
     /// Returns the packet-bus error if an exchange fails.
@@ -3254,16 +3360,33 @@ impl FullSpeedHost {
         if let Some(response) = bus.exchange(&out_token)? {
             return Ok(HostTransactionResponse::Unexpected(response));
         }
-        let key = (address, endpoint);
-        let pid = self.toggles.entry(key).or_default().next_out.pid();
+        let is_isochronous = self.endpoint_transfer_type(address, endpoint, EndpointDirection::Out)
+            == Some(EndpointTransferType::Isochronous);
+        let pid = if is_isochronous {
+            DataPid::Data0
+        } else {
+            self.toggles
+                .entry((address, endpoint))
+                .or_default()
+                .next_out
+                .pid()
+        };
         let data = UsbPacket::data(pid, payload);
-        Ok(self.accept_out_packet_response(address, endpoint, bus.exchange(&data)?))
+        let response = bus.exchange(&data)?;
+        if is_isochronous {
+            return match response {
+                None => Ok(HostTransactionResponse::IsochronousOut),
+                Some(packet) => Ok(HostTransactionResponse::Unexpected(packet)),
+            };
+        }
+        Ok(self.accept_out_packet_response(address, endpoint, response))
     }
 
     /// Performs at most `attempts` OUT transactions when the device does not respond.
     ///
     /// A NAK, STALL, unexpected packet or transport error is returned immediately. Retried DATA
     /// packets keep the same PID until ACK, so a lost handshake does not duplicate accepted data.
+    /// Isochronous transfers are sent once because USB does not retry them.
     ///
     /// # Errors
     /// Returns the packet-bus error if an exchange fails.
@@ -3275,6 +3398,11 @@ impl FullSpeedHost {
         payload: Vec<u8>,
         attempts: NonZeroUsize,
     ) -> Result<HostTransactionResponse, B::Error> {
+        if self.endpoint_transfer_type(address, endpoint, EndpointDirection::Out)
+            == Some(EndpointTransferType::Isochronous)
+        {
+            return self.send_out(bus, address, endpoint, payload);
+        }
         Self::retry_no_response(attempts, || {
             self.send_out(bus, address, endpoint, payload.clone())
         })
@@ -3283,7 +3411,7 @@ impl FullSpeedHost {
     /// Sends an IN token, accepts a new data packet, and returns NAK/STALL/no-response outcomes.
     ///
     /// A duplicate DATA PID is acknowledged but reported as [`HostTransactionResponse::DuplicateData`]
-    /// and not delivered to the caller.
+    /// and not delivered to the caller. Isochronous IN packets use DATA0 and are not acknowledged.
     ///
     /// # Errors
     /// Returns the packet-bus error if an exchange fails.
@@ -3297,7 +3425,19 @@ impl FullSpeedHost {
         let Some(response) = bus.exchange(&in_token)? else {
             return Ok(HostTransactionResponse::NoResponse);
         };
-        let outcome = self.accept_in_response(address, endpoint, response);
+        let is_isochronous = self.endpoint_transfer_type(address, endpoint, EndpointDirection::In)
+            == Some(EndpointTransferType::Isochronous);
+        let outcome = if is_isochronous {
+            match response.kind {
+                PacketKind::Data {
+                    pid: DataPid::Data0,
+                    payload,
+                } => HostTransactionResponse::IsochronousData(payload),
+                kind => HostTransactionResponse::Unexpected(UsbPacket { kind }),
+            }
+        } else {
+            self.accept_in_response(address, endpoint, response)
+        };
         if matches!(
             &outcome,
             HostTransactionResponse::Data(_) | HostTransactionResponse::DuplicateData
@@ -3404,7 +3544,8 @@ impl FullSpeedHost {
     /// Performs at most `attempts` IN transactions when the device does not respond.
     ///
     /// A NAK, STALL, unexpected packet or transport error is returned immediately. A response that
-    /// was lost before reaching the host is requested again with the same DATA toggle.
+    /// was lost before reaching the host is requested again with the same DATA toggle. Isochronous
+    /// transfers are requested once because USB does not retry them.
     ///
     /// # Errors
     /// Returns the packet-bus error if an exchange fails.
@@ -3415,6 +3556,11 @@ impl FullSpeedHost {
         endpoint: Endpoint,
         attempts: NonZeroUsize,
     ) -> Result<HostTransactionResponse, B::Error> {
+        if self.endpoint_transfer_type(address, endpoint, EndpointDirection::In)
+            == Some(EndpointTransferType::Isochronous)
+        {
+            return self.receive_in(bus, address, endpoint);
+        }
         Self::retry_no_response(attempts, || self.receive_in(bus, address, endpoint))
     }
 

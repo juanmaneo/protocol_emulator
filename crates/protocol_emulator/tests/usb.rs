@@ -107,6 +107,15 @@ fn configuration_with_descriptors(interface_count: u8, descriptors: &[u8]) -> Ve
     configuration
 }
 
+fn isochronous_configuration_descriptor() -> Vec<u8> {
+    configuration_with_descriptors(
+        1,
+        &[
+            9, 4, 0, 0, 2, 0xff, 0, 0, 0, 7, 5, 0x01, 1, 64, 0, 1, 7, 5, 0x82, 1, 64, 0, 1,
+        ],
+    )
+}
+
 fn enumerable_device() -> FullSpeedDevice {
     let mut device = FullSpeedDevice::new(Address::new(0).expect("default address fits"));
     let control_endpoint = Endpoint::new(0).expect("control endpoint fits");
@@ -403,6 +412,29 @@ fn active_duplex_endpoint_device() -> FullSpeedDevice {
     device
 }
 
+fn isochronous_endpoint_device() -> FullSpeedDevice {
+    let configuration = isochronous_configuration_descriptor();
+    let mut device = enumerable_device();
+    device
+        .configure_descriptors(device_descriptor(), configuration)
+        .expect("isochronous endpoint descriptors are valid");
+    device
+        .configure_endpoint(
+            Endpoint::new(1).expect("endpoint fits"),
+            EndpointDirection::Out,
+            64,
+        )
+        .expect("isochronous OUT endpoint is valid");
+    device
+        .configure_endpoint(
+            Endpoint::new(2).expect("endpoint fits"),
+            EndpointDirection::In,
+            64,
+        )
+        .expect("isochronous IN endpoint is valid");
+    device
+}
+
 fn active_endpoint_alternate_device() -> FullSpeedDevice {
     let configuration = configuration_with_descriptors(
         1,
@@ -531,12 +563,21 @@ fn complete_endpoint_feature(device: &mut FullSpeedDevice, request: u8, endpoint
 }
 
 fn assert_control_request_stalls(device: &mut FullSpeedDevice, setup: SetupPacket) {
+    assert_control_request_stalls_at_address(device, 0, setup);
+}
+
+fn assert_control_request_stalls_at_address(
+    device: &mut FullSpeedDevice,
+    address: u8,
+    setup: SetupPacket,
+) {
     assert_eq!(
-        send_setup(device, 0, setup),
+        send_setup(device, address, setup),
         Ok(Some(UsbPacket::handshake(HandshakePid::Ack))),
         "device should ACK the SETUP packet before rejecting an unsupported request"
     );
-    let control_in = UsbPacket::token(TokenPid::In, 0, 0).expect("control IN token fields fit");
+    let control_in =
+        UsbPacket::token(TokenPid::In, address, 0).expect("control IN token fields fit");
     assert_eq!(
         device.handle_packet(&control_in),
         Ok(Some(UsbPacket::handshake(HandshakePid::Stall))),
@@ -724,6 +765,211 @@ fn packet_level_host_acknowledges_and_suppresses_duplicate_in_data() {
         host.receive_in(&mut device, address, endpoint),
         Ok(HostTransactionResponse::Nak)
     );
+}
+
+#[test]
+fn isochronous_out_uses_data0_without_handshake_or_duplicate_suppression() {
+    let address = Address::new(5).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut device = isochronous_endpoint_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("isochronous device enumerates");
+
+    for payload in [vec![0x11], vec![0x22]] {
+        assert_eq!(
+            host.send_out(&mut device, address, endpoint, payload),
+            Ok(HostTransactionResponse::IsochronousOut),
+            "each isochronous OUT packet completes without a handshake"
+        );
+    }
+    assert_eq!(
+        device.received_out_payloads(endpoint),
+        Some(&[vec![0x11], vec![0x22]][..]),
+        "successive isochronous DATA0 packets should both be delivered"
+    );
+}
+
+#[test]
+fn isochronous_in_uses_data0_without_ack_and_has_no_response_without_data() {
+    let address = Address::new(5).expect("assigned address fits");
+    let endpoint = Endpoint::new(2).expect("endpoint fits");
+    let mut device = isochronous_endpoint_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("isochronous device enumerates");
+    device
+        .queue_in_payload(endpoint, vec![0x33])
+        .expect("payload fits isochronous endpoint");
+    device
+        .queue_in_payload(endpoint, vec![0x44])
+        .expect("payload fits isochronous endpoint");
+
+    assert_eq!(
+        host.receive_in(&mut device, address, endpoint),
+        Ok(HostTransactionResponse::IsochronousData(vec![0x33])),
+        "isochronous IN data should be accepted without an ACK"
+    );
+    assert_eq!(
+        host.receive_in(&mut device, address, endpoint),
+        Ok(HostTransactionResponse::IsochronousData(vec![0x44])),
+        "each isochronous IN packet should use DATA0"
+    );
+    assert_eq!(
+        host.receive_in(&mut device, address, endpoint),
+        Ok(HostTransactionResponse::NoResponse),
+        "an isochronous IN interval without queued data should not return a handshake"
+    );
+}
+
+#[test]
+fn isochronous_out_rejects_data1_packets() {
+    let address = Address::new(5).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut device = isochronous_endpoint_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("isochronous device enumerates");
+    let out_token =
+        UsbPacket::token(TokenPid::Out, address.get(), endpoint.get()).expect("token fields fit");
+    assert_eq!(device.handle_packet(&out_token), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data1, vec![0x55])),
+        Err(DeviceError::Endpoint(EndpointError::UnsupportedDataPid(
+            DataPid::Data1
+        ))),
+        "full-speed isochronous OUT must use DATA0"
+    );
+}
+
+#[test]
+fn isochronous_host_does_not_retry_missing_transactions() {
+    let address = Address::new(5).expect("assigned address fits");
+    let out_endpoint = Endpoint::new(1).expect("endpoint fits");
+    let in_endpoint = Endpoint::new(2).expect("endpoint fits");
+    let mut bus = ScriptedBus::default();
+    bus.complete_enumeration_for(isochronous_configuration_descriptor());
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut bus, address)
+        .expect("isochronous device enumerates");
+    bus.packets.clear();
+    bus.respond(None);
+    bus.respond(None);
+    assert_eq!(
+        host.send_out_with_retries(
+            &mut bus,
+            address,
+            out_endpoint,
+            vec![0x66],
+            NonZeroUsize::new(3).expect("retry count is nonzero"),
+        ),
+        Ok(HostTransactionResponse::IsochronousOut),
+        "isochronous OUT should complete without retrying for an ACK"
+    );
+    assert_eq!(
+        bus.packets.len(),
+        2,
+        "isochronous OUT should send exactly one token and one DATA packet"
+    );
+
+    bus.packets.clear();
+    bus.respond(None);
+    assert_eq!(
+        host.receive_in_with_retries(
+            &mut bus,
+            address,
+            in_endpoint,
+            NonZeroUsize::new(3).expect("retry count is nonzero"),
+        ),
+        Ok(HostTransactionResponse::NoResponse),
+        "a missed isochronous IN interval should not be retried"
+    );
+    assert_eq!(
+        bus.packets.len(),
+        1,
+        "isochronous IN should send exactly one token"
+    );
+
+    bus.packets.clear();
+    bus.respond(Some(UsbPacket::data(DataPid::Data1, vec![0x77])));
+    assert_eq!(
+        host.receive_in(&mut bus, address, in_endpoint),
+        Ok(HostTransactionResponse::Unexpected(UsbPacket::data(
+            DataPid::Data1,
+            vec![0x77]
+        ))),
+        "isochronous IN should reject DATA1"
+    );
+    assert_eq!(
+        bus.packets.len(),
+        1,
+        "an invalid isochronous IN packet should not be acknowledged"
+    );
+
+    bus.packets.clear();
+    bus.respond(None);
+    bus.respond(Some(UsbPacket::handshake(HandshakePid::Ack)));
+    assert_eq!(
+        host.send_out(&mut bus, address, out_endpoint, vec![0x88]),
+        Ok(HostTransactionResponse::Unexpected(UsbPacket::handshake(
+            HandshakePid::Ack
+        ))),
+        "isochronous OUT should reject a handshake response"
+    );
+    assert_eq!(
+        bus.packets.len(),
+        2,
+        "unexpected isochronous OUT responses should not trigger another transaction"
+    );
+}
+
+#[test]
+fn isochronous_endpoints_do_not_support_halt_status_or_feature_requests() {
+    let address = Address::new(5).expect("assigned address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    let mut device = isochronous_endpoint_device();
+    let mut host = FullSpeedHost::new();
+    host.enumerate(&mut device, address)
+        .expect("isochronous device enumerates");
+
+    assert_eq!(
+        device.set_endpoint_halted(endpoint, EndpointDirection::Out, true),
+        Err(DeviceError::IsochronousEndpointCannotHalt),
+        "the device API should reject halting an isochronous endpoint"
+    );
+    assert_eq!(
+        send_setup(
+            &mut device,
+            address.get(),
+            SetupPacket::new(0x82, 0, 0, u16::from(endpoint.get()), 2),
+        ),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+    let control_in =
+        UsbPacket::token(TokenPid::In, address.get(), 0).expect("control IN token fields fit");
+    assert_eq!(
+        device.handle_packet(&control_in),
+        Ok(Some(UsbPacket::data(DataPid::Data1, vec![0, 0]))),
+        "GET_STATUS should always report an isochronous endpoint as unhalted"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None)
+    );
+    let control_out =
+        UsbPacket::token(TokenPid::Out, address.get(), 0).expect("control OUT token fields fit");
+    assert_eq!(device.handle_packet(&control_out), Ok(None));
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data1, Vec::new())),
+        Ok(Some(UsbPacket::handshake(HandshakePid::Ack)))
+    );
+
+    for request in [
+        SetupPacket::new(0x02, 3, 0, u16::from(endpoint.get()), 0),
+        SetupPacket::new(0x02, 1, 0, u16::from(endpoint.get()), 0),
+    ] {
+        assert_control_request_stalls_at_address(&mut device, address.get(), request);
+    }
 }
 
 #[test]
