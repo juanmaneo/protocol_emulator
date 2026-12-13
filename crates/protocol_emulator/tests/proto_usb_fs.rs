@@ -6,9 +6,9 @@
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
 
-mod common;
+use protocol_emulator_testkit as testkit;
 
-use common::{assert_only_driven, program, run_closed_loop};
+use testkit::{assert_only_driven, program, run_closed_loop};
 
 // Full-speed line levels, with D+ on bit 0 and D- on bit 1 as in usb_ls.asm. The full-speed
 // idle state J has D+ high, the reverse of the low-speed J (`0b10`).

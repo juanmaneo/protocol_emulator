@@ -10,10 +10,10 @@
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
 
-mod common;
+use protocol_emulator_testkit as testkit;
 
-use common::bus::{Condition, Lines, SCL, SDA, trace_conditions};
-use common::{assert_only_driven, program, run_closed_loop};
+use testkit::bus::{Condition, Lines, SCL, SDA, trace_conditions};
+use testkit::{assert_only_driven, program, run_closed_loop};
 
 /// Holds the address byte that starts a write to device 0x50, with R/W = 0 in bit 0.
 const WRITE_ADDRESS: u8 = 0x50 << 1;

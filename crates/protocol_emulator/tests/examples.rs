@@ -6,9 +6,9 @@
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
 
-mod common;
+use protocol_emulator_testkit as testkit;
 
-use common::{example_names, example_path, hex_words, program};
+use testkit::{example_names, example_path, hex_words, program};
 
 #[test]
 fn hex_listings_match_their_sources() {

@@ -9,12 +9,12 @@
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
 
-mod common;
+use protocol_emulator_testkit as testkit;
 
 use std::fs;
 
-use common::{assert_only_driven, run_closed_loop};
 use protocol_emulator::asm::assemble;
+use testkit::{assert_only_driven, run_closed_loop};
 
 const MOSI: u8 = 0x01;
 const SCK: u8 = 0x02;
@@ -29,7 +29,7 @@ const SCREEN_BYTES: usize = 96 * 64 * 2;
 const EDGE_MARGIN: usize = 8;
 
 fn program() -> Vec<u16> {
-    let path = common::repo_root().join("fpga/oled_fill.asm");
+    let path = testkit::repo_root().join("fpga/oled_fill.asm");
     let source = fs::read_to_string(&path).expect("read oled_fill.asm");
     assemble(&source)
         .unwrap_or_else(|error| panic!("{}: {error}", path.display()))

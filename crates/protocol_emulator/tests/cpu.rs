@@ -3,11 +3,11 @@
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
 
-mod common;
+use protocol_emulator_testkit as testkit;
 
-use common::loaded_cpu;
 use protocol_emulator::cpu::{Access, Cpu, Trap};
 use protocol_emulator::isa::{AluOp, Cond, Dst, IMEM_WORDS, Instr, Src};
+use testkit::loaded_cpu;
 
 /// Holds a program that leaves Z=1 and C=0, so a jump test can depend on Z alone.
 const ZERO_FLAG: [Instr; 1] = [Instr::Alu {
@@ -119,7 +119,7 @@ fn alu_result_is_forwarded_from_mem_stage() {
 
 #[test]
 fn toggle_example_has_period_15() {
-    let mut cpu = loaded_cpu(&common::program("toggle"));
+    let mut cpu = loaded_cpu(&testkit::program("toggle"));
     let mut edges = Vec::new();
     let mut prev = 0;
     for _ in 0..100 {

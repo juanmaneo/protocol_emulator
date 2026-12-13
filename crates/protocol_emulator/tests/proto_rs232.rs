@@ -6,9 +6,9 @@
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
 
-mod common;
+use protocol_emulator_testkit as testkit;
 
-use common::{
+use testkit::{
     BIT, FRAME, assert_bit_period_is_exact, assert_only_driven, decode_8n1, program,
     run_closed_loop,
 };

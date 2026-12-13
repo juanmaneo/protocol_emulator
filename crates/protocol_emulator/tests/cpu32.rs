@@ -7,11 +7,11 @@
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
 
-mod common;
+use protocol_emulator_testkit as testkit;
 
-use common::program;
 use protocol_emulator::asm::assemble;
 use protocol_emulator::cpu::{Access, Cpu, Trap};
+use testkit::program;
 
 /// Holds the cycles a program runs before its state is checked. Every program here is shorter than
 /// the 64-word instruction memory and ends in a self-loop, so its state settles well before this.

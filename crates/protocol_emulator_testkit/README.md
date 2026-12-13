@@ -1,17 +1,20 @@
 # protocol_emulator_testkit
 
-Test support and integration tests for the `protocol_emulator` crate. The library holds helpers
-shared by the tests: loading programs, running the CPU in closed loop, decoding 8N1 serial, and
-checking traces. The `tests/` directory holds the integration tests for the CPU, the brick, the
-examples and the protocols.
+Helpers shared by the integration tests of `protocol_emulator`. It is a library with no binary.
 
-The crate also builds `protocol_emulator_test_cli`, a second binary built from the `protocol_emulator`
-command-line source.
+It provides:
 
-The tests do not compile yet, so `cargo test -p protocol_emulator_testkit` does not pass.
+- loading the examples in `examples/` (assembled source or `.hex` listing),
+- running the CPU in closed loop with a peer on the pins,
+- decoding UART frames and checking their bit period,
+- checking pin traces (driven pins, repeats),
+- modelling the open-drain I2C and I3C bus.
+
+The integration tests live in `crates/protocol_emulator/tests/` because they run the
+`protocol_emulator` binary, which only that package's tests can reach.
 
 ## Run the tests
 
 ```sh
-cargo test -p protocol_emulator_testkit
+cargo test -p protocol_emulator
 ```

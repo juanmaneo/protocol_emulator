@@ -7,7 +7,7 @@
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
 
-mod common;
+use protocol_emulator_testkit as testkit;
 
 use std::fs;
 use std::path::PathBuf;
@@ -26,7 +26,7 @@ const PINS: &str = "A5";
 
 /// Returns the path of `examples/<name>.hex`, which the tests pass to the tool as a program.
 fn example(name: &str) -> String {
-    common::example_path(name, "hex")
+    testkit::example_path(name, "hex")
         .to_str()
         .expect("UTF-8 path")
         .to_string()
@@ -87,8 +87,8 @@ fn brick_prints_the_cycle_trace_of_the_thirty_two_bit_cpu() {
 #[test]
 fn brick_trace_matches_the_thirty_two_bit_cpu_for_every_example_without_memory_access() {
     let mut compared = 0;
-    for name in common::example_names("hex") {
-        if common::hex_words(&name)
+    for name in testkit::example_names("hex") {
+        if testkit::hex_words(&name)
             .iter()
             .copied()
             .any(accesses_memory)

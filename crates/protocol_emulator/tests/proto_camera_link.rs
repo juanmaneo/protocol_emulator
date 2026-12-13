@@ -5,9 +5,9 @@
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
 
-mod common;
+use protocol_emulator_testkit as testkit;
 
-use common::{assert_only_driven, assert_repeats, program, run_closed_loop};
+use testkit::{assert_only_driven, assert_repeats, program, run_closed_loop};
 
 const LANES: usize = 4;
 const LANE_BITS: usize = 7;

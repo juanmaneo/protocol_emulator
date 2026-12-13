@@ -12,12 +12,12 @@
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
 
-mod common;
+use protocol_emulator_testkit as testkit;
 
-use common::bus::{Condition, Lines};
-use common::{BIT, FRAME, loaded_cpu, program};
 use protocol_emulator::brick::Brick;
 use protocol_emulator::cpu::{Cpu, DataMemory};
+use testkit::bus::{Condition, Lines};
+use testkit::{BIT, FRAME, loaded_cpu, program};
 
 /// Holds what one machine shows after a cycle: pins_out, pc, the flags as (zero, carry) and the
 /// eight registers. Registers are written back a few cycles after the flags change, so a test that
