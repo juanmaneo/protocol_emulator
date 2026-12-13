@@ -60,4 +60,4 @@ Rules are in [coding_rules](../coding_rules/). These do not follow them yet:
 - C++: the committed `systemc/include/pe/efpga.h` uses `.at()`, which can throw `std::out_of_range`.
   Other headers use `.at()` with indices from constant bounds (`brick.h`, `bridge.h`, `datapath.h`,
   `etpu.h`, `machine.h`); prove those accesses are in range or remove the exception paths.
-- Python: `ruff check --statistics .` reports 815 findings. `mypy --explicit-package-bases --exclude '^(target|third_party)/' .` reports 318 errors in 8 files, mostly missing annotations and unavailable `cocotb`/`librelane` modules on the host.
+- Python: `ruff check --statistics .` reports 771 findings. `mypy --explicit-package-bases --exclude '^(target|third_party)/' .` reports 275 errors in 7 files, including missing annotations and unavailable `cocotb`/`librelane` modules.
