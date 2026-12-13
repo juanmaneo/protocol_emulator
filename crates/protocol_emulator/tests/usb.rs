@@ -683,6 +683,48 @@ fn host_retry_methods_propagate_transport_errors_without_retrying() {
 }
 
 #[test]
+fn host_retries_enumeration_after_a_lost_setup_acknowledgement() {
+    let mut bus = DroppingResponseBus {
+        device: enumerable_device(),
+        responses_to_drop: 1,
+        exchanges: 0,
+    };
+    let mut host = FullSpeedHost::new();
+    let address = Address::new(5).expect("assigned address fits");
+    let attempts = NonZeroUsize::new(2).expect("retry attempts must be nonzero");
+
+    let enumerated = host
+        .enumerate_with_retries(&mut bus, address, attempts)
+        .expect("enumeration should recover from a lost SETUP acknowledgement");
+
+    assert_eq!(enumerated.address(), address);
+    assert_eq!(bus.device.address(), address);
+}
+
+#[test]
+fn control_setup_retries_are_bounded_by_the_attempt_count() {
+    let mut bus = ScriptedBus::default();
+    for _ in 0..4 {
+        bus.respond(None);
+    }
+    let mut host = FullSpeedHost::new();
+    let address = Address::new(5).expect("assigned address fits");
+    let attempts = NonZeroUsize::new(2).expect("retry attempts must be nonzero");
+
+    assert_eq!(
+        host.send_setup_with_retries(
+            &mut bus,
+            address,
+            SetupPacket::new(0x80, 6, 0x0100, 0, 18),
+            attempts,
+        ),
+        Ok(HostTransactionResponse::NoResponse),
+        "the setup transaction should stop after the configured attempts"
+    );
+    assert_eq!(bus.packets.len(), 4, "each attempt sends SETUP and DATA0");
+}
+
+#[test]
 fn packet_level_host_enumerates_single_configuration_device() {
     let mut device = enumerable_device();
     let mut host = FullSpeedHost::new();

@@ -1904,6 +1904,22 @@ impl FullSpeedHost {
         bus: &mut B,
         assigned_address: Address,
     ) -> Result<EnumeratedDevice, EnumerationError<B::Error>> {
+        self.enumerate_with_retries(bus, assigned_address, NonZeroUsize::MIN)
+    }
+
+    /// Enumerates a device, retrying control transactions when the device does not respond.
+    ///
+    /// Each SETUP, IN, or OUT packet stage is attempted at most `attempts` times. This does not
+    /// impose wall-clock timeouts or retry NAK and STALL responses.
+    ///
+    /// # Errors
+    /// Returns the same descriptor, response and transport errors as [`Self::enumerate`].
+    pub fn enumerate_with_retries<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        assigned_address: Address,
+        attempts: NonZeroUsize,
+    ) -> Result<EnumeratedDevice, EnumerationError<B::Error>> {
         if assigned_address.get() == 0 {
             return Err(EnumerationError::AssignedAddressIsZero);
         }
@@ -1915,6 +1931,7 @@ impl FullSpeedHost {
             u16::from_le_bytes([0, DESCRIPTOR_DEVICE]),
             0,
             DEVICE_DESCRIPTOR_LENGTH_U16,
+            attempts,
         )?;
         if usize::from(device_descriptor[0]) != DEVICE_DESCRIPTOR_LENGTH
             || device_descriptor[1] != DESCRIPTOR_DEVICE
@@ -1923,7 +1940,7 @@ impl FullSpeedHost {
             return Err(EnumerationError::InvalidDeviceDescriptor);
         }
 
-        Self::expect_acknowledgement(self.send_setup(
+        Self::expect_acknowledgement(self.send_setup_with_retries(
             bus,
             default_address,
             SetupPacket::new(
@@ -1933,8 +1950,14 @@ impl FullSpeedHost {
                 0,
                 0,
             ),
+            attempts,
         )?)?;
-        Self::expect_zero_length_status(self.receive_in(bus, default_address, endpoint_zero)?)?;
+        Self::expect_zero_length_status(self.receive_in_with_retries(
+            bus,
+            default_address,
+            endpoint_zero,
+            attempts,
+        )?)?;
 
         let mut configuration_descriptors = Vec::with_capacity(usize::from(device_descriptor[17]));
         let mut configuration_values = HashSet::new();
@@ -1946,6 +1969,7 @@ impl FullSpeedHost {
                 descriptor_value,
                 0,
                 CONFIGURATION_DESCRIPTOR_LENGTH_U16,
+                attempts,
             )?;
             if !has_configuration_descriptor_header(&configuration_header) {
                 return Err(EnumerationError::InvalidConfigurationDescriptor(
@@ -1970,6 +1994,7 @@ impl FullSpeedHost {
                         descriptor_value,
                         0,
                         total_length,
+                        attempts,
                     )?
                 };
             let valid_descriptor = is_complete_configuration_descriptor(&configuration_descriptor)
@@ -1986,7 +2011,7 @@ impl FullSpeedHost {
             return Err(EnumerationError::InvalidDeviceDescriptor);
         };
         let configuration_value = u16::from(first_configuration[5]);
-        Self::expect_acknowledgement(self.send_setup(
+        Self::expect_acknowledgement(self.send_setup_with_retries(
             bus,
             assigned_address,
             SetupPacket::new(
@@ -1996,8 +2021,14 @@ impl FullSpeedHost {
                 0,
                 0,
             ),
+            attempts,
         )?)?;
-        Self::expect_zero_length_status(self.receive_in(bus, assigned_address, endpoint_zero)?)?;
+        Self::expect_zero_length_status(self.receive_in_with_retries(
+            bus,
+            assigned_address,
+            endpoint_zero,
+            attempts,
+        )?)?;
 
         Ok(EnumeratedDevice {
             address: assigned_address,
@@ -2024,12 +2055,36 @@ impl FullSpeedHost {
         descriptor_index: u8,
         language_id: u16,
     ) -> Result<Vec<u8>, EnumerationError<B::Error>> {
+        self.read_string_descriptor_with_retries(
+            bus,
+            address,
+            descriptor_index,
+            language_id,
+            NonZeroUsize::MIN,
+        )
+    }
+
+    /// Reads a string descriptor with bounded retries for transactions without a response.
+    ///
+    /// Each SETUP, IN, or OUT packet stage is attempted at most `attempts` times. NAK and STALL are
+    /// returned without retry, and no wall-clock timeout is modeled.
+    ///
+    /// # Errors
+    /// Returns the same descriptor, response and transport errors as [`Self::read_string_descriptor`].
+    pub fn read_string_descriptor_with_retries<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        descriptor_index: u8,
+        language_id: u16,
+        attempts: NonZeroUsize,
+    ) -> Result<Vec<u8>, EnumerationError<B::Error>> {
         if (descriptor_index == 0) != (language_id == 0) {
             return Err(EnumerationError::InvalidStringDescriptorRequest);
         }
         let descriptor_value = u16::from_le_bytes([descriptor_index, DESCRIPTOR_STRING]);
         let header =
-            self.read_control_descriptor(bus, address, descriptor_value, language_id, 2)?;
+            self.read_control_descriptor(bus, address, descriptor_value, language_id, 2, attempts)?;
         let Some((&descriptor_length, &descriptor_type)) = header.first().zip(header.get(1)) else {
             return Err(EnumerationError::DescriptorLengthMismatch {
                 expected: 2,
@@ -2052,6 +2107,7 @@ impl FullSpeedHost {
                 descriptor_value,
                 language_id,
                 u16::from(descriptor_length),
+                attempts,
             )?
         };
         if descriptor.first() != Some(&descriptor_length)
@@ -2076,6 +2132,7 @@ impl FullSpeedHost {
         value: u16,
         request_index: u16,
         length: u16,
+        attempts: NonZeroUsize,
     ) -> Result<Vec<u8>, EnumerationError<B::Error>> {
         let request = SetupPacket::new(
             REQUEST_TYPE_STANDARD_DEVICE_IN,
@@ -2084,12 +2141,12 @@ impl FullSpeedHost {
             request_index,
             length,
         );
-        let response = self.send_setup(bus, address, request)?;
+        let response = self.send_setup_with_retries(bus, address, request, attempts)?;
         Self::expect_acknowledgement(response)?;
         let expected_length = usize::from(length);
         let mut descriptor = Vec::new();
         while descriptor.len() < expected_length {
-            match self.receive_in(bus, address, CONTROL_ENDPOINT)? {
+            match self.receive_in_with_retries(bus, address, CONTROL_ENDPOINT, attempts)? {
                 HostTransactionResponse::Data(payload) => {
                     let actual_length = descriptor.len() + payload.len();
                     if payload.is_empty() || actual_length > expected_length {
@@ -2104,7 +2161,13 @@ impl FullSpeedHost {
                 response => return Err(EnumerationError::UnexpectedResponse(response)),
             }
         }
-        Self::expect_acknowledgement(self.send_out(bus, address, CONTROL_ENDPOINT, Vec::new())?)?;
+        Self::expect_acknowledgement(self.send_out_with_retries(
+            bus,
+            address,
+            CONTROL_ENDPOINT,
+            Vec::new(),
+            attempts,
+        )?)?;
         Ok(descriptor)
     }
 
@@ -2152,6 +2215,23 @@ impl FullSpeedHost {
             toggles.expected_in = DataToggle::One;
         }
         Ok(result)
+    }
+
+    /// Retries a SETUP transaction up to `attempts` times when its DATA packet receives no response.
+    ///
+    /// Every retry repeats the same request with DATA0, as required for a control-transfer SETUP.
+    /// NAK, STALL, unexpected packets and transport errors are not retried.
+    ///
+    /// # Errors
+    /// Returns the packet-bus error if an exchange fails.
+    pub fn send_setup_with_retries<B: FullSpeedPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: Address,
+        request: SetupPacket,
+        attempts: NonZeroUsize,
+    ) -> Result<HostTransactionResponse, B::Error> {
+        Self::retry_no_response(attempts, || self.send_setup(bus, address, request))
     }
 
     /// Sends an OUT token followed by the endpoint's next DATA packet.
