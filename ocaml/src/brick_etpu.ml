@@ -17,7 +17,7 @@ type output = { valid : bool; data : int }
 type matrix = {
   mutable pending : op;
   weights : int array array;
-  acc : int array;
+  mutable acc : int array;
   (* Registered products of the stream in flight, one per row, low operand first. The MAC
      completes on the step after the stream, as the RTL's stage-1 registers do. *)
   s1 : int array array;
@@ -46,9 +46,9 @@ let wrap32 value = ((value + 0x80000000) land 0xFFFFFFFF) - 0x80000000
 
 (* Applies the operation presented on the last clock, and presents [op] for the next one. The
    output reflects the operation of the clock before, so a READ is visible two clocks later. The
-   MAC is two-stage, as in systemverilog/rtl/etpu.sv: a STREAM registers its products on the step it applies and
-   adds them into the accumulators on the next step, and a READ that lands on that completing step
-   returns the completing value. *)
+   MAC is two-stage, as in systemverilog/rtl/etpu.sv: a STREAM registers its products on the step it
+   applies and adds them into the accumulators on the next step, and a READ that lands on that
+   completing step returns the completing value. *)
 let matrix_step m op =
   let applied = m.pending in
   m.pending <- op;
@@ -58,7 +58,7 @@ let matrix_step m op =
      write so a READ on this step sees the value that the step itself stores. *)
   let mac_value = Array.init dim (fun r -> wrap32 (m.acc.(r) + m.s1.(r).(0) + m.s1.(r).(1))) in
   if mac_busy then m.acc <- mac_value;
-  match applied with
+  (match applied with
   | Nop -> ()
   | Load word ->
       m.weights.(m.load_row) <- [| signed8 (word land 0xFF); signed8 (word lsr 8) |];
@@ -75,10 +75,10 @@ let matrix_step m op =
       let value = if mac_busy then mac_value.(m.read_row) else m.acc.(m.read_row) in
       m.out <- { valid = true; data = max 0 value };
       m.read_row <- (m.read_row + 1) mod dim;
-      if m.read_row = 0 then Array.fill m.acc 0 dim 0;
+      if m.read_row = 0 then Array.fill m.acc 0 dim 0);
   (* The MAC is busy only on the step after the STREAM that registered its products, exactly as the
      RTL clears its stage-1 valid every clock without a STREAM. *)
-  m.s1_valid <- (match applied with Stream _ -> true | _ -> false)
+  m.s1_valid <- (match applied with Stream _ -> true | Nop | Load _ | Read -> false)
 
 type state =
   | Idle
