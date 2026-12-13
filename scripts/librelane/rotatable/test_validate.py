@@ -4,7 +4,7 @@ import unittest
 from contextlib import redirect_stdout
 from io import StringIO
 
-import validate as v
+from scripts.librelane.rotatable import validate as v
 
 BRIDGE_LEF = (
     v.ROOT / "target/librelane/runs/br_bridge_B7/final/lef/br_bridge.lef"
