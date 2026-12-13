@@ -3,11 +3,12 @@
 //! Packet-level USB 2.0 High-Speed bulk transfers and endpoint flow control.
 //!
 //! The endpoint and device models cover bulk IN/OUT DATA toggles, finite buffering and transaction
-//! handshakes. The OUT host model segments transfers and handles NAK, NYET and PING flow control.
-//! These models do not implement enumeration, endpoint descriptors, retry limits, packet timing, or
-//! the High-Speed PHY.
+//! handshakes. The host models segment OUT transfers and receive IN transfers, including NAK, NYET
+//! and PING flow control. These models do not implement enumeration, endpoint descriptors, retry
+//! limits, packet timing, or the High-Speed PHY.
 
 use std::collections::VecDeque;
+use std::num::NonZeroUsize;
 
 use super::{
     Address, DataPid, Endpoint, HandshakePid, PacketError, PacketKind, TokenPid, UsbPacket,
@@ -875,5 +876,199 @@ impl HighSpeedBulkInDevice {
     pub const fn set_halted(&mut self, halted: bool) {
         self.pending_transaction = PendingInTransaction::Idle;
         self.endpoint.set_halted(halted);
+    }
+}
+
+/// Reports invalid configuration, packet order, or data in a High-Speed bulk IN host transfer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum HighSpeedBulkInHostError {
+    /// The configured USB address or endpoint number is outside its token field width.
+    #[error(transparent)]
+    Packet(#[from] PacketError),
+    /// A transfer was started while another transfer was active.
+    #[error("a High-Speed bulk IN transfer is already active")]
+    TransferInProgress,
+    /// A response arrived without an active transfer.
+    #[error("no High-Speed bulk IN transfer is active")]
+    NoTransferInProgress,
+    /// A packet other than DATA or a supported handshake was supplied as the response.
+    #[error("expected High-Speed DATA or a handshake response")]
+    UnexpectedPacket,
+    /// DATA2 and MDATA are not valid for this bulk IN endpoint model.
+    #[error("data PID {0:?} is not valid for High-Speed bulk IN")]
+    UnsupportedDataPid(DataPid),
+    /// The device sent a packet larger than the High-Speed bulk packet limit.
+    #[error("payload length {length} exceeds High-Speed bulk maximum {maximum}")]
+    PayloadTooLarge { length: usize, maximum: usize },
+    /// The handshake is not valid in the current IN transaction.
+    #[error("handshake {0:?} is not valid in a High-Speed bulk IN transaction")]
+    UnexpectedHandshake(HandshakePid),
+    /// The endpoint halted the transfer.
+    #[error("High-Speed bulk IN endpoint stalled the transfer")]
+    Stalled,
+}
+
+/// The next packet or completion result of a High-Speed bulk IN host transfer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum HighSpeedBulkInHostProgress {
+    /// Transmit the listed packets in order before waiting for another response.
+    Transmit(Vec<UsbPacket>),
+    /// The transfer is complete; transmit `acknowledgement` before releasing the bus.
+    ///
+    /// The complete final DATA packet is retained in `payload`. `overflow` is true when the packet
+    /// boundary caused more bytes to be received than the requested length.
+    Complete {
+        /// ACK for the final DATA packet.
+        acknowledgement: UsbPacket,
+        /// All newly accepted payload bytes, including any bytes beyond the requested length.
+        payload: Vec<u8>,
+        /// Whether the received payload exceeded the requested byte count.
+        overflow: bool,
+    },
+}
+
+#[derive(Debug)]
+struct PendingInHostTransfer {
+    requested_length: NonZeroUsize,
+    received_payload: Vec<u8>,
+}
+
+#[derive(Debug)]
+enum InHostState {
+    Idle,
+    AwaitingData(PendingInHostTransfer),
+}
+
+/// Manages packet-level USB 2.0 High-Speed bulk IN transfers for one endpoint.
+///
+/// DATA0/DATA1 toggles advance only for newly accepted packets. Duplicate packets are ACKed but not
+/// delivered twice. A transfer completes when its requested byte count is reached or the device
+/// sends a short packet (including a zero-length packet). Packet boundaries are preserved, so the
+/// returned payload may exceed the requested length by the remainder of its last packet; the result
+/// marks this with `overflow`. NAK causes another IN token. There is no retry limit or bus timing.
+#[derive(Debug)]
+pub struct HighSpeedBulkInHost {
+    address: Address,
+    endpoint_number: Endpoint,
+    expected_toggle: DataToggle,
+    state: InHostState,
+}
+
+impl HighSpeedBulkInHost {
+    /// Creates a host transfer manager for one device address and bulk IN endpoint.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkInHostError::Packet`] for an address above 127 or endpoint above 15.
+    pub fn new(address: u8, endpoint_number: u8) -> Result<Self, HighSpeedBulkInHostError> {
+        Ok(Self {
+            address: Address::new(address)?,
+            endpoint_number: Endpoint::new(endpoint_number)?,
+            expected_toggle: DataToggle::Zero,
+            state: InHostState::Idle,
+        })
+    }
+
+    /// Starts a read for a nonzero requested byte count and returns its first IN token.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkInHostError::TransferInProgress`] when an earlier transfer is active.
+    pub fn start_transfer(
+        &mut self,
+        requested_length: NonZeroUsize,
+    ) -> Result<Vec<UsbPacket>, HighSpeedBulkInHostError> {
+        if !matches!(self.state, InHostState::Idle) {
+            return Err(HighSpeedBulkInHostError::TransferInProgress);
+        }
+        self.state = InHostState::AwaitingData(PendingInHostTransfer {
+            requested_length,
+            received_payload: Vec::new(),
+        });
+        Ok(vec![self.in_token()])
+    }
+
+    /// Processes DATA, NAK, or STALL from the device and returns the host's next action.
+    ///
+    /// A DATA response is ACKed. If the transfer continues, the host immediately requests the next
+    /// packet after that ACK. NAK retries the same IN token. Invalid responses leave the transfer
+    /// active so the caller can report or correct the packet source.
+    ///
+    /// # Errors
+    /// Returns [`HighSpeedBulkInHostError::NoTransferInProgress`] without an active request,
+    /// [`HighSpeedBulkInHostError::UnexpectedPacket`] for unsupported packet kinds,
+    /// [`HighSpeedBulkInHostError::UnsupportedDataPid`] for DATA2/MDATA,
+    /// [`HighSpeedBulkInHostError::PayloadTooLarge`] above 512 bytes,
+    /// [`HighSpeedBulkInHostError::UnexpectedHandshake`] for ACK/NYET, or
+    /// [`HighSpeedBulkInHostError::Stalled`] when the device stalls.
+    pub fn handle_response(
+        &mut self,
+        response: &UsbPacket,
+    ) -> Result<HighSpeedBulkInHostProgress, HighSpeedBulkInHostError> {
+        let current_state = std::mem::replace(&mut self.state, InHostState::Idle);
+        let InHostState::AwaitingData(mut pending_transfer) = current_state else {
+            return Err(HighSpeedBulkInHostError::NoTransferInProgress);
+        };
+        match &response.kind {
+            PacketKind::Handshake(HandshakePid::Nak) => {
+                self.state = InHostState::AwaitingData(pending_transfer);
+                Ok(HighSpeedBulkInHostProgress::Transmit(vec![self.in_token()]))
+            }
+            PacketKind::Handshake(HandshakePid::Stall) => Err(HighSpeedBulkInHostError::Stalled),
+            PacketKind::Handshake(handshake) => {
+                self.state = InHostState::AwaitingData(pending_transfer);
+                Err(HighSpeedBulkInHostError::UnexpectedHandshake(*handshake))
+            }
+            PacketKind::Data { pid, payload } => {
+                if !matches!(pid, DataPid::Data0 | DataPid::Data1) {
+                    self.state = InHostState::AwaitingData(pending_transfer);
+                    return Err(HighSpeedBulkInHostError::UnsupportedDataPid(*pid));
+                }
+                if payload.len() > HIGH_SPEED_BULK_MAX_PACKET_SIZE {
+                    self.state = InHostState::AwaitingData(pending_transfer);
+                    return Err(HighSpeedBulkInHostError::PayloadTooLarge {
+                        length: payload.len(),
+                        maximum: HIGH_SPEED_BULK_MAX_PACKET_SIZE,
+                    });
+                }
+                if *pid == self.expected_toggle.pid() {
+                    pending_transfer.received_payload.extend_from_slice(payload);
+                    self.expected_toggle = self.expected_toggle.next();
+                }
+                let transfer_complete = payload.len() < HIGH_SPEED_BULK_MAX_PACKET_SIZE
+                    || pending_transfer.received_payload.len()
+                        >= pending_transfer.requested_length.get();
+                let acknowledgement = UsbPacket::handshake(HandshakePid::Ack);
+                if transfer_complete {
+                    let overflow = pending_transfer.received_payload.len()
+                        > pending_transfer.requested_length.get();
+                    Ok(HighSpeedBulkInHostProgress::Complete {
+                        acknowledgement,
+                        payload: pending_transfer.received_payload,
+                        overflow,
+                    })
+                } else {
+                    self.state = InHostState::AwaitingData(pending_transfer);
+                    Ok(HighSpeedBulkInHostProgress::Transmit(vec![
+                        acknowledgement,
+                        self.in_token(),
+                    ]))
+                }
+            }
+            _ => {
+                self.state = InHostState::AwaitingData(pending_transfer);
+                Err(HighSpeedBulkInHostError::UnexpectedPacket)
+            }
+        }
+    }
+
+    const fn in_token(&self) -> UsbPacket {
+        UsbPacket {
+            kind: PacketKind::Token {
+                pid: TokenPid::In,
+                address: self.address,
+                endpoint: self.endpoint_number,
+            },
+        }
     }
 }

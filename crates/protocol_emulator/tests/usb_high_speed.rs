@@ -5,11 +5,14 @@
 // Test assertions use expect and panic; these are permitted only in integration tests.
 #![allow(clippy::expect_used, clippy::panic)]
 
+use std::num::NonZeroUsize;
+
 use protocol_emulator::usb::high_speed::{
     HIGH_SPEED_BULK_MAX_PACKET_SIZE, HighSpeedBulkInDevice, HighSpeedBulkInDeviceError,
-    HighSpeedBulkInEndpoint, HighSpeedBulkInError, HighSpeedBulkOutDevice,
-    HighSpeedBulkOutDeviceError, HighSpeedBulkOutEndpoint, HighSpeedBulkOutError,
-    HighSpeedBulkOutHost, HighSpeedBulkOutHostError, HighSpeedBulkOutHostProgress,
+    HighSpeedBulkInEndpoint, HighSpeedBulkInError, HighSpeedBulkInHost, HighSpeedBulkInHostError,
+    HighSpeedBulkInHostProgress, HighSpeedBulkOutDevice, HighSpeedBulkOutDeviceError,
+    HighSpeedBulkOutEndpoint, HighSpeedBulkOutError, HighSpeedBulkOutHost,
+    HighSpeedBulkOutHostError, HighSpeedBulkOutHostProgress,
 };
 use protocol_emulator::usb::{DataPid, HandshakePid, TokenPid, UsbPacket};
 
@@ -23,6 +26,10 @@ fn ping() -> UsbPacket {
 
 const fn data(pid: DataPid, payload: Vec<u8>) -> UsbPacket {
     UsbPacket::data(pid, payload)
+}
+
+const fn transfer_length(length: usize) -> NonZeroUsize {
+    NonZeroUsize::new(length).expect("transfer lengths are nonzero")
 }
 
 #[test]
@@ -834,5 +841,207 @@ fn bulk_in_device_ignores_non_in_packets_for_its_endpoint() {
         device.handle_packet(&token(TokenPid::In, 7, 2)),
         Ok(Some(data(DataPid::Data0, vec![0x44]))),
         "the queued payload remains available after unrelated packets"
+    );
+}
+
+#[test]
+fn bulk_in_host_validates_response_order_and_retries_nak() {
+    assert_eq!(
+        HighSpeedBulkInHost::new(128, 2).err(),
+        Some(HighSpeedBulkInHostError::Packet(
+            protocol_emulator::usb::PacketError::AddressOutOfRange(128)
+        )),
+        "the host address must fit the token field"
+    );
+    assert_eq!(
+        HighSpeedBulkInHost::new(7, 16).err(),
+        Some(HighSpeedBulkInHostError::Packet(
+            protocol_emulator::usb::PacketError::EndpointOutOfRange(16)
+        )),
+        "the host endpoint must fit the token field"
+    );
+    let mut host = HighSpeedBulkInHost::new(7, 2).expect("valid host endpoint");
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Ack)),
+        Err(HighSpeedBulkInHostError::NoTransferInProgress),
+        "a response without an active IN request is rejected"
+    );
+    let in_token = token(TokenPid::In, 7, 2);
+    assert_eq!(
+        host.start_transfer(transfer_length(8)),
+        Ok(vec![in_token.clone()]),
+        "the first read sends an IN token"
+    );
+    assert_eq!(
+        host.start_transfer(transfer_length(1)),
+        Err(HighSpeedBulkInHostError::TransferInProgress),
+        "an active read cannot be replaced"
+    );
+    assert_eq!(
+        host.handle_response(&token(TokenPid::Out, 7, 2)),
+        Err(HighSpeedBulkInHostError::UnexpectedPacket),
+        "a token is not a valid device response"
+    );
+    assert_eq!(
+        host.handle_response(&data(DataPid::Data2, vec![])),
+        Err(HighSpeedBulkInHostError::UnsupportedDataPid(DataPid::Data2)),
+        "bulk IN accepts only DATA0 and DATA1"
+    );
+    assert_eq!(
+        host.handle_response(&data(
+            DataPid::Data0,
+            vec![0; HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1],
+        )),
+        Err(HighSpeedBulkInHostError::PayloadTooLarge {
+            length: HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1,
+            maximum: HIGH_SPEED_BULK_MAX_PACKET_SIZE,
+        }),
+        "oversized device packets are rejected"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Ack)),
+        Err(HighSpeedBulkInHostError::UnexpectedHandshake(
+            HandshakePid::Ack
+        )),
+        "ACK is not a valid response to an IN token"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Ok(HighSpeedBulkInHostProgress::Transmit(vec![in_token])),
+        "NAK retries the same IN token"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Stall)),
+        Err(HighSpeedBulkInHostError::Stalled),
+        "STALL terminates the active read"
+    );
+    assert_eq!(
+        host.handle_response(&UsbPacket::handshake(HandshakePid::Nak)),
+        Err(HighSpeedBulkInHostError::NoTransferInProgress),
+        "responses after STALL are rejected"
+    );
+}
+
+#[test]
+fn bulk_in_host_receives_full_then_short_packet_and_acks_each() {
+    let mut host = HighSpeedBulkInHost::new(7, 2).expect("valid host endpoint");
+    let mut device = HighSpeedBulkInDevice::new(7, 2, 2).expect("valid device endpoint");
+    assert_eq!(
+        device.enqueue_payload(&[0xA1; HIGH_SPEED_BULK_MAX_PACKET_SIZE]),
+        Ok(())
+    );
+    assert_eq!(device.enqueue_payload(&[0xB2]), Ok(()));
+    assert_eq!(
+        host.start_transfer(transfer_length(HIGH_SPEED_BULK_MAX_PACKET_SIZE + 1)),
+        Ok(vec![token(TokenPid::In, 7, 2)]),
+        "the host starts a 513-byte read with an IN token"
+    );
+    let first_response = device
+        .handle_packet(&token(TokenPid::In, 7, 2))
+        .expect("the device handles the first IN")
+        .expect("the endpoint has data");
+    assert_eq!(
+        first_response,
+        data(DataPid::Data0, vec![0xA1; HIGH_SPEED_BULK_MAX_PACKET_SIZE]),
+        "the endpoint begins with DATA0 and sends one full packet"
+    );
+    assert_eq!(
+        host.handle_response(&first_response),
+        Ok(HighSpeedBulkInHostProgress::Transmit(vec![
+            UsbPacket::handshake(HandshakePid::Ack),
+            token(TokenPid::In, 7, 2),
+        ])),
+        "the host ACKs the full packet and immediately requests the next"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "the device retires DATA0 after host ACK"
+    );
+    let second_response = device
+        .handle_packet(&token(TokenPid::In, 7, 2))
+        .expect("the device handles the second IN")
+        .expect("the endpoint has its final byte");
+    assert_eq!(
+        second_response,
+        data(DataPid::Data1, vec![0xB2]),
+        "the next packet toggles to DATA1"
+    );
+    let mut expected_payload = vec![0xA1; HIGH_SPEED_BULK_MAX_PACKET_SIZE];
+    expected_payload.push(0xB2);
+    assert_eq!(
+        host.handle_response(&second_response),
+        Ok(HighSpeedBulkInHostProgress::Complete {
+            acknowledgement: UsbPacket::handshake(HandshakePid::Ack),
+            payload: expected_payload,
+            overflow: false,
+        }),
+        "the short final packet completes the read and is ACKed"
+    );
+    assert_eq!(
+        device.handle_packet(&UsbPacket::handshake(HandshakePid::Ack)),
+        Ok(None),
+        "the device retires the final DATA1 packet after ACK"
+    );
+    assert_eq!(device.buffered_packet_count(), 0);
+}
+
+#[test]
+fn bulk_in_host_acknowledges_duplicates_without_delivering_them_twice() {
+    let mut host = HighSpeedBulkInHost::new(7, 2).expect("valid host endpoint");
+    assert_eq!(
+        host.start_transfer(transfer_length(600)),
+        Ok(vec![token(TokenPid::In, 7, 2)])
+    );
+    assert_eq!(
+        host.handle_response(&data(
+            DataPid::Data0,
+            vec![0x11; HIGH_SPEED_BULK_MAX_PACKET_SIZE],
+        )),
+        Ok(HighSpeedBulkInHostProgress::Transmit(vec![
+            UsbPacket::handshake(HandshakePid::Ack),
+            token(TokenPid::In, 7, 2),
+        ])),
+        "the first full DATA0 is retained and acknowledged"
+    );
+    assert_eq!(
+        host.handle_response(&data(
+            DataPid::Data0,
+            vec![0x11; HIGH_SPEED_BULK_MAX_PACKET_SIZE],
+        )),
+        Ok(HighSpeedBulkInHostProgress::Transmit(vec![
+            UsbPacket::handshake(HandshakePid::Ack),
+            token(TokenPid::In, 7, 2),
+        ])),
+        "a repeated DATA0 is ACKed but does not extend the receive buffer"
+    );
+    let mut expected_payload = vec![0x11; HIGH_SPEED_BULK_MAX_PACKET_SIZE];
+    expected_payload.extend_from_slice(&[0x22; 200]);
+    assert_eq!(
+        host.handle_response(&data(DataPid::Data1, vec![0x22; 200])),
+        Ok(HighSpeedBulkInHostProgress::Complete {
+            acknowledgement: UsbPacket::handshake(HandshakePid::Ack),
+            payload: expected_payload,
+            overflow: true,
+        }),
+        "the short DATA1 completes and reports packet-boundary overflow"
+    );
+}
+
+#[test]
+fn bulk_in_host_completes_and_acks_a_zero_length_packet() {
+    let mut host = HighSpeedBulkInHost::new(7, 2).expect("valid host endpoint");
+    assert_eq!(
+        host.start_transfer(transfer_length(32)),
+        Ok(vec![token(TokenPid::In, 7, 2)])
+    );
+    assert_eq!(
+        host.handle_response(&data(DataPid::Data0, vec![])),
+        Ok(HighSpeedBulkInHostProgress::Complete {
+            acknowledgement: UsbPacket::handshake(HandshakePid::Ack),
+            payload: vec![],
+            overflow: false,
+        }),
+        "a zero-length packet terminates a bulk IN read"
     );
 }
