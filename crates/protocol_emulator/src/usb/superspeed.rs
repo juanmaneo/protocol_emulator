@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! USB 3.2 Gen 1 symbol coding, scrambling, ordered sets and training handshakes.
+//! USB 3.2 Gen 1 coding, training handshakes, framing and link-command codecs.
 //! Gen 2 and USB4 Gen 4 coding primitives are provided in submodules. This is not a complete
 //! link implementation: LTSSM transitions, SKP scheduling and the electrical PHY remain external.
 
@@ -9,12 +9,16 @@ mod tables;
 
 /// Gen 1x1 bidirectional Polling.Configuration handshake accounting, without LTSSM policy.
 pub mod configuration;
+/// Gen 1x1 packet and link-command framing ordered sets.
+pub mod framing;
 /// USB 3.2 Gen 2 128b/132b data-block and scrambler primitives.
 pub mod gen2;
 /// USB4 Gen 4 binary/ternary symbol and RS-FEC primitives.
 pub mod gen4;
 /// Gen 1x1 Polling.Idle handshake accounting with explicit coding and framing inputs.
 pub mod idle;
+/// Gen 1x1 link-command layouts, CRC-5 validation and bounded receive coding.
+pub mod link_commands;
 /// Gen 1 ordered-set layouts and single-lane receive-side training handshake detection.
 pub mod ordered_sets;
 

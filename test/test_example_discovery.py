@@ -1,0 +1,184 @@
+# SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+# SPDX-License-Identifier: Apache-2.0
+
+import os
+import shutil
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TYPE_CHECKING
+from unittest.mock import patch
+
+# Discovery resolves siblings; package imports use the repo root.
+if TYPE_CHECKING or __package__:
+    from test import test as conformance
+else:
+    import test as conformance
+
+
+class MemoryDiscoveryTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.examples = self.root / "examples"
+        self.programs = self.root / "programs"
+        shutil.copytree(conformance.EXAMPLES, self.examples)
+        shutil.copytree(conformance.PROGRAMS, self.programs)
+
+    def inventory(self) -> dict[str, Path]:
+        with (
+            patch.object(conformance, "EXAMPLES", self.examples),
+            patch.object(conformance, "PROGRAMS", self.programs),
+        ):
+            return conformance.memory_programs()
+
+    def test_all_seven_memory_programs_have_explicit_categories(self) -> None:
+        self.assertEqual(
+            set(self.inventory()),
+            {
+                "mem_rw.hex",
+                "mem_bridges.hex",
+                "mem_repeat.hex",
+                "qdf_1001.hex",
+                "qdf_1002.hex",
+                "qdf_1003.hex",
+                "qdf_stream.hex",
+            },
+            "discovery must account for every canonical memory program",
+        )
+
+    def test_original_programs_keep_independent_event_fixtures(self) -> None:
+        self.assertEqual(
+            set(conformance.MEMORY_PROGRAMS),
+            {"mem_rw.hex", "mem_bridges.hex", "mem_repeat.hex"},
+            "QDF must not replace or dilute the independent event fixtures",
+        )
+
+    def test_unknown_memory_programs_are_never_prefix_filtered(self) -> None:
+        for name in ("unclassified.hex", "qdf_future.hex"):
+            with self.subTest(name=name):
+                path = self.examples / name
+                path.write_text("F000\n", encoding="utf-8")
+                with self.assertRaisesRegex(
+                    AssertionError, f"unclassified.*{name}"
+                ):
+                    self.inventory()
+                path.rename(path.with_suffix(".disabled"))
+
+    def test_missing_program_in_either_category_is_rejected(self) -> None:
+        for name, path in self.inventory().items():
+            with self.subTest(name=name):
+                hidden = path.with_suffix(".disabled")
+                path.rename(hidden)
+                with self.assertRaisesRegex(
+                    AssertionError, f"missing.*{name}"
+                ):
+                    self.inventory()
+                hidden.rename(path)
+
+    def test_prerequisite_program_must_use_memory(self) -> None:
+        path = self.examples / "qdf_stream.hex"
+        path.write_text("E000\n", encoding="utf-8")
+        with self.assertRaisesRegex(AssertionError, "missing.*qdf_stream.hex"):
+            self.inventory()
+
+    def test_duplicate_names_cannot_shadow_a_canonical_fixture(self) -> None:
+        (self.programs / "qdf_1001.hex").write_text("F000\n", encoding="utf-8")
+        with self.assertRaisesRegex(AssertionError, "duplicate.*qdf_1001.hex"):
+            self.inventory()
+
+    def test_qdf_requires_its_canonical_example_location(self) -> None:
+        (self.examples / "qdf_stream.hex").rename(
+            self.programs / "qdf_stream.hex"
+        )
+        with self.assertRaisesRegex(AssertionError, "requires the canonical"):
+            self.inventory()
+
+    def test_preloaded_examples_require_each_sidecar(self) -> None:
+        for name in ("qdf_1001.mem", "qdf_1002.mem", "qdf_1003.mem"):
+            with self.subTest(name=name):
+                path = self.examples / name
+                hidden = path.with_suffix(".disabled")
+                path.rename(hidden)
+                with self.assertRaisesRegex(
+                    AssertionError, "missing SRAM preload"
+                ):
+                    self.inventory()
+                hidden.rename(path)
+
+    def test_categories_cannot_overlap(self) -> None:
+        with (
+            patch.dict(
+                conformance.QDF_PROGRAMS,
+                {"mem_rw.hex": conformance.Prerequisite.SRAM_PRELOAD},
+            ),
+            self.assertRaisesRegex(AssertionError, "must be disjoint"),
+        ):
+            self.inventory()
+
+
+class PrerequisiteExecutionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        directory = TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        cargo = self.root / "cargo"
+        cargo.write_text(
+            "#!/bin/sh\n"
+            'printf "%s\\n" "$@" > "$QDF_COMMAND_LOG"\n'
+            'printf "dedicated QDF suites ran\\n"\n'
+            'printf "fixture diagnostic\\n" >&2\n'
+            'exit "$QDF_EXIT_CODE"\n',
+            encoding="utf-8",
+        )
+        cargo.chmod(0o755)
+        self.log = self.root / "arguments"
+        self.environment = {
+            "PATH": str(self.root),
+            "QDF_COMMAND_LOG": str(self.log),
+            "QDF_EXIT_CODE": "0",
+        }
+
+    def test_both_suites_run_including_the_ignored_real_rtl_test(self) -> None:
+        with patch.dict(os.environ, self.environment):
+            output = conformance.check_qdf_programs()
+        self.assertEqual(
+            self.log.read_text(encoding="utf-8").splitlines(),
+            [
+                "test",
+                "--locked",
+                "--quiet",
+                "-p",
+                "protocol_emulator",
+                "--test",
+                "qdf_preloaded",
+                "--test",
+                "qdf_firmware",
+                "--",
+                "--include-ignored",
+            ],
+            "delegation must execute real preloaded RTL and streaming tests",
+        )
+        self.assertIn("dedicated QDF suites ran", output)
+
+    def test_failure_reports_the_dedicated_suite_output(self) -> None:
+        self.environment["QDF_EXIT_CODE"] = "1"
+        with (
+            patch.dict(os.environ, self.environment),
+            self.assertRaisesRegex(
+                AssertionError, "(?s)failed:.*fixture diagnostic"
+            ),
+        ):
+            conformance.check_qdf_programs()
+
+    def test_missing_cargo_is_an_error_not_a_skip(self) -> None:
+        with (
+            patch.dict(os.environ, {"PATH": ""}),
+            self.assertRaisesRegex(FileNotFoundError, "cargo"),
+        ):
+            conformance.check_qdf_programs()
+
+
+if __name__ == "__main__":
+    unittest.main()

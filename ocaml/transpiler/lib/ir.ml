@@ -32,6 +32,7 @@ type expr =
   | Binop of binop * expr * expr
   | Mux of expr * expr * expr  (** [Mux (condition, when_true, when_false)] *)
   | Concat of expr * expr  (** The first operand holds the high bits. *)
+  | Truncate of int * expr  (** Keep the low bits of a uint, at a checked smaller width. *)
   | Index of string * expr  (** A word of an internal register array. *)
   | Array of expr list  (** Register-array next state, in increasing index order. *)
 

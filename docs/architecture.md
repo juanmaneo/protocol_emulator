@@ -41,8 +41,9 @@ are shared by every nibble of the CPU, and each nibble receives the same selects
 
 ## Tiny CPU
 
-Two nibbles form a tiny CPU with an 8-bit datapath. Control is shared, so the tiny CPU is one decoder,
-one program counter, one instruction memory and one set of pipeline latches, with two nibbles under it:
+Two nibbles form a tiny CPU with an 8-bit datapath. Used alone, it has one decoder, program counter,
+instruction memory and set of pipeline latches. In the 32-bit CPU, all four tiny-CPU datapaths share
+one control/fetch block; there are no per-byte copies of the program:
 
 ```text
 +-------------------------------------------------------+
@@ -140,18 +141,21 @@ Shared buses run along the U as well:
 | --- | ---: | --- |
 | `pins_in` | 8 | every tiny CPU, for `JMP` and `WAIT` conditions; CPU 0 also takes it for `IN` |
 | `pins_out` | 8 | driven by CPU 0 only, since `OUT` reads bits 7:0 |
-| Instruction memory write port | 16 data, 6 address, 1 enable | every tiny CPU's copy of the program |
+| Instruction memory write port | 16 data, 6 address, 1 enable | the single shared instruction memory; decoded controls reach all four datapaths |
 
 `IN` and `LDI` write the full 32-bit register. CPU 0 takes the 8-bit value and CPUs 1 to 3 write
 zeros, so every tiny CPU still performs a write.
 
 The carry prefix tree, the zero AND and the shift hops all fall in the same EX cycle. This combined
-path decides whether the 10.4 ns clock holds, and it is the path that misses timing in the standalone
-32-bit CPU run ([status](STATUS.md#physical)).
+path must meet the 10.4 ns clock. An earlier standalone 32-bit CPU run missed timing; that result
+does not qualify the current RTL ([status](STATUS.md#physical)).
 
-This is the placement target for the physical flow. It is **not yet validated**: the staged
-LibreLane runs in `scripts/librelane/staged/RESULTS.md` use rectangular regions and state that they
-are not a U-shaped CPU proof. The U is therefore a design decision, not a measured layout.
+The [single-brick physical flow](../scripts/librelane/staged/README.md) now constrains each pair of
+nibbles to its own U-ordered region, separate from shared control, SRAM, eFPGA and eTPU. A recorded
+run reached legal placement and CTS, but post-CTS repair exceeds the shared region's capacity.
+The older rectangular `br_stage` runs are not evidence for this topology. The U has **no routed
+signoff result**; [status](STATUS.md#physical) and the [run evidence](../scripts/librelane/staged/RESULTS.md)
+distinguish accepted stages from failed repair attempts.
 
 ## Target
 
@@ -169,7 +173,7 @@ are not a U-shaped CPU proof. The U is therefore a design decision, not a measur
 +-------------------------------------------------------------+
 ```
 
-`T0` to `T3` are the four tiny CPUs, placed in the U described below. The eFPGA, SRAM and eTPU have independent footprints, and the diagram does not fix their placement. This is a sketch of the block relationships, not a floorplan. The Tiny Tapeout allocation is **8 × 4 tiles (1724.16 × 710.64 µm)**. The clock target is **10.4 ns**, approximately 96 MHz.
+`T0` to `T3` are the four tiny CPUs, placed in the U described above. The eFPGA, SRAM and eTPU have independent footprints, and the diagram does not fix their placement. This is a sketch of the block relationships, not a floorplan. The Tiny Tapeout allocation is **8 × 4 tiles (1724.16 × 710.64 µm)**. The clock target is **10.4 ns**, approximately 96 MHz.
 
 ### Shared SRAM interface
 

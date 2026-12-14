@@ -360,6 +360,7 @@ let rec evaluate env = function
       | Ir.Bit_or -> a lor b
       | Ir.Bit_xor -> a lxor b
       | Ir.Shift_right -> a lsr b)
+  | Ir.Truncate (width, value) -> Bits (bits (evaluate env value) land ((1 lsl width) - 1))
   | Ir.Unop (Ir.Bit_not, _) | Ir.Concat _ -> failwith "not used by these simulation fixtures"
 
 let cycle (m : Ir.modul) state inputs =

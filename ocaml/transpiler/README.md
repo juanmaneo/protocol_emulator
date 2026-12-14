@@ -51,6 +51,34 @@ name in the output directory; it does not create that directory for you. With no
 missing arguments, the executable prints its usage and exits with status 2. Input, parse, and
 lowering errors are written to stderr and return a nonzero status.
 
+## Spade packed views
+
+The Spade backend accepts up to two zero-based, descending packed dimensions on
+ports and wire aliases, with a maximum flattened width of 60 bits. Internal packed
+register arrays retain word-array storage: reading the whole packed value concatenates
+words from the highest index down to index zero, matching SystemVerilog bit order.
+Larger register arrays remain usable through word reads without a whole-value view.
+True unpacked arrays still cannot be read as aggregate integers.
+
+Constant packed word/bit selects and trailing constant part selects are supported,
+including `words[address][3:1]` after an existing supported array read. Truncated slices
+carry explicit Spade result types, including inside concatenations, comparisons and
+replications. Scalar rank is distinct from an explicit `[0:0]` vector: scalar selects
+are rejected, while one-bit vector selects remain supported. Select widths, bounds and
+driver dependencies remain checked. Signed types, nonzero/ascending ranges,
+more than two packed dimensions, dynamic selects of flattened packed values, indexed
+part selects, selects after a part select, and continuous packed-word writes remain
+explicitly rejected. Boolean lowering retains its existing four-state limitations;
+this increment does not establish unknown-control or one-bit Z equivalence.
+
+The canonical `pe_nibble` probe now gets past its packed-port declarations and stops at
+`generate blocks other than clocked for loops are not supported`. This is not a full
+nibble translation: general generates, combinational cases and packed-word writes still
+need lowering. The [packed-view gate](../../spade/test/README.md#packed-nibble-views)
+compiles a bounded projection using unchanged canonical declarations and shift wiring,
+compares it with native RTL and the real nibble's public register view, and checks
+existing leaf regeneration and a reversed-word-order mutation.
+
 ## Working on generated HDL
 
 Treat `systemverilog/rtl/` as the authored hardware source. When changing it, regenerate the relevant alternate

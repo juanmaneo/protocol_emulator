@@ -7,5 +7,7 @@ pub mod asm;
 pub mod brick;
 pub mod cpu;
 pub mod isa;
+pub mod qdf;
+pub mod qdf_firmware;
 pub mod slice;
 pub mod usb;

@@ -12,6 +12,7 @@ container (see [development.md](development.md)), in the order a change should p
 | OCaml tests | `cd ocaml && DUNE_BUILD_DIR=../target/dune/ocaml dune test --force` | ISA, slices, pipeline, CLI | all pass |
 | OCaml coverage | `cargo xtask coverage-ocaml` (or `scripts/coverage_ocaml.sh`) | `src/`, `bin/`, `hardcaml/src/` and `hardcaml/bin/`, except `hardcaml/src/ports.ml` | 100% of every file and the project, no zero-count point |
 | Cross-model traces | `cargo xtask diff-traces [cycles]` (or `scripts/diff_traces.sh [cycles]`) | Rust, OCaml, Hardcaml and SystemC, for programs without LD or ST | stdout, stderr and exit status identical to Rust |
+| Hardcaml brick | `scripts/test_hardcaml_brick.sh` | canonical and four seeded full-brick RTL traces, SRAM contention and old-state behavior | exact eight-field comparisons, diagnostic-free compilation, three RTL mutations detected |
 | xtask tests | `cargo test -p xtask` | command dispatch, generated files, coverage policy and trace comparisons on scratch repositories | all pass |
 | SystemC format | `cargo xtask systemc format-check` | `systemc/` C++, not `third_party/` | clang-format reports no change |
 | SystemC headers | `cargo xtask systemc header-guards` | project headers | `#pragma once` in every header, no `#ifndef` guards |
@@ -26,8 +27,10 @@ container (see [development.md](development.md)), in the order a change should p
 | FPGA synthesis | `cargo xtask fpga-synth` (or `scripts/fpga_synth.sh`) | SystemVerilog for the Arty A7-35T | Verilator lint and Yosys `check -assert` pass |
 | FPGA implementation | `VIVADO_ROOT=... cargo xtask fpga-vivado` (or `scripts/fpga_vivado.sh`) | hierarchical Yosys netlist for the Arty A7-35T | Vivado: DRC report written, 100 MHz setup timing met, bitstream written only then |
 | HDL compile/lint | `cargo xtask hdl-check` (or `scripts/hdl_check.sh`) | generated Veryl and supported Spade modules | warning-free build and lint |
+| Veryl generation/prefixes | `scripts/test_veryl_checks.sh` | formatted source parity, four-state prefixes, parameter guards and named hierarchy | exact public-port results, diagnostic-free compilation and mutation detection |
 | Veryl simulation | `scripts/test_veryl_brick.sh` | eight directed comparisons of the checked-in RTL and generated Veryl | exact four-state traces, independent expected results, 3/3 mutants detected |
 | SRAM flow contract | `python3 -B -m unittest discover -s test -p test_physical_config.py` | checked-in macro views, placements and supplies; optional PDK consistency | all core tests pass; optional PDK test explicitly skips if absent |
+| Single-brick physical contract | `python3 -B -m unittest scripts.librelane.staged.test_physical_config` | U-region ownership, macro views/supplies, immutable configuration and fail-closed physical gates | all tests pass; static checks alone do not qualify a layout |
 | Tiny Tapeout | `scripts/tt_precheck.sh` | `tiny_tapeout/` hardened by LibreLane, then the precheck | harden completes, every precheck check passes |
 | Benchmark | `scripts/bench.sh` | Rust against OCaml speed | results in [benchmark.md](benchmark.md) |
 
@@ -89,6 +92,27 @@ expressions are excluded with `[@coverage off]`, and each is tested through its 
 No other point is excluded. A new raising path needs a test and an exclusion with the same
 justification.
 
+### Hardcaml full-brick regression
+
+Run `scripts/test_hardcaml_brick.sh` from the repository root with Dune, Hardcaml, Icarus and
+`vvp` available. It builds in a fresh `target/hardcaml-brick.*` directory and retains all logs,
+stimuli and traces. It rejects any compiler diagnostic, even with a successful compiler exit.
+
+The canonical 493-cycle RTL trace and four seeded 2,434-cycle scenarios compare eight common
+public outputs: **10,229 paired cycles / 81,832 field comparisons**. Scenarios include CPU/eFPGA/
+eTPU SRAM contention, invalid addresses, reset and configuration, instruction-write/fetch
+old-state behavior, and a serial read overlapping a CPU overwrite. The adapter issues each
+16-bit half separately after accepting the CPU request; an uncontended 32-bit access occupies
+seven clocks. Separate public-interface tests exercise delayed SRAM responses and reset retention.
+
+Three scratch-only RTL mutations change a CPU store, serial store and eTPU stream count. Each
+must finish simulation and cause a concrete known-bit output mismatch; a compilation failure or
+incomplete trace does not count as detection. The final recorded run is
+`target/hardcaml-brick.D9vg3P/`, with provenance in
+`target/hardcaml-resume-provenance-20261214-v3/`. RTL-only link observations and Hardcaml-only
+event outputs are outside the eight-field comparison; this is finite functional validation,
+not formal equivalence or physical timing validation.
+
 ### OCaml SystemVerilog transpiler
 
 The transpiler in `ocaml/transpiler` parses a bounded SystemVerilog subset and emits Veryl or
@@ -107,7 +131,8 @@ Parameter overrides, sequential hierarchy, multiple clocks/asynchronous resets, 
 writes, initialization, sequential `bit` signals, overlapping process drivers, whole-array
 operations and unsupported operators/shapes fail explicitly.
 
-`scripts/test_spade_alu.sh` regenerates and checks the ALU. The separate
+`scripts/test_spade_alu.sh` regenerates the prefix ALU and exhaustively compares its result and
+group-generate/group-propagate outputs over 4,096 input combinations. The separate
 `scripts/test_spade_memory.sh` regenerates **only** `spade/src/br_sram.spade` and
 `spade/src/pe_instruction_memory_bank.spade`, builds/tests the transpiler in an isolated Dune
 directory, compiles Spade 0.21 and Icarus, and requires a warning-free, explicit PASS from every
@@ -134,7 +159,15 @@ DUNE_BUILD_DIR=../target/dune/ocaml opam exec -- dune runtest ./transpiler
 The Veryl backend also generates the ALU and these memory modules, independently of the Spade
 lowering. The memory runner does not touch Veryl output or invoke `hdl_check.sh`. To check the
 existing Veryl project separately, from `veryl/`, run `veryl fmt --check`, `veryl check` and
-`veryl build`.
+`veryl build`. Regeneration uses the OCaml emitter followed by two `veryl fmt` passes and
+`veryl fmt --check`; Veryl 0.23.0 needs the second pass to stabilize wrapped grid expressions.
+The public `scripts/test_veryl_checks.sh` runner enforces this formatted-source parity.
+
+The runner includes 6,144 array/prefix fixture cases with X/Z and out-of-range reads, plus
+2,048 public-port CPU/eTPU checks across multiple widths against independent expected values.
+It also checks parameter failures and preserved named generate hierarchy. See the
+[transpiler validation record](../ocaml/transpiler/VALIDATION.md) for exact tools, commands,
+mutation coverage and remaining Spade limitations.
 
 ### Veryl simulation regression
 
@@ -195,6 +228,20 @@ following the RTL symlinks. It refuses to overwrite an existing build directory;
 See [development](development.md#tiny-tapeout-flow) for the commands and [physical
 validation](STATUS.md#physical) for the required reports. Run precheck on the final streamout;
 passing static config tests is not evidence of timing closure or precheck.
+
+The current single-brick U flow is separate from the legacy `br_stage` capacity experiment:
+
+```sh
+python3 -B -m scripts.librelane.staged.physical_config all --pdk-root target/pdk
+python3 -B -m unittest scripts.librelane.staged.test_physical_config
+```
+
+The generator creates four cascade variants with one SRAM, separate paired-nibble U regions and
+hashed, immutable configuration. Use its `PhysicalClassic` factory rather than plain Classic;
+run the process in a detached container without a container timeout. Fresh PDN, capacity,
+legalization and outline checks gate progress. The [staged flow guide](../scripts/librelane/staged/README.md)
+documents the factory and retained run evidence. Legal CTS has been recorded, but post-CTS
+repair fails the shared-capacity gate. There is no completed routing, timing closure or precheck.
 
 ## SystemC model
 

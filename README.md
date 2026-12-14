@@ -38,10 +38,11 @@ hardware descriptions are checked against the SystemVerilog reference.
 | RTL (reference) | SystemVerilog | The hardware the Tiny Tapeout top wires together |
 | Generated RTL | Veryl | Generated from the SystemVerilog; matches it cycle by cycle in simulation |
 | Generated RTL | Spade | ALU slice and two memories, co-simulated against the SystemVerilog |
-| Experiment | Hardcaml (OCaml) | Typed hardware description; not yet checked against the full brick |
+| Hardware model | Hardcaml (OCaml) | Full-brick model checked against directed and seeded RTL traces |
 
 All the software models and the SystemVerilog core implement the [instruction set](docs/isa.md)
-and print the same trace format.
+and print the same trace format. `scripts/test_hardcaml_brick.sh` also compares the full Hardcaml
+brick against RTL, including shared-memory contention and concurrent instruction writes.
 
 ### Spade co-simulation
 
@@ -119,10 +120,6 @@ All Rust and OCaml code is AI-generated and checked against the coding rules I w
 produced with this repository's transpiler and refined with AI. Verification and VLSI work for Tiny
 Tapeout were bootstrapped using Alliance and Coriolis from LIP6 together with Tiny Tapeout tooling.
 For cost reasons, I used inexpensive models such as Luna and Haiku.
-
-## AI usage
-
-I used AI mainly through OpenRouter and my own tool [ai-router-rs](https://github.com/juanmaneo/ai-router-rs), because I am alone and cannot do all of this by myself. The SystemC C++23 code was written mostly by hand and then autocompleted. Rust and OCaml code is AI-generated and checked against the coding rules I wrote. The HDL was written with the transpiler in this repository and refined with AI. Verification and VLSI work (Tiny Tapeout) was bootstrapped with Alliance and Coriolis from LIP6 and the Tiny Tapeout tooling. For cost reasons the cheapest models were used, such as Luna or Haiku.
 
 ## License
 

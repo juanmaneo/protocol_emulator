@@ -12,12 +12,12 @@ exception Error of string
 
 let fail fmt = Printf.ksprintf (fun message -> raise (Error message)) fmt
 
-(* Words that Spade 0.21 rejects as names (checked with spade 0.21.0). concat is the built-in that
-   the emitter calls, so a signal with that name would shadow it. *)
+(* Words that Spade 0.21 rejects as names (checked with spade 0.21.0). concat and trunc are
+   emitter built-ins, so a signal with either name would shadow it. *)
 let reserved_words =
   [ "as"; "assert"; "concat"; "const"; "decl"; "else"; "entity"; "enum"; "false"; "fn"; "for"; "if";
     "impl"; "initial"; "inst"; "inv"; "let"; "match"; "mod"; "mut"; "pipeline"; "pub"; "reg";
-    "reset"; "set"; "stage"; "struct"; "trait"; "true"; "type"; "unsafe"; "use"; "where" ]
+    "reset"; "set"; "stage"; "struct"; "trait"; "true"; "trunc"; "type"; "unsafe"; "use"; "where" ]
 
 (* fn is a Spade keyword. spade/test/tb_alu.sv names the port alu_fn, so the rename is fixed. *)
 let renamed_words = [ ("fn", "alu_fn") ]
@@ -159,15 +159,26 @@ and constant_value (ctx : context) (table : table) (decl : decl) : Const_eval.va
       | Named _ | Enum _ -> fail "constant %s has an unsupported type" decl.name)
 
 and packed_width (ctx : context) (table : table) (dtype : data_type option) : int =
-  match dtype with
-  | None -> 1
-  | Some dtype -> (
+  List.fold_left
+    (fun width dimension ->
+      if dimension > 60 / width then fail "a packed value wider than 60 bits is not supported yet";
+      width * dimension)
+    1 (packed_dimensions ctx table dtype)
+
+and packed_dimensions (ctx : context) (table : table) (dtype_option : data_type option) : int list =
+  match dtype_option with
+  | None -> []
+  | Some dtype ->
       check_plain dtype;
-      match dtype.packed with
-      | [] -> 1
-      | [ Range (msb, lsb) ] -> range_width ctx table msb lsb
-      | [ Count _ ] -> fail "an unpacked dimension cannot be part of a packed type"
-      | _ :: _ :: _ -> fail "multi-dimensional packed types are not supported yet")
+      let dimension = function
+        | Range (msb, lsb) -> range_width ctx table msb lsb
+        | Count _ -> fail "an unpacked dimension cannot be part of a packed type"
+      in
+      (match dtype.packed with
+      | [] -> []
+      | [ single ] -> [ dimension single ]
+      | [ outer; inner ] -> [ dimension outer; dimension inner ]
+      | _ -> fail "more than two packed dimensions are not supported yet")
 
 and range_width (ctx : context) (table : table) (msb : expr) (lsb : expr) : int =
   let bound e = (eval_constant (lookup_constant ctx table) e).Const_eval.number in
@@ -214,6 +225,7 @@ type signal = {
   sig_spade : string;
   sig_width : int;
   sig_length : int option;  (** An internal word array, not a flattened vector. *)
+  sig_packed : int list;  (** Empty for scalars; outer-to-inner sizes otherwise. *)
   sig_variable : bool;
 
   sig_role : role;
@@ -252,7 +264,7 @@ let find_signal (scope : scope) (name : string) : signal =
   | Some signal -> signal
   | None -> fail "%s is not declared" name
 
-let declare (scope : scope) ?(length = None) ?(variable = true) ?(two_state = false)
+let declare (scope : scope) ?(length = None) ~packed ?(variable = true) ?(two_state = false)
     ~(rtl : string) ~(width : int) ~(role : role) ~(comments : string list) () : unit =
   if two_state && scope.sc_clocks <> [] then
     fail "bit signal %s in a sequential module requires unsupported two-state coercion and zero initialisation" rtl;
@@ -261,7 +273,7 @@ let declare (scope : scope) ?(length = None) ?(variable = true) ?(two_state = fa
   if Hashtbl.mem scope.sc_spade_names spade then fail "%s is already a name in the Spade output" spade;
   let signal =
     { sig_rtl = rtl; sig_spade = spade; sig_width = width; sig_length = length;
-      sig_variable = variable;
+      sig_packed = packed; sig_variable = variable;
       sig_role = role; sig_comments = source_comments comments }
   in
   Hashtbl.replace scope.sc_signals rtl signal;
@@ -276,7 +288,8 @@ let declare_port (scope : scope) (port : port) : unit =
     | Inout -> fail "inout port %s is not supported yet" port.pname
   in
   let width = packed_width scope.sc_ctx scope.sc_constants (Some port.ptype) in
-  declare scope ~two_state:(port.ptype.base = Bit) ~rtl:port.pname ~width ~role
+  let packed = packed_dimensions scope.sc_ctx scope.sc_constants (Some port.ptype) in
+  declare scope ~packed ~two_state:(port.ptype.base = Bit) ~rtl:port.pname ~width ~role
     ~comments:port.port_comments ()
 
 let array_length scope dimension =
@@ -296,22 +309,33 @@ let declare_decl (scope : scope) (decl : decl) : unit =
   | Wire | Var ->
       if decl.kind = Var && decl.init <> None then
         fail "%s is initialised in its declaration; use a continuous assign instead" decl.name;
-      let dtype, length =
+      let dtype, length, packed =
         match (decl.dtype, decl.unpacked) with
         | Some dtype, [] -> (
             match dtype.packed with
-            | [ outer; inner ] ->
-                (Some { dtype with packed = [ inner ] }, Some (array_length scope outer))
-            | _ -> (decl.dtype, None))
-        | _, [ dimension ] -> (decl.dtype, Some (array_length scope dimension))
-        | _, [] -> (decl.dtype, None)
+            | [ outer; inner ] when decl.kind = Var ->
+                (match outer with
+                | Count _ -> fail "an unpacked dimension cannot be part of a packed type"
+                | Range _ -> ());
+                let count = array_length scope outer in
+                let element_type = Some { dtype with packed = [ inner ] } in
+                let element_width = packed_width scope.sc_ctx scope.sc_constants element_type in
+                (element_type, Some count, [ count; element_width ])
+            | _ ->
+                (decl.dtype, None, packed_dimensions scope.sc_ctx scope.sc_constants decl.dtype))
+        | Some { packed = _ :: _ :: _; _ }, [ _ ] ->
+            fail "multi-dimensional packed elements of unpacked arrays are not supported yet"
+        | _, [ dimension ] ->
+            (decl.dtype, Some (array_length scope dimension),
+             packed_dimensions scope.sc_ctx scope.sc_constants decl.dtype)
+        | _, [] -> (decl.dtype, None, [])
         | _ -> fail "%s has more than one unpacked dimension" decl.name
       in
       if length <> None && (decl.kind <> Var || decl.init <> None) then
         fail "array %s must be an uninitialised variable" decl.name;
       let width = packed_width scope.sc_ctx scope.sc_constants dtype in
       let two_state = match dtype with Some dtype -> dtype.base = Bit | None -> false in
-      declare scope ~length ~variable:(decl.kind = Var) ~two_state ~rtl:decl.name ~width ~role:Net_signal
+      declare scope ~length ~packed ~variable:(decl.kind = Var) ~two_state ~rtl:decl.name ~width ~role:Net_signal
         ~comments:decl.comments ()
   | Param -> fail "parameter %s in a module body is not supported yet" decl.name
   | Local_param -> ()
@@ -328,7 +352,7 @@ let declare_items (scope : scope) (items : item list) : unit =
           ())
     items
 
-(* The identifier of a plain name, the only expression that a bit select may index. *)
+(* The identifier when an expression is a plain signal name. *)
 let plain_name (e : expr) : string option =
   match e with
   | Name name -> Some name
@@ -357,6 +381,9 @@ let mark_elements (scope : scope) (items : item list) : unit =
           | Some name ->
               let signal = find_signal scope name in
               if signal.sig_length <> None then fail "continuous array writes are not supported";
+              if signal.sig_packed = [] then fail "a packed select has no remaining dimension";
+              if List.length signal.sig_packed > 1 then
+                fail "continuous packed word writes are not supported";
               if signal.sig_width > 1 && not (Hashtbl.mem scope.sc_elements name) then begin
                 for bit = 0 to signal.sig_width - 1 do
                   let element = element_name signal bit in
@@ -377,7 +404,7 @@ let rec references (e : Ir.expr) : string list =
   | Ir.Ref name -> [ name ]
   | Ir.Index (name, index) -> name :: references index
   | Ir.Array values -> List.concat_map references values
-  | Ir.Unop (_, operand) -> references operand
+  | Ir.Unop (_, operand) | Ir.Truncate (_, operand) -> references operand
   | Ir.Binop (_, left, right) | Ir.Concat (left, right) -> references left @ references right
   | Ir.Mux (condition, when_true, when_false) ->
       references condition @ references when_true @ references when_false
@@ -429,6 +456,50 @@ let data_signal scope name =
   if List.mem name scope.sc_clocks then fail "clock %s cannot be used as data" name;
   find_signal scope name
 
+(* Packed arrays keep SV's least-significant word at index zero; unpacked arrays have no
+   aggregate integer view. Storage still uses Spade arrays so existing memory lowering is unchanged. *)
+let is_packed_array signal =
+  signal.sig_length <> None && List.length signal.sig_packed = 2
+
+let rec packed_shape scope = function
+  | Name name ->
+      let signal = data_signal scope name in
+      if signal.sig_length <> None && not (is_packed_array signal) then
+        fail "whole-array values are not supported: %s" name;
+      signal.sig_packed
+  | Index (Name name, _) when (data_signal scope name).sig_length <> None ->
+      let signal = data_signal scope name in
+      if is_packed_array signal then List.tl signal.sig_packed else signal.sig_packed
+  | Index (base, _) -> (
+      match packed_shape scope base with
+      | [] -> fail "a packed select has no remaining dimension"
+      | _ :: rest -> rest)
+  | Part _ -> fail "selects after a part select are not supported"
+  | Number _ | String_lit _ | Indexed _ | Unary _ | Binary _ | Conditional _
+  | Concat _ | Replicate _ | Cast _ | Call _ ->
+      fail "packed selects require a signal or another packed select"
+
+and part_bounds scope base high low =
+  let first = constant_index scope high in
+  let last = constant_index scope low in
+  match packed_shape scope base with
+  | [] -> fail "a packed select has no remaining dimension"
+  | count :: rest ->
+      if last < 0 || first < last || first >= count then
+        fail "part select [%d:%d] is outside a descending packed dimension of %d elements"
+          first last count;
+      (first, last, rest)
+
+let packed_slice value ty offset width =
+  let source_width = width_of_ty ty in
+  if offset = 0 && width = source_width then (value, ty)
+  else
+    let shifted = Ir.Binop (Ir.Shift_right, value, Ir.Lit (Ir.Uint source_width, offset)) in
+    if width = 1 then
+      let masked = Ir.Binop (Ir.Bit_and, shifted, Ir.Lit (Ir.Uint source_width, 1)) in
+      (Ir.Binop (Ir.Not_equal, masked, Ir.Lit (Ir.Uint source_width, 0)), Ir.Bool)
+    else (Ir.Truncate (width, shifted), Ir.Uint width)
+
 let rec lower (scope : scope) (e : expr) : Ir.expr * Ir.ty =
   match e with
   | Number text -> (
@@ -438,11 +509,20 @@ let rec lower (scope : scope) (e : expr) : Ir.expr * Ir.ty =
       | None -> fail "the literal %s needs a size, such as 4'd%d" text value.Const_eval.number)
   | String_lit text -> fail "the string %s is not supported" text
   | Name name -> reference scope name
-  | Index (base, index) -> (
-      match plain_name base with
-      | Some name -> bit_select scope name index
-      | None -> fail "only a plain name can be indexed")
-  | Part _ -> fail "part selects are not supported yet"
+  | Index (Name name, index) -> bit_select scope name index
+  | Index (base, index) -> packed_index scope base index
+  | Part (base, high, low) ->
+      let first, last, rest = part_bounds scope base high low in
+      (match base with
+      | Name name when Hashtbl.mem scope.sc_elements name ->
+          concatenate
+            (List.init (first - last + 1) (fun position ->
+                 bit_select scope name (Number (string_of_int (first - position)))))
+      | Name _ | Number _ | String_lit _ | Index _ | Part _ | Indexed _ | Unary _ | Binary _
+      | Conditional _ | Concat _ | Replicate _ | Cast _ | Call _ ->
+          let stride = List.fold_left ( * ) 1 rest in
+          let value, ty = lower scope base in
+          packed_slice value ty (last * stride) ((first - last + 1) * stride))
   | Indexed _ -> fail "indexed part selects are not supported yet"
   | Unary (operator, operand) -> unary scope operator operand
   | Binary (operator, left, right) -> binary scope operator left right
@@ -459,8 +539,17 @@ and reference (scope : scope) (name : string) : Ir.expr * Ir.ty =
   match Hashtbl.find_opt scope.sc_signals name with
   | Some _ ->
       let signal = data_signal scope name in
-      if signal.sig_length <> None then fail "whole-array values are not supported: %s" name;
-      (Ir.Ref signal.sig_spade, ty_of_width signal.sig_width)
+      (match signal.sig_length with
+      | Some length when is_packed_array signal ->
+          if length > 60 / signal.sig_width then
+            fail "a packed value wider than 60 bits is not supported yet";
+          concatenate
+            (List.init length (fun position ->
+                 (Ir.Index (signal.sig_spade,
+                    Ir.Lit (Ir.Uint (index_width length), length - position - 1)),
+                  ty_of_width signal.sig_width)))
+      | Some _ -> fail "whole-array values are not supported: %s" name
+      | None -> (Ir.Ref signal.sig_spade, ty_of_width signal.sig_width))
   | None -> (
       match constant_in scope.sc_ctx scope.sc_constants name with
       | None -> fail "%s is not declared" name
@@ -477,6 +566,8 @@ and bit_select (scope : scope) (name : string) (index : expr) : Ir.expr * Ir.ty 
   | Some length ->
       let index, _ = array_index scope name length index in
       (Ir.Index (signal.sig_spade, index), ty_of_width signal.sig_width)
+  | None when signal.sig_packed = [] -> fail "a packed select has no remaining dimension"
+  | None when List.length signal.sig_packed > 1 -> packed_index scope (Name name) index
   | None ->
       let bit = constant_index scope index in
       if bit < 0 || bit >= signal.sig_width then
@@ -488,6 +579,17 @@ and bit_select (scope : scope) (name : string) (index : expr) : Ir.expr * Ir.ty 
         let shifted = Ir.Binop (Ir.Shift_right, Ir.Ref signal.sig_spade, Ir.Lit (Ir.Uint width, bit)) in
         let masked = Ir.Binop (Ir.Bit_and, shifted, Ir.Lit (Ir.Uint width, 1)) in
         (Ir.Binop (Ir.Not_equal, masked, Ir.Lit (Ir.Uint width, 0)), Ir.Bool)
+
+and packed_index scope base index =
+  let position = constant_index scope index in
+  match packed_shape scope base with
+  | [] -> fail "a packed select has no remaining dimension"
+  | count :: rest ->
+      if position < 0 || position >= count then
+        fail "index %d is outside a packed dimension of %d elements" position count;
+      let stride = List.fold_left ( * ) 1 rest in
+      let value, ty = lower scope base in
+      packed_slice value ty (position * stride) stride
 
 and array_index scope name length index =
   let width = index_width length in
@@ -1031,6 +1133,7 @@ let inline_aliases (outputs : string list) (body : Ir.stmt list) : Ir.stmt list 
     | Ir.Lit _ -> e
     | Ir.Ref name -> Ir.Ref (match Hashtbl.find_opt aliases name with Some source -> source | None -> name)
     | Ir.Unop (operator, operand) -> Ir.Unop (operator, substitute operand)
+    | Ir.Truncate (width, value) -> Ir.Truncate (width, substitute value)
     | Ir.Binop (operator, left, right) -> Ir.Binop (operator, substitute left, substitute right)
     | Ir.Mux (condition, when_true, when_false) ->
         Ir.Mux (substitute condition, substitute when_true, substitute when_false)
@@ -1048,7 +1151,8 @@ let inline_aliases (outputs : string list) (body : Ir.stmt list) : Ir.stmt list 
               Hashtbl.replace aliases def.Ir.let_name source;
               carried := !carried @ def.Ir.let_comments;
               None
-          | Ir.Lit _ | Ir.Ref _ | Ir.Unop _ | Ir.Binop _ | Ir.Mux _ | Ir.Concat _ | Ir.Index _ | Ir.Array _ ->
+          | Ir.Lit _ | Ir.Ref _ | Ir.Unop _ | Ir.Binop _ | Ir.Mux _ | Ir.Concat _ | Ir.Truncate _
+          | Ir.Index _ | Ir.Array _ ->
               Some
                 (Ir.Let { def with Ir.let_comments = keep def.Ir.let_comments; let_value = value }))
       | Ir.Reg def ->

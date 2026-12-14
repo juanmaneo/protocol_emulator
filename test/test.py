@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 # SPDX-License-Identifier: Apache-2.0
 
-# Runs every examples/*.hex and test/programs/*.hex on the Tiny Tapeout
-# wrapper, with the four input patterns, and checks it against the Rust
-# CLI, the reference model. The wrapper is one 32-bit brick, so the CLI
-# runs with `--brick`.
+# Classifies every examples/*.hex and test/programs/*.hex.
+# Self-contained programs run on the wrapper with four input patterns.
+# The Rust CLI is the reference. The wrapper is one 32-bit brick, so
+# the CLI runs with `--brick`.
 #
 # A program without LD or ST is checked cycle by cycle. The CLI prints
 # `cycle pc pins_out` per cycle and stops at a trap with exit status 1.
@@ -16,15 +16,19 @@
 # lists the full events derived from each program and the brick's
 # shared-SRAM map. The test fails if any Rust load, store, output or
 # trap differs, or if a memory program is added or dropped without an
-# entry. scripts/sv_check.sh checks load/store events on the bare CPU.
+# entry or an explicit prerequisite category. scripts/sv_check.sh checks
+# load/store events on the bare CPU.
 #
-# The test builds the CLI with `cargo build --locked`, so the CI job
-# needs only a Rust toolchain.
+# QDF_PROGRAMS need initialized SRAM or a live feeder, neither supplied
+# by this wrapper loader. Their dedicated Rust suites verify the actual
+# packets, including the preloaded real-Brick RTL test (iverilog/vvp).
+# The CLI and dedicated tests build with locked Cargo dependencies.
 
 import os
 import shutil
 import subprocess  # ruff: ignore[suspicious-subprocess-import] -- argv only
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import cast
 
@@ -102,6 +106,19 @@ MEMORY_PROGRAMS: dict[str, tuple[str, ...]] = {
 }
 
 
+class Prerequisite(Enum):
+    SRAM_PRELOAD = "SRAM preload prepared from the .mem sidecar"
+    LIVE_FEEDER = "live SRAM mailbox refills and request handshake"
+
+
+QDF_PROGRAMS = {
+    "qdf_1001.hex": Prerequisite.SRAM_PRELOAD,
+    "qdf_1002.hex": Prerequisite.SRAM_PRELOAD,
+    "qdf_1003.hex": Prerequisite.SRAM_PRELOAD,
+    "qdf_stream.hex": Prerequisite.LIVE_FEEDER,
+}
+
+
 @dataclass(frozen=True)
 class Ports:
     # cocotb types every child of a HierarchyObject as a generic
@@ -159,6 +176,70 @@ def has_memory_op(words: list[int]) -> bool:
 
 def program_files() -> list[Path]:
     return sorted([*EXAMPLES.glob("*.hex"), *PROGRAMS.glob("*.hex")])
+
+
+def memory_programs() -> dict[str, Path]:
+    """Require exactly one verified category per memory program."""
+    memory: dict[str, Path] = {}
+    for hex_path in program_files():
+        if has_memory_op(load_listing(hex_path)):
+            assert hex_path.name not in memory, (
+                f"duplicate memory program {hex_path.name}: "
+                f"{memory[hex_path.name]} and {hex_path}"
+            )
+            memory[hex_path.name] = hex_path
+    assert MEMORY_PROGRAMS.keys().isdisjoint(QDF_PROGRAMS), (
+        "memory event fixtures and prerequisite categories must be disjoint"
+    )
+    expected = MEMORY_PROGRAMS.keys() | QDF_PROGRAMS.keys()
+    assert memory.keys() == expected, (
+        "memory fixture inventory differs: "
+        f"unclassified {sorted(memory.keys() - expected)}; "
+        f"missing {sorted(expected - memory.keys())}"
+    )
+    for name, prerequisite in QDF_PROGRAMS.items():
+        qdf_path = memory[name]
+        assert qdf_path == EXAMPLES / name, (
+            f"{name}: prerequisite coverage requires the canonical example"
+        )
+        if prerequisite is Prerequisite.SRAM_PRELOAD:
+            assert qdf_path.with_suffix(".mem").is_file(), (
+                f"{name}: missing SRAM preload sidecar"
+            )
+    return memory
+
+
+def check_qdf_programs() -> str:
+    """Test packets and timing with real preloads and a live feeder."""
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        raise FileNotFoundError("cargo")
+    # The ignored test is the real-Brick RTL run, not optional here.
+    # The fixed argument list runs Cargo without a shell.
+    run = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
+        [
+            cargo,
+            "test",
+            "--locked",
+            "--quiet",
+            "-p",
+            "protocol_emulator",
+            "--test",
+            "qdf_preloaded",
+            "--test",
+            "qdf_firmware",
+            "--",
+            "--include-ignored",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 0, (
+        f"QDF prerequisite tests failed:\n{run.stdout}\n{run.stderr}"
+    )
+    return run.stdout
 
 
 def rust_trace(hex_path: Path, pins: str) -> tuple[list[str], bool]:
@@ -384,19 +465,25 @@ async def examples_match_rust_model(dut: HierarchyObject) -> None:
 
 @cocotb.test()
 async def memory_programs_match_rust_events(dut: HierarchyObject) -> None:
+    memory = memory_programs()
     build_rust_cli()
     assert RUST_CLI.exists(), f"cargo build did not produce {RUST_CLI}"
     ports = Ports.of(dut)
     Clock(ports.clk, 10, unit="ns").start()
 
-    memory: dict[str, Path] = {}
-    for hex_path in program_files():
-        if has_memory_op(load_listing(hex_path)):
-            memory[hex_path.name] = hex_path
-    assert set(memory) == set(MEMORY_PROGRAMS), (
-        f"memory programs {sorted(memory)} do not match MEMORY_PROGRAMS "
-        f"{sorted(MEMORY_PROGRAMS)}"
-    )
-    for name in sorted(memory):
+    for name in sorted(MEMORY_PROGRAMS):
         for pins in PINS:
             await check_events(ports, memory[name], pins)
+
+
+@cocotb.test()
+# ruff: ignore[unused-async] -- cocotb requires an async test entry point.
+async def prerequisite_programs_match_qdf_tests(
+    dut: HierarchyObject,
+) -> None:
+    memory = memory_programs()
+    for name, prerequisite in QDF_PROGRAMS.items():
+        cocotb.log.info(
+            f"{memory[name]}: dedicated QDF tests ({prerequisite.value})"
+        )
+    cocotb.log.info(check_qdf_programs())

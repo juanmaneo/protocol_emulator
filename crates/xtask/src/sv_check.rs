@@ -16,6 +16,17 @@ const WARNINGS: &[&str] = &["warning", "sorry"];
 const STUB: &str = "target/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv";
 const PDK: &str = "target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog";
 
+// These exact examples cannot run from zeroed SRAM with constant input pins.
+const QDF_PROGRAMS: [(&str, &str); 4] = [
+    ("qdf_1001.hex", "SRAM preload prepared from qdf_1001.mem"),
+    ("qdf_1002.hex", "SRAM preload prepared from qdf_1002.mem"),
+    ("qdf_1003.hex", "SRAM preload prepared from qdf_1003.mem"),
+    (
+        "qdf_stream.hex",
+        "live SRAM mailbox refills and request handshake",
+    ),
+];
+
 struct Check<'a> {
     root: &'a Path,
     work: &'a Path,
@@ -422,6 +433,7 @@ struct Results {
     runs: usize,
     failures: usize,
     event_programs: usize,
+    prerequisite_programs: usize,
 }
 
 impl Results {
@@ -431,6 +443,34 @@ impl Results {
         let stderr = compare(&format!("{label} stderr"), expected.1, &actual.stderr);
         self.failures += usize::from(!(stdout && stderr));
     }
+}
+
+fn qdf_checks(check: &Check<'_>) -> Result<()> {
+    for (name, prerequisite) in QDF_PROGRAMS {
+        let path = check.root.join("examples").join(name);
+        fs::metadata(&path).with_context(|| format!("required QDF example {}", path.display()))?;
+        println!("{}: dedicated QDF tests ({prerequisite})", path.display());
+    }
+    // Include the opt-in real-Brick RTL test; generic benches cannot preload or feed QDF.
+    clean(
+        Command::new("cargo")
+            .current_dir(check.root)
+            .args(["test", "--locked", "--quiet", "--target-dir"])
+            .arg(check.root.join("target"))
+            .args([
+                "-p",
+                "protocol_emulator",
+                "--test",
+                "qdf_preloaded",
+                "--test",
+                "qdf_firmware",
+                "--",
+                "--include-ignored",
+            ]),
+        WARNINGS,
+        true,
+    )?;
+    Ok(())
 }
 
 fn examples(
@@ -444,6 +484,7 @@ fn examples(
     if hexes.is_empty() {
         return Err(Error::NoExamples);
     }
+    qdf_checks(check)?;
     let padded = check.work.join("prog.hex");
     for hex in hexes {
         let text = fs::read_to_string(&hex)?;
@@ -451,6 +492,13 @@ fn examples(
             &padded,
             padded_listing(&text).with_context(|| format!("read listing {}", hex.display()))?,
         )?;
+        if QDF_PROGRAMS
+            .iter()
+            .any(|(name, _)| hex.file_name().is_some_and(|file| file == *name))
+        {
+            results.prerequisite_programs += 1;
+            continue;
+        }
         let memory = crate::diff_traces::has_memory_op(&text)?;
         results.event_programs += usize::from(memory);
         for pins in ["00", "02", "A5", "FF"] {
@@ -625,12 +673,13 @@ pub(crate) fn run(root: &Path, cycles: &str) -> Result<()> {
         runs,
         failures,
         event_programs,
+        prerequisite_programs,
     } = results;
     if failures != 0 {
         return Err(Error::SimulationMismatch { failures, runs });
     }
     println!(
-        "lint, synthesis and simulation warning-free; all {runs} core, 32-bit CPU, brick, wrapper and eTPU runs match Rust ({cycles} cycles; {event_programs} programs with LD/ST compared by events)"
+        "lint, synthesis and simulation warning-free; all {runs} core, 32-bit CPU, brick, wrapper and eTPU runs match Rust ({cycles} cycles; {event_programs} self-contained programs with LD/ST compared by events); {prerequisite_programs} QDF programs verified by preloaded Brick RTL and streaming Brick-model suites"
     );
     Ok(())
 }

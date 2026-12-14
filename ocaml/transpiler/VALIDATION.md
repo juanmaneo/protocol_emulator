@@ -326,20 +326,96 @@ The public ALU runner now uses the shared `tb_alu.sv` entrypoint, which instanti
 interface and checks **4,096** exhaustive function/operand/carry combinations, independent
 expected results and carry reconstruction. See [the leaf tests](../../spade/test/README.md).
 
-All three checked-in leaves compile together and lint warning-free through `hdl-check`.
-Retained memory evidence is **21 seeded runs / 330,000 random cycles**, plus directed
-checks, from `cargo xtask test-spade-memory`; it does not establish CPU integration.
+All three checked-in leaves regenerate byte-identically and compile together with real
+Spade in the final-source review. They pass warning-fatal Yosys synthesis, `check -assert`
+and Verilator `-Wall` on Yosys-regenerated netlists
+([`leaf-netlists.log`](../../target/spade-packed-final-review-20261214-sol-v1/results-v2/leaf-netlists.log)).
+The same rerun passes the **4,096 ALU cases** and **21 seeded memory runs / 330,000 random
+cycles**, plus directed checks, with seeds 1, 42 and 999. The exact commands and results are
+in [`leaf-regressions.log`](../../target/spade-packed-final-review-20261214-sol-v1/results-v2/leaf-regressions.log).
+This does not establish CPU integration.
 
-All 25 RTL inputs parse, but fresh target-first Spade probes still fail lowering
-(`accepted-spade-probes.log`):
+### Packed-view support and review-fix evidence
 
-| Target | First reported lowering blocker |
-| --- | --- |
-| `pe_nibble` | `multi-dimensional packed types are not supported yet` |
-| `pe_instruction_memory` | `this expression is not a constant integer` |
-| `protocol_emulator` | `array regs must be an uninitialised variable` |
-| `pe_cpu32` | `parameter overrides on protocol_emulator are not supported yet` |
-| `br_brick` | `multi-dimensional packed types are not supported yet` |
+The backend now supports up to two zero-based descending packed dimensions on ports
+and wire aliases, with a maximum flattened width of 60 bits. Internal packed register
+banks retain word-array storage; whole-value views concatenate highest-index words
+first. Constant packed selects and trailing constant part selects also work after
+supported array-word reads, including `words[address][3:1]`. True unpacked arrays are
+not aggregate integers. See [the supported subset](README.md#spade-packed-views).
+
+The two review fixes preserve checked slice widths with explicit Spade result types
+(`trunc::<_, uint<N>>`) inside concatenations, comparisons and replications, and distinguish
+unranged scalars from explicit `[0:0]` vectors. Scalar bit/part selections, including
+nested selections on scalar-array words, fail with typed elaboration errors; explicit
+one-bit vectors remain selectable. Bounds, widths and driver checks remain enforced.
+
+The completed final-source review run is retained in
+[`validation.log`](../../target/spade-packed-final-review-20261214-sol-v1/results-v2/validation.log).
+It rebuilt the public CLI from a read-only source snapshot in a detached, network-disabled
+container limited to two CPUs and 4 GiB, without a job timeout; the container exited zero.
+[Tool metadata](../../target/spade-packed-final-review-20261214-sol-v1/results-v2/tool-versions.log)
+records Spade 0.21.0 at revision `423b451b`, Icarus 13.0, Yosys 0.52 and Verilator 5.032.
+The run establishes:
+
+- All three public-API OCaml test suites pass. The public CLI emits the packed-view,
+  packed-port and scalar-rank fixtures, and **real Spade 0.21 compilation succeeds**.
+  All six original valid review repros also compile, including selected-slice concat,
+  comparison and replication. The three original illegal scalar repros reject; the
+  expanded gate checks six scalar-selection failures against both the CLI and Icarus.
+- **5,513 co-simulation checks** pass, including 4,096 known-valued packed/shift cases,
+  256 X/Z data cases and 384 writes compared with unchanged canonical `pe_nibble` RTL
+  through its public register view. This translates a bounded projection of canonical
+  declarations and shift wiring, **not the full nibble**. A word alias is used only in
+  the native projection to accommodate Icarus's nested packed-select limitation.
+- Untouched Spade-generated HDL passes Icarus compilation/simulation and warning-fatal
+  Yosys synthesis and `check -assert`. Verilator `-Wall` passes on **Yosys-regenerated
+  netlists** after `clean -purge; splitnets -ports`, not on raw Spade output. No generated
+  HDL is hand-edited and no diagnostic is suppressed.
+- All three existing leaves regenerate byte-identically. A retranslated/recompiled
+  reversed-register-order mutation fails the independent assertion as intended; its
+  logged `FATAL` is expected rejection evidence, not a failed acceptance run.
+
+Controls and indices remain known-valued. The X/Z cases exercise **data only**; they
+establish neither general unknown-control/address equivalence nor preservation of
+single-bit Z through Boolean lowering.
+
+Scoped Python compilation, Ruff format/lint and strict mypy also pass
+([`python-checks.log`](../../target/spade-packed-final-review-20261214-sol-v1/results/python-checks.log));
+the focused log records warning-fatal Verilator lint of both authored design fixtures.
+The [input snapshot hashes](../../target/spade-packed-final-review-20261214-sol-v1/verified-inputs.sha256)
+and [final handoff hashes](../../target/spade-packed-final-review-20261214-sol-v1/verified-sources.sha256)
+are retained separately. Earlier evidence under `target/spade-packed-reviewfix-20261214-sol/`
+was not overwritten.
+
+With the tools installed, reproduce the focused gate from the repository root with:
+
+```sh
+(cd ocaml && DUNE_BUILD_DIR=../target/dune-packed dune build ./transpiler)
+python3 spade/test/check_packed_views.py \
+  --transpiler target/dune-packed/default/transpiler/bin/main.exe
+```
+
+The separate retained [GNU report](../../target/validation-20261214-current-gnu-v2/validation-report.md)
+records **763 passing Rust tests** and includes both functional review fixes. That broad
+run was not repeated for this review and did not repeat dedicated Spade long co-simulation;
+the fresh focused logs above establish the packed-view and leaf counts.
+
+### Current first lowering blockers
+
+Parsing is not full lowering. The final-source review reprobed canonical `pe_nibble`
+and confirmed it still reaches generate lowering. The other four rows retain the earlier
+packed-increment observations in `target/spade-packed-20261214-sol/final-probes/`;
+they were **not rerun by the final-source review**. These update the pre-packed-view
+`accepted-spade-probes.log` observations; they do not establish full target support.
+
+| Target | First reported lowering blocker | Evidence |
+| --- | --- | --- |
+| `pe_nibble` | `generate blocks other than clocked for loops are not supported` | Final-source `results-v2/validation.log` |
+| `pe_instruction_memory` | `this expression is not a constant integer` | Retained `final-probes/pe_instruction_memory.log` |
+| `protocol_emulator` | `a packed value wider than 60 bits is not supported yet` | Retained `final-probes/protocol_emulator.log` |
+| `pe_cpu32` | `parameter overrides on protocol_emulator are not supported yet` | Retained `final-probes/pe_cpu32.log` |
+| `br_brick` | `parameter overrides on pe_cpu32 are not supported yet` | Retained `final-probes/br_brick.log` |
 
 Reproduce after the Dune build, in the private snapshot:
 
@@ -373,12 +449,13 @@ for name in (
     assert result.returncode == 1
 ```
 
-Removing the first error is insufficient: `lib/elab.ml` also rejects sequential child
-instances, general `always_comb`, part/indexed selects, procedural cases/loops, most
-generate structures and runtime operators beyond its small IR. The existing Spade tests
-cover these semantic boundaries. CPU state, register arrays and prefix networks require
-several together; a brick additionally needs SRAM/eFPGA/eTPU composition. No speculative
-or nominally complete translation was added.
+Removing the first error is insufficient: `lib/elab.ml` still rejects sequential child
+instances, general `always_comb`, indexed part selects, selects after a part select,
+continuous packed-word writes, procedural cases/loops, most generate structures and
+runtime operators beyond its small IR. Constant/trailing part selects supported above
+are no longer a blanket blocker. The existing Spade tests cover these semantic boundaries.
+CPU state, register arrays and prefix networks require several together; a brick additionally
+needs SRAM/eFPGA/eTPU composition. No full nibble/CPU/brick translation is claimed.
 
 ## Arty target-brick synthesis and hardware: retained evidence only
 
@@ -431,8 +508,8 @@ docker exec models-hdl-generator-20261214 cat /work/logs/accepted-authored-grid-
 docker exec models-hdl-generator-20261214 cat /work/logs/final-sv-fast.done
 docker exec models-hdl-generator-20261214 cat /work/logs/final-sv-full.done
 # Completed containers retain their files; docker exec requires a running container.
-# Copy logs into the permitted Models/HDL subtree:
-docker cp models-hdl-generator-20261214:/work/logs ocaml/transpiler/models-hdl-logs
+# Retain temporary logs outside the source tree:
+docker cp models-hdl-generator-20261214:/work/logs target/models-hdl-logs
 ```
 
 `canonical-generation.done` records generation, the two formatting passes, format checking,
@@ -441,8 +518,10 @@ and simulation and formatted-brick synthesis. The final public command statuses 
 `isolated-public.done`; the separate `isolated-public-complete.done` is written only after
 restoring the intentionally mutated private source and completing the last public run.
 Nonzero stale-source/format probes in the first marker are expected rejection checks,
-not passing invocations. `canonical-workspace-tests.done`, if present, records the optional
-full-workspace command; absence of that marker does not mean success.
+not passing invocations. `canonical-workspace-tests.done` records exit **101**: the optional
+full-workspace run built its pinned Verilator, but all six `hw_marlin` eTPU tests failed to load
+the generated model with `Dynamic loading not supported` under the musl target. This is not a
+passing workspace result; the native GNU-target check is separate.
 
 The retained container's `final-supplement-validation.done` records all 12 warning-fatal
 CPU/eTPU lint/synthesis results. Both `final-sv-fast.done` and `final-sv-full.done` are zero;

@@ -65,6 +65,55 @@ The measured suite passes **21 seeded runs, 330,000 random cycles**, plus direct
 Sizes are varied by changing parameter defaults in private RTL copies. Every simulation
 must exit cleanly and print its `PASS:` line; the suite ends with `PASS: Spade memory suite`.
 
+## Packed nibble views
+
+`check_packed_views.py` exercises the packed-view lowering through the public transpiler
+CLI. It does **not** translate the full nibble. The gate extracts the register/view
+declarations and four shift-wire initializers from canonical `pe_nibble.sv`, adds a
+bounded word-write process in scratch, and translates that projection. The unchanged
+real nibble is also simulated: writes traverse its two writeback stages and its public
+`reg_view` is compared without hierarchical access or production test hooks.
+
+With Spade 0.21, Icarus, Verilator, Yosys and OCaml/Dune installed, run from the repository
+root (no Rust build or additional Python packages are required):
+
+```sh
+(cd ocaml && DUNE_BUILD_DIR=../target/dune-packed dune build ./transpiler)
+python3 spade/test/check_packed_views.py \
+  --transpiler target/dune-packed/default/transpiler/bin/main.exe
+```
+
+Use `--spade PATH` to choose the compiler. By default each run retains its artifacts in
+a new `target/spade-packed-*` directory; `--work PATH` selects a new explicit directory.
+The gate requires:
+
+- All three existing leaves to regenerate byte-identically, and the full canonical
+  nibble to reach the next explicit rejection: unsupported generate lowering.
+- **5,513** comparisons covering 4,096 known-valued shift/link combinations, 256 X/Z
+  data cases, and 384 writes checked against the real nibble. Packed ports, nested word
+  slices, asynchronous reads, initial unknown storage, holds, and the 60-bit boundary
+  have native RTL and independent flattened expectations. The compiled fixture also
+  covers selected slices in concatenations, equality comparisons and replications,
+  plus explicit one-bit vectors and scalar/vector array words.
+- Six invalid scalar-select cases must fail precisely through the public CLI and
+  also fail native Icarus elaboration. Explicit `[0:0]` vectors remain selectable.
+- The original Spade-generated SystemVerilog to compile and simulate without Icarus
+  diagnostics, and to pass warning-fatal Yosys synthesis and `check -assert`.
+- The Yosys-regenerated, bit-split netlists to pass warning-fatal Verilator `-Wall` lint.
+  Synthesis removes Spade's unused debug aliases; `splitnets -ports` exposes bit-level
+  dependencies rather than false packed-output feedback paths. Generated HDL is never
+  hand-edited and no diagnostic is suppressed. This is a netlist lint gate, not a claim
+  that raw Spade output is warning-free under Verilator.
+- A source-level reversed-register-order mutation, retranslated and recompiled, to fail
+  the independent word-order assertion.
+
+`spade_packed_ports.sv`, `spade_packed_rank.sv` and `tb_spade_packed_views.sv` are the
+authored fixtures and bench.
+Only the native projection uses a word alias before a variable-indexed packed-word
+slice, which Icarus cannot elaborate directly; the translated input retains the nested
+select. Controls and indices stay known-valued. X/Z data checks do not establish unknown
+control/address behavior or preservation of one-bit Z through Boolean operations.
+
 ## Limits
 
 These benches do not cover a Spade CPU, the instruction-memory hierarchy or the brick.

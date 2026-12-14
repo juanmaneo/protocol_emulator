@@ -40,6 +40,9 @@ let rec expr_text (e : Ir.expr) : string =
       Printf.sprintf "(if %s { %s } else { %s })" (expr_text condition) (expr_text when_true)
         (expr_text when_false)
   | Ir.Concat (high, low) -> Printf.sprintf "concat(%s, %s)" (expr_text high) (expr_text low)
+  | Ir.Truncate (width, value) ->
+      (* Concat and comparison contexts cannot infer each operand's truncated width. *)
+      Printf.sprintf "trunc::<_, uint<%d>>(%s)" width (expr_text value)
 
 (* One source comment as // lines. A block comment keeps its line breaks. *)
 let comment_lines (comment : string) : string list =

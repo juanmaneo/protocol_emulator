@@ -124,6 +124,10 @@ fn sv_check_tools(root: &Scratch) {
     }
     root.write("examples/demo.hex", "1234 # comment\n\nabcd E000\n")
         .expect("hex listing");
+    for name in ["qdf_1001", "qdf_1002", "qdf_1003", "qdf_stream"] {
+        root.write(&format!("examples/{name}.hex"), "F000\n")
+            .expect("prerequisite-dependent listing");
+    }
     root.write("crates/etpu/tests/vectors/demo.ops", "vector\n")
         .expect("eTPU vector");
     root.write("crates/etpu/tests/vectors/acc24/demo.ops", "vector\n")
@@ -148,6 +152,7 @@ fn sv_check_tools(root: &Scratch) {
         "vvp",
         r#"
         binary=$2
+        printf '%s\n' "$*" >> "$XTASK_TEST_ROOT/simulator.log"
         hex=
         self_test=
         for argument do
@@ -171,7 +176,13 @@ fn sv_check_tools(root: &Scratch) {
             echo PASS
             exit 0
         fi
+        case "$binary" in
+            *events.vvp) printf 'ld 00 00000000\nPASS\n'; exit 0;;
+        esac
         test "$(wc -l < "$hex")" -eq 64
+        if [ "$(sed -n '1p' "$hex")" = F000 ]; then
+            case "$binary" in *tt.vvp) exit 0;; *) exit 5;; esac
+        fi
         test "$(sed -n '1p' "$hex")" = 1234
         test "$(sed -n '2p' "$hex")" = ABCD
         test "$(sed -n '3p' "$hex")" = E000
@@ -185,12 +196,25 @@ fn sv_check_tools(root: &Scratch) {
         root,
         "cargo",
         r#"
+        printf '%s\n' "$*" >> "$XTASK_TEST_ROOT/cargo.log"
+        if [ "$1" = test ]; then
+            test "$*" = "test --locked --quiet --target-dir $XTASK_TEST_ROOT/target -p protocol_emulator --test qdf_preloaded --test qdf_firmware -- --include-ignored"
+            case "$TEST_MODE" in
+                qdf-failure) echo 'QDF packet mismatch' >&2; exit 1;;
+                qdf-warning) echo 'warning: QDF fixture';;
+            esac
+            exit 0
+        fi
         test "$1" = build
         bin="$XTASK_TEST_ROOT/target/x86_64-unknown-linux-musl/debug"
         mkdir -p "$bin"
         cat > "$bin/protocol_emulator" <<'EOF'
 #!/bin/sh
-printf '0 0 0\n'
+printf '%s\n' "$*" >> "$XTASK_TEST_ROOT/model.log"
+case "$*" in
+    *--events*) printf 'ld 00 00000000\n';;
+    *) printf '0 0 0\n';;
+esac
 EOF
         cat > "$bin/etpu" <<'EOF'
 #!/bin/sh
@@ -455,6 +479,119 @@ fn sv_check_uses_public_task_to_pad_listings_and_require_an_exact_pass_line() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn sv_check_delegates_all_four_exact_qdf_programs_to_prerequisite_suites() {
+    let root = Scratch::new("sv-check-qdf").expect("create repository");
+    sv_check_tools(&root);
+
+    let output = invoke(&root, "sv-check", "ok");
+    assert!(
+        output.status.success(),
+        "QDF prerequisite coverage must pass: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("4 QDF programs verified"),
+        "QDF runs must not be counted as generic comparisons: {stdout}"
+    );
+    let cargo = fs::read_to_string(root.root().join("cargo.log")).expect("Cargo invocations");
+    assert_eq!(
+        cargo
+            .lines()
+            .filter(|line| line.starts_with("test "))
+            .count(),
+        1,
+        "the prerequisite suites must run exactly once"
+    );
+    let model = fs::read_to_string(root.root().join("model.log")).expect("model invocations");
+    let simulator =
+        fs::read_to_string(root.root().join("simulator.log")).expect("simulator invocations");
+    for name in ["qdf_1001", "qdf_1002", "qdf_1003", "qdf_stream"] {
+        assert!(
+            stdout.contains(name),
+            "missing prerequisite report for {name}"
+        );
+        assert!(
+            !model.contains(name) && !simulator.contains(name),
+            "{name} must not run without its preload or live feeder"
+        );
+    }
+}
+
+#[test]
+fn sv_check_does_not_exempt_other_programs_with_a_qdf_prefix() {
+    let root = Scratch::new("sv-check-qdf-prefix").expect("create repository");
+    sv_check_tools(&root);
+    root.write("examples/qdf_future.hex", "F000\n")
+        .expect("additional memory program");
+
+    let output = invoke(&root, "sv-check", "ok");
+    assert!(
+        output.status.success(),
+        "the additional memory program must receive event comparisons: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let model = fs::read_to_string(root.root().join("model.log")).expect("model invocations");
+    let invocations = model
+        .lines()
+        .filter(|line| line.contains("qdf_future.hex"))
+        .collect::<Vec<_>>();
+    assert_eq!(invocations.len(), 4, "all four input patterns must run");
+    assert!(
+        invocations.iter().all(|line| line.contains("--events")),
+        "an unregistered memory program must not be silently skipped"
+    );
+}
+
+#[test]
+fn sv_check_requires_every_registered_qdf_example() {
+    let root = Scratch::new("sv-check-qdf-missing").expect("create repository");
+    sv_check_tools(&root);
+    fs::rename(
+        root.root().join("examples/qdf_1002.hex"),
+        root.root().join("examples/qdf_1002.disabled"),
+    )
+    .expect("hide required example");
+
+    let output = invoke(&root, "sv-check", "ok");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "a missing QDF example must fail");
+    assert!(
+        stderr.contains("required QDF example") && stderr.contains("qdf_1002.hex"),
+        "the missing prerequisite fixture must be named: {stderr}"
+    );
+}
+
+#[test]
+fn sv_check_propagates_prerequisite_test_failures() {
+    let root = Scratch::new("sv-check-qdf-failure").expect("create repository");
+    sv_check_tools(&root);
+
+    let output = invoke(&root, "sv-check", "qdf-failure");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "a QDF test failure must fail sv-check"
+    );
+    assert!(stderr.contains("QDF packet mismatch"), "{stderr}");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("runs match Rust"),
+        "sv-check must not report success after prerequisite tests fail"
+    );
+}
+
+#[test]
+fn sv_check_rejects_warnings_from_prerequisite_tests() {
+    let root = Scratch::new("sv-check-qdf-warning").expect("create repository");
+    sv_check_tools(&root);
+
+    let output = invoke(&root, "sv-check", "qdf-warning");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "QDF warnings must fail sv-check");
+    assert!(stderr.contains("emitted a warning"), "{stderr}");
 }
 
 #[test]
