@@ -29,14 +29,19 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use crate::error::Context;
+pub use backtrace_archive::BuildError as BacktraceError;
+pub use error::{Error, Result};
+pub use lint_stubs::GenerateError as LintStubError;
 use protocol_emulator::asm::{Assembled, assemble};
 use protocol_emulator::isa::{IMEM_WORDS, NOP_WORD};
+pub use usb_fs::UsbFsDataError;
 
 mod backtrace_archive;
 mod benchmark;
 mod compiler_matrix;
 pub mod diff_traces;
+mod error;
 mod fpga;
 mod hdl_check;
 mod hdl_tests;
@@ -218,13 +223,14 @@ impl Task {
     }
 
     /// Runs the task on the repository at `root`.
+    ///
+    /// # Errors
+    /// Returns a typed validation, filesystem, compiler, or command failure for the selected task.
     pub fn run(&self, root: &Path) -> Result<()> {
         match self {
             Self::Coverage => coverage(root),
             Self::Examples(names) => examples(root, names),
-            Self::UsbFsData(arguments) => {
-                usb_fs::run(arguments).context("USB Full-Speed data packet generation failed")
-            }
+            Self::UsbFsData(arguments) => usb_fs::run(arguments).map_err(Error::UsbFs),
             Self::Fpga => fpga(root),
             Self::Cleanup => cleanup(root),
             Self::DiffTraces(cycles) => diff_traces::run(root, cycles),
@@ -236,10 +242,10 @@ impl Task {
             Self::FpgaLoad(arguments) => fpga::load_program::run(arguments),
             Self::Benchmark(cycles) => benchmark::run_benchmark(root, cycles),
             Self::LibreLane(options) => librelane_bot::Request::parse(options)
-                .context("invalid LibreLane request")?
+                .map_err(Error::LibreLaneRequest)?
                 .run(root)
-                .context("LibreLane run failed"),
-            Self::LintStubs => lint_stubs::generate(root).context("lint stub generation failed"),
+                .map_err(Error::LibreLaneRun),
+            Self::LintStubs => lint_stubs::generate(root).map_err(Error::LintStubs),
             Self::HdlCheck => hdl_check::run(root),
             Self::TestSpadeAlu => hdl_tests::spade_alu(root),
             Self::TestSpadeMemory => hdl_tests::spade_memory(root),
@@ -247,8 +253,11 @@ impl Task {
             Self::TestVerylChecks => hdl_tests::veryl_checks(root),
             Self::CompilerMatrix(rows) => compiler_matrix::matrix(root, rows),
             Self::Systemc(action) => {
-                let action = systemc::parse_action(action).context("invalid SystemC action")?;
-                systemc::run(root, action)
+                let selected =
+                    systemc::parse_action(action).ok_or_else(|| Error::SystemcAction {
+                        action: action.clone(),
+                    })?;
+                systemc::run(root, selected)
             }
             Self::TtPrecheck(stage) => tt_precheck::run(root, *stage),
             Self::SvCheck(cycles) => sv_check::run(root, cycles),
@@ -262,11 +271,14 @@ impl Task {
 
 /// Returns the repository root. xtask sits two directories below it, in `crates/`, so the root
 /// comes from the manifest and not from the working directory.
+///
+/// # Errors
+/// Returns [`Error::WorkspaceLayout`] if the manifest does not have the expected parents.
 pub fn workspace_root() -> Result<&'static Path> {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .and_then(Path::parent)
-        .context("xtask is a workspace member under crates/, so its manifest has two parents")
+        .ok_or(Error::WorkspaceLayout)
 }
 
 /// Plans the two cargo-llvm-cov runs of the coverage task, in order: the measured run, which
@@ -274,9 +286,14 @@ pub fn workspace_root() -> Result<&'static Path> {
 /// package. The measured run leaves the other workspace packages out of the report with
 /// `--exclude-from-report`, because the covered crate depends on some of them. The plan is computed
 /// without running cargo, so a test can check it.
+///
+/// # Errors
+/// Returns a typed error for an unreadable or invalid package manifest or a non-UTF-8 report path.
 pub fn coverage_plan(root: &Path) -> Result<[Vec<String>; 2]> {
     let lcov = lcov_path(root);
-    let lcov = lcov.to_str().context("report path is not valid UTF-8")?;
+    let lcov = lcov
+        .to_str()
+        .ok_or_else(|| Error::ReportPathEncoding { path: lcov.clone() })?;
     let mut measure = owned(&["llvm-cov", "--package", COVERED_PACKAGE, "--all-targets"]);
     for other in other_packages(root)? {
         measure.push("--exclude-from-report".to_owned());
@@ -308,6 +325,10 @@ pub fn coverage_plan(root: &Path) -> Result<[Vec<String>; 2]> {
 /// Checks the lcov report of the covered crate and returns the number of its source files. Every
 /// record must lie under the covered sources, and every source file must have a record, except a
 /// file that only declares modules, because llvm-cov writes no record for it.
+///
+/// # Errors
+/// Returns [`Error::CoverageOutside`] or [`Error::CoverageMissing`] for invalid coverage scope,
+/// or a filesystem error when the covered sources cannot be inspected.
 pub fn check_coverage_report(root: &Path, report: &str) -> Result<usize> {
     let scope = root.join(COVERED_SOURCES);
     let outside: Vec<&str> = report
@@ -316,7 +337,9 @@ pub fn check_coverage_report(root: &Path, report: &str) -> Result<usize> {
         .filter(|record| !Path::new(record).starts_with(&scope))
         .collect();
     if !outside.is_empty() {
-        bail!("outside the covered sources: {}", outside.join(", "));
+        return Err(Error::CoverageOutside {
+            paths: outside.iter().map(|path| (*path).to_owned()).collect(),
+        });
     }
     let sources = source_files(&scope)
         .with_context(|| format!("cannot list {}", scope.display()))?
@@ -332,7 +355,7 @@ pub fn check_coverage_report(root: &Path, report: &str) -> Result<usize> {
         }
     }
     if !missing.is_empty() {
-        bail!("not in the coverage report: {}", missing.join(", "));
+        return Err(Error::CoverageMissing { paths: missing });
     }
     Ok(sources.len())
 }
@@ -403,7 +426,7 @@ fn package_name(manifest: &str) -> Result<String> {
         .get("package")
         .and_then(|package| package.get("name"))
         .and_then(toml::Value::as_str)
-        .context("no `package.name` key")?;
+        .ok_or(Error::MissingPackageName)?;
     Ok(name.to_owned())
 }
 
@@ -544,11 +567,17 @@ fn cargo(root: &Path, args: &[String]) -> Result<()> {
         .args(args)
         .current_dir(root)
         .status()
-        .with_context(|| format!("cannot run {}", cargo.to_string_lossy()))?;
+        .map_err(|source| Error::CommandSpawn {
+            command: cargo.to_string_lossy().into_owned(),
+            source,
+        })?;
     if status.success() {
         Ok(())
     } else {
-        bail!("`cargo {}` failed with {status}", args.join(" "))
+        Err(Error::CommandFailed {
+            command: format!("`cargo {}`", args.join(" ")),
+            status,
+        })
     }
 }
 

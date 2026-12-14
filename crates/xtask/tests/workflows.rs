@@ -157,6 +157,12 @@ fn sv_check_tools(root: &Scratch) {
                 +OPS=*) self_test=1;;
             esac
         done
+        if [ "$TEST_MODE" = etpu-spawn ]; then
+            # A symlink loop fails exec without falling through to a system-installed vvp.
+            case "$binary" in
+                *etpu-32.vvp) rm -- "$0"; ln -s vvp "$0";;
+            esac
+        fi
         if [ "$TEST_MODE" = bad-pass ]; then
             printf 'not PASS\nPASS extra\n'
             exit 0
@@ -222,7 +228,7 @@ fn workflow_child() {
     let task =
         Task::parse(&[env::var("XTASK_TEST_COMMAND").expect("task name")]).expect("parse task");
     if let Err(error) = task.run(Path::new(&root)) {
-        panic!("{error:#}");
+        panic!("{:#}", anyhow::Error::new(error));
     }
 }
 
@@ -449,6 +455,22 @@ fn sv_check_uses_public_task_to_pad_listings_and_require_an_exact_pass_line() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+fn sv_check_logs_the_original_source_of_a_vector_command_failure() {
+    let root = Scratch::new("sv-check-command-source").expect("create repository");
+    sv_check_tools(&root);
+
+    let output = invoke(&root, "sv-check", "etpu-spawn");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "unlaunchable simulator must fail");
+    let logged = stderr
+        .lines()
+        .find(|line| line.contains("at ACC_W=24: cannot run"))
+        .expect("vector failure must name the command");
+    let cause = std::io::Error::from_raw_os_error(nix::libc::ELOOP).to_string();
+    assert!(logged.contains(&cause), "missing I/O source: {logged}");
 }
 
 #[test]

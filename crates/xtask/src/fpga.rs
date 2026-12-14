@@ -6,7 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, ensure};
+use crate::error::Context;
+use crate::{Error, Result};
 
 use crate::tools::{Scratch, clean, run};
 use crate::{FPGA_OUT_DIR, IMEM_WORDS};
@@ -58,11 +59,11 @@ pub(crate) fn test(root: &Path) -> Result<()> {
         .lines()
         .filter_map(|line| line.split('#').next()?.split_whitespace().next())
         .collect();
-    ensure!(
-        words.len() <= IMEM_WORDS,
-        "{} exceeds IMEM capacity",
-        listing.display()
-    );
+    if words.len() > IMEM_WORDS {
+        return Err(Error::ImemCapacity {
+            path: listing.clone(),
+        });
+    }
     words.resize(IMEM_WORDS, "E000");
     fs::write(&imem, format!("{}\n", words.join("\n")))?;
     clean(
@@ -100,14 +101,13 @@ pub(crate) fn test(root: &Path) -> Result<()> {
         WARNINGS,
         true,
     )?;
-    ensure!(
-        [&result.stdout, &result.stderr].iter().any(|stream| {
-            String::from_utf8_lossy(stream)
-                .lines()
-                .any(|line| line.starts_with("PASS: "))
-        }),
-        "Arty A7 testbench did not pass"
-    );
+    if !([&result.stdout, &result.stderr].iter().any(|stream| {
+        String::from_utf8_lossy(stream)
+            .lines()
+            .any(|line| line.starts_with("PASS: "))
+    })) {
+        return Err(Error::ArtyTestFailed);
+    }
     Ok(())
 }
 
@@ -183,14 +183,14 @@ pub(crate) fn synth(root: &Path) -> Result<()> {
 pub(crate) fn vivado(root: &Path, program: bool) -> Result<()> {
     let installation = env::var_os("VIVADO_ROOT")
         .filter(|var| !var.is_empty())
-        .context("set VIVADO_ROOT to the Vivado installation directory")?;
+        .ok_or(Error::MissingVivadoRoot)?;
     let installation = env::current_dir()?.join(installation);
     let binary = installation.join("bin/vivado");
-    ensure!(
-        binary.is_file(),
-        "Vivado executable not found: {}",
-        binary.display()
-    );
+    if !(binary.is_file()) {
+        return Err(Error::MissingVivado {
+            path: binary.clone(),
+        });
+    }
     let mut libraries = vec![installation.join("lib/lnx64.o/Ubuntu/24")];
     if let Some(previous) = env::var_os("LD_LIBRARY_PATH").filter(|var| !var.is_empty()) {
         libraries.extend(env::split_paths(&previous));

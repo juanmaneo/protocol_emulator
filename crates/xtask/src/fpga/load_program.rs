@@ -7,7 +7,8 @@ use std::fs::{self, File};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail, ensure};
+use crate::error::Context;
+use crate::{Error, Result};
 use nix::fcntl::{OFlag, open};
 use nix::sys::stat::Mode;
 use nix::sys::termios::{
@@ -102,30 +103,40 @@ fn parse_options(arguments: &[String]) -> Result<Option<Options>> {
                     let parsed = value.parse::<u8>().with_context(|| {
                         format!("--view must be between 0 and 15, not {value:?}")
                     })?;
-                    ensure!(parsed <= 15, "--view takes 0 to 15");
+                    if parsed > 15 {
+                        return Err(Error::ViewRange { value: parsed });
+                    }
                     view = Some(parsed);
                 }
                 "--efpga" => {
                     let value = option_value(arguments, &mut argument_index, argument, "--efpga")?;
-                    let (bridge_text, config_path) = value.split_once('=').with_context(|| {
-                        format!("--efpga takes BRIDGE=FILE with BRIDGE 0 to 3, not {value:?}")
-                    })?;
-                    ensure!(
-                        !config_path.is_empty(),
-                        "--efpga takes BRIDGE=FILE with BRIDGE 0 to 3, not {value:?}"
-                    );
+                    let (bridge_text, config_path) =
+                        value.split_once('=').ok_or_else(|| Error::EfpgaOption {
+                            value: value.clone(),
+                        })?;
+                    if config_path.is_empty() {
+                        return Err(Error::EfpgaOption {
+                            value: value.clone(),
+                        });
+                    }
                     let bridge = match bridge_text {
                         "0" => 0,
                         "1" => 1,
                         "2" => 2,
                         "3" => 3,
-                        _ => bail!("--efpga takes BRIDGE=FILE with BRIDGE 0 to 3, not {value:?}"),
+                        _ => {
+                            return Err(Error::EfpgaOption {
+                                value: value.clone(),
+                            });
+                        }
                     };
                     let config = read_efpga(Path::new(config_path))?;
                     efpga.insert(bridge, config);
                 }
                 _ if argument.starts_with('-') => {
-                    bail!("unknown fpga-load option {argument:?}")
+                    return Err(Error::UnknownLoadOption {
+                        argument: argument.clone(),
+                    });
                 }
                 _ => set_program(&mut program, argument)?,
             }
@@ -135,7 +146,7 @@ fn parse_options(arguments: &[String]) -> Result<Option<Options>> {
         argument_index += 1;
     }
 
-    let program_path = program.context(USAGE)?;
+    let program_path = program.ok_or(Error::MissingProgram)?;
     Ok(Some(Options {
         program: program_path,
         port,
@@ -152,22 +163,32 @@ fn option_value(
     option: &str,
 ) -> Result<String> {
     if let Some(value) = argument.strip_prefix(&format!("{option}=")) {
-        ensure!(!value.is_empty(), "{option} requires a value");
+        if value.is_empty() {
+            return Err(Error::MissingOptionValue {
+                option: option.to_owned(),
+            });
+        }
         return Ok(value.to_owned());
     }
     *argument_index += 1;
     let value = arguments
         .get(*argument_index)
-        .with_context(|| format!("{option} requires a value"))?;
-    ensure!(
-        !value.starts_with('-'),
-        "{option} requires a value, not {value:?}"
-    );
+        .ok_or_else(|| Error::MissingOptionValue {
+            option: option.to_owned(),
+        })?;
+    if value.starts_with('-') {
+        return Err(Error::InvalidOptionValue {
+            option: option.to_owned(),
+            value: value.clone(),
+        });
+    }
     Ok(value.clone())
 }
 
 fn set_program(program: &mut Option<PathBuf>, argument: &str) -> Result<()> {
-    ensure!(program.is_none(), "expected only one program listing");
+    if program.is_some() {
+        return Err(Error::MultiplePrograms);
+    }
     *program = Some(PathBuf::from(argument));
     Ok(())
 }
@@ -191,20 +212,23 @@ fn read_words(path: &Path) -> Result<Vec<u16>> {
                 line_index + 1
             )
         })?;
-        ensure!(
-            value <= u32::from(u16::MAX),
-            "{}:{}: {word_text} does not fit in 16 bits",
-            path.display(),
-            line_index + 1
-        );
+        if value > u32::from(u16::MAX) {
+            return Err(Error::WordRange {
+                path: path.to_owned(),
+                line: line_index + 1,
+                word: word_text.to_owned(),
+                bits: 16,
+            });
+        }
         words.push(u16::try_from(value)?);
     }
-    ensure!(
-        words.len() <= IMEM_WORDS,
-        "{}: {} words, but the IMEM holds {IMEM_WORDS}",
-        path.display(),
-        words.len()
-    );
+    if words.len() > IMEM_WORDS {
+        return Err(Error::ProgramSize {
+            path: path.to_owned(),
+            words: words.len(),
+            capacity: IMEM_WORDS,
+        });
+    }
     words.resize(IMEM_WORDS, NOP);
     Ok(words)
 }
@@ -225,21 +249,24 @@ fn read_efpga(path: &Path) -> Result<Vec<u8>> {
                     line_index + 1
                 )
             })?;
-            ensure!(
-                value <= u32::from(u8::MAX),
-                "{}:{}: {token} does not fit in 8 bits",
-                path.display(),
-                line_index + 1
-            );
+            if value > u32::from(u8::MAX) {
+                return Err(Error::WordRange {
+                    path: path.to_owned(),
+                    line: line_index + 1,
+                    word: token.to_owned(),
+                    bits: 8,
+                });
+            }
             values.push(u8::try_from(value)?);
         }
     }
-    ensure!(
-        values.len() == CONFIG_BYTES,
-        "{}: {} bytes, but an eFPGA chain takes {CONFIG_BYTES}",
-        path.display(),
-        values.len()
-    );
+    if values.len() != CONFIG_BYTES {
+        return Err(Error::EfpgaSize {
+            path: path.to_owned(),
+            bytes: values.len(),
+            expected: CONFIG_BYTES,
+        });
+    }
     Ok(values)
 }
 

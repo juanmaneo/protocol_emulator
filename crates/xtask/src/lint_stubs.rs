@@ -11,13 +11,16 @@ const STUB: &str = "RM_IHPSG13_1P_64x16_c2.sv";
 
 /// Reports why the lint stub template could not be copied into Cargo's target directory.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum GenerateError {
+#[non_exhaustive]
+pub enum GenerateError {
+    /// The output directory could not be created.
     #[error("create {}", .path.display())]
     CreateOutputDir {
         path: PathBuf,
         #[source]
         source: io::Error,
     },
+    /// The template could not be copied to the generated stub.
     #[error("copy lint stub template {} to {}", .from.display(), .to.display())]
     CopyTemplate {
         from: PathBuf,

@@ -11,7 +11,8 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
 
-use anyhow::{Context, Result, bail};
+use crate::error::Context;
+use crate::{Error, Result};
 
 use crate::systemc::{self, Action};
 use crate::{EXAMPLES_DIR, cargo, owned};
@@ -33,6 +34,7 @@ const MAX_DIFF_LINES: usize = 10;
 
 /// Names the executables that the comparison runs. Each is an emulator that takes a program, a
 /// cycle count and a pin input, as the Rust CLI does.
+#[derive(Debug)]
 pub struct Models {
     /// The reference model.
     pub rust: PathBuf,
@@ -73,6 +75,9 @@ pub struct Comparison {
 
 /// Rebuilds the models, compares them on every program and prints the result. A mismatch fails
 /// the task, after every mismatch has been printed.
+///
+/// # Errors
+/// Returns a typed build, input, command, or [`crate::Error::ModelMismatch`] failure.
 pub fn run(root: &Path, cycles: &str) -> Result<()> {
     build_models(root)?;
     let comparison = compare(root, cycles, &Models::built(root))?;
@@ -80,11 +85,10 @@ pub fn run(root: &Path, cycles: &str) -> Result<()> {
         println!("{mismatch}");
     }
     if !comparison.mismatches.is_empty() {
-        bail!(
-            "{} of {} model comparisons differ",
-            comparison.mismatches.len(),
-            comparison.comparisons
-        );
+        return Err(Error::ModelMismatch {
+            mismatches: comparison.mismatches.len(),
+            comparisons: comparison.comparisons,
+        });
     }
     println!(
         "all {} runs identical across 4 models ({cycles} cycles); {} programs with LD/ST not run \
@@ -96,6 +100,10 @@ pub fn run(root: &Path, cycles: &str) -> Result<()> {
 
 /// Compares the three models with the Rust model on every program under `root/examples` that has
 /// no LD or ST, with each pin input. The models are passed in, so a test can run fake ones.
+///
+/// # Errors
+/// Returns a typed parse, filesystem, or process-launch error. A model's nonzero exit status
+/// is compared with the reference status rather than treated as a launch failure.
 pub fn compare(root: &Path, cycles: &str, models: &Models) -> Result<Comparison> {
     cycles
         .parse::<u64>()
@@ -135,6 +143,9 @@ pub fn compare(root: &Path, cycles: &str, models: &Models) -> Result<Comparison>
 
 /// Says whether an assembled listing holds an LD or ST word. Such a word has bit 15 set and bits
 /// 14:12 all set, which is the memory group of the ISA. Comments after `#` are ignored.
+///
+/// # Errors
+/// Returns the original integer parse error with line and word context for invalid hex words.
 pub fn has_memory_op(listing: &str) -> Result<bool> {
     for (index, line) in listing.lines().enumerate() {
         let code = line.split_once('#').map_or(line, |(code, _)| code);
@@ -184,13 +195,17 @@ fn build_models(root: &Path) -> Result<()> {
 /// Runs an external tool and fails, naming it, unless it succeeds. The tool's output is left on
 /// the terminal, so a failed build shows its own errors.
 fn run_tool(command: &mut Command, what: &str) -> Result<()> {
-    let status = command
-        .status()
-        .with_context(|| format!("cannot run {what}"))?;
+    let status = command.status().map_err(|source| Error::CommandSpawn {
+        command: what.to_owned(),
+        source,
+    })?;
     if status.success() {
         Ok(())
     } else {
-        bail!("`{what}` failed with {status}")
+        Err(Error::CommandFailed {
+            command: format!("`{what}`"),
+            status,
+        })
     }
 }
 
@@ -209,7 +224,10 @@ fn run_model(exe: &Path, program: &Path, cycles: &str, pins: &str) -> Result<Run
         .arg(pins)
         .stdin(Stdio::null())
         .output()
-        .with_context(|| format!("cannot run {}", exe.display()))?;
+        .map_err(|source| Error::CommandSpawn {
+            command: exe.display().to_string(),
+            source,
+        })?;
     Ok(Run {
         status: exit_status(output.status),
         stdout: output.stdout,

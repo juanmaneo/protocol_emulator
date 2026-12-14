@@ -7,7 +7,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, ensure};
+use crate::error::{Context, format_error_chain};
+use crate::{Error, Result};
 
 use crate::tools::{Scratch, capture, run, user};
 
@@ -53,11 +54,17 @@ fn gcc_version(engine: &OsStr, image: &str, cxx: &str) -> Result<(String, u32)> 
     let output = capture(container(engine).args([image, cxx, "-dumpfullversion"]))?;
     let version = String::from_utf8(output.stdout)?.trim().to_owned();
     let mut parts = version.split('.');
-    let major = parts.next().context("missing GCC version")?.parse()?;
-    ensure!(
-        parts.all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit())),
-        "invalid GCC version: {version}"
-    );
+    let major = parts
+        .next()
+        .ok_or(Error::MissingCompilerField {
+            field: "missing GCC version",
+        })?
+        .parse()?;
+    if !(parts.all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))) {
+        return Err(Error::GccVersion {
+            version: version.clone(),
+        });
+    }
     Ok((version, major))
 }
 
@@ -144,10 +151,9 @@ fn verdict(result: &str, success: bool) -> (&str, [&str; 3]) {
 
 pub(crate) fn matrix(root: &Path, selected: &[String]) -> Result<()> {
     for name in selected {
-        ensure!(
-            ROWS.iter().any(|row| row.0 == name),
-            "unknown compiler matrix row {name:?}"
-        );
+        if !(ROWS.iter().any(|row| row.0 == name)) {
+            return Err(Error::UnknownMatrixRow { name: name.clone() });
+        }
     }
     let engine = env::var_os("CONTAINER_ENGINE")
         .filter(|value| !value.is_empty())
@@ -189,7 +195,10 @@ pub(crate) fn matrix(root: &Path, selected: &[String]) -> Result<()> {
             .stdout(file.try_clone()?)
             .stderr(file)
             .status()
-            .with_context(|| format!("run {name} (log: {})", log.display()))?;
+            .map_err(|source| Error::CommandSpawn {
+                command: format!("{name} (log: {})", log.display()),
+                source,
+            })?;
         let text = String::from_utf8_lossy(&fs::read(&log)?).into_owned();
         let result = text
             .lines()
@@ -207,11 +216,11 @@ pub(crate) fn matrix(root: &Path, selected: &[String]) -> Result<()> {
         );
         failed |= !matches!(verdict, "accepted" | "rejected");
     }
-    ensure!(
-        !failed,
-        "compiler matrix failed; see logs in {}",
-        out.display()
-    );
+    if failed {
+        return Err(Error::MatrixFailed {
+            directory: out.clone(),
+        });
+    }
     Ok(())
 }
 
@@ -219,18 +228,19 @@ fn matrix_step(step: &str, result: Result<()>) -> &'static str {
     match result {
         Ok(()) => "pass",
         Err(error) => {
-            eprintln!("matrix {step}: {error:#}");
+            eprintln!("matrix {step}: {}", format_error_chain(&error));
             "fail"
         }
     }
 }
 
 pub(crate) fn row(name: &str, cxx: &str, prep: &str) -> Result<()> {
-    ensure!(
-        ROWS.iter()
-            .any(|row| row.0 == name && row.2 == cxx && row.3 == prep),
-        "invalid compiler matrix row"
-    );
+    if !(ROWS
+        .iter()
+        .any(|row| row.0 == name && row.2 == cxx && row.3 == prep))
+    {
+        return Err(Error::InvalidMatrixRow);
+    }
     if !prep.is_empty() {
         capture(Command::new("apt-get").args(["update", "-qq"]))?;
         capture(Command::new("apt-get").args([

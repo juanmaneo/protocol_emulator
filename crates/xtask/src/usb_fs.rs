@@ -12,6 +12,7 @@ use thiserror::Error;
 
 /// Reports an invalid request, an unrepresentable image, or a failed output write.
 #[derive(Debug, Error)]
+#[non_exhaustive]
 pub enum UsbFsDataError {
     /// No DATA PID argument was supplied.
     #[error("usage: cargo xtask usb-fs-data <data0|data1> [hex-byte...]")]

@@ -6,7 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use anyhow::{Context, Result, bail};
+use crate::error::Context;
+use crate::{Error, Result};
 
 use crate::lint_stubs;
 use crate::tools::{Scratch, clean};
@@ -43,9 +44,9 @@ pub(crate) fn run(root: &Path) -> Result<()> {
             let text =
                 fs::read_to_string(file).with_context(|| format!("read {}", file.display()))?;
             if text.lines().any(|line| line.starts_with("module ")) {
-                let top = file
-                    .file_stem()
-                    .context("Veryl source path has no file stem")?;
+                let top = file.file_stem().ok_or(Error::MissingModuleName {
+                    description: "Veryl source path has no file stem",
+                })?;
                 clean(
                     Command::new("verilator")
                         .current_dir(root)
@@ -138,11 +139,11 @@ fn check_negedge(name: &str, paths: &[PathBuf]) -> Result<()> {
             .enumerate()
             .find(|(_, line)| line.contains("negedge"))
         {
-            bail!(
-                "negedge found in {name} output at {}:{}: all state changes must be on posedge clk",
-                path.display(),
-                line + 1
-            );
+            return Err(Error::HdlNegedge {
+                name: name.to_owned(),
+                path: path.clone(),
+                line: line + 1,
+            });
         }
     }
     Ok(())
@@ -158,7 +159,9 @@ fn split_spade_modules(generated: &str, directory: &Path) -> Result<()> {
             let name = line
                 .split_whitespace()
                 .nth(1)
-                .context("Spade generated a module declaration without a name")?
+                .ok_or(Error::MissingModuleName {
+                    description: "Spade generated a module declaration without a name",
+                })?
                 .trim_start_matches('\\')
                 .to_owned();
             module_name = Some(name);

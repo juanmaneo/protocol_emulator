@@ -7,13 +7,20 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use anyhow::{Context, Result, ensure};
+use crate::error::Context;
+use crate::{Error, Result};
 
 pub(crate) fn run(cmd: &mut Command) -> Result<()> {
-    let status = cmd
-        .status()
-        .with_context(|| format!("cannot run {cmd:?}"))?;
-    ensure!(status.success(), "{cmd:?} failed with {status}");
+    let status = cmd.status().map_err(|source| Error::CommandSpawn {
+        command: format!("{cmd:?}"),
+        source,
+    })?;
+    if !status.success() {
+        return Err(Error::CommandFailed {
+            command: format!("{cmd:?}"),
+            status,
+        });
+    }
     Ok(())
 }
 
@@ -28,12 +35,16 @@ pub(crate) fn user() -> Result<String> {
 }
 
 pub(crate) fn capture(cmd: &mut Command) -> Result<Output> {
-    let output = cmd
-        .output()
-        .with_context(|| format!("cannot run {cmd:?}"))?;
+    let output = cmd.output().map_err(|source| Error::CommandSpawn {
+        command: format!("{cmd:?}"),
+        source,
+    })?;
     if !output.status.success() {
         show(&output)?;
-        anyhow::bail!("{cmd:?} failed with {}", output.status);
+        return Err(Error::CommandFailed {
+            command: format!("{cmd:?}"),
+            status: output.status,
+        });
     }
     Ok(output)
 }
@@ -47,7 +58,11 @@ pub(crate) fn clean(cmd: &mut Command, markers: &[&str], verbose: bool) -> Resul
     if verbose || warned {
         show(&output)?;
     }
-    ensure!(!warned, "{cmd:?} emitted a warning");
+    if warned {
+        return Err(Error::CommandWarning {
+            command: format!("{cmd:?}"),
+        });
+    }
     Ok(output)
 }
 
@@ -83,6 +98,7 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
+        // Best-effort cleanup must not hide the task's original failure.
         let _ = fs::remove_dir_all(&self.0);
     }
 }

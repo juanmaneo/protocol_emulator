@@ -6,7 +6,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use anyhow::{Context, Result, ensure};
+use crate::error::{Context, format_error_chain};
+use crate::{Error, Result};
 use protocol_emulator::isa::{IMEM_WORDS, NOP_WORD};
 
 use crate::tools::{Scratch, clean};
@@ -65,7 +66,9 @@ impl Check<'_> {
         let binary = self.work.join(format!("{name}.vvp"));
         let top = Path::new(bench)
             .file_stem()
-            .context("testbench has no module name")?;
+            .ok_or(Error::MissingModuleName {
+                description: "testbench has no module name",
+            })?;
         let mut command = Command::new("iverilog");
         command
             .current_dir(self.root)
@@ -112,13 +115,13 @@ impl Check<'_> {
 
     fn pass(&self, binary: &Path, args: &[String]) -> Result<()> {
         let output = self.sim(binary, args)?;
-        ensure!(
-            pass_line(&output.stdout) || pass_line(&output.stderr),
-            "{} did not print PASS:\n{}\n{}",
-            binary.display(),
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
+        if !(pass_line(&output.stdout) || pass_line(&output.stderr)) {
+            return Err(Error::SimulationFailed {
+                binary: binary.to_owned(),
+                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            });
+        }
         Ok(())
     }
 
@@ -347,7 +350,11 @@ fn padded_listing(text: &str) -> Result<String> {
             .unwrap_or(NOP_WORD);
         writeln!(padded, "{word:04X}")?;
     }
-    ensure!(words.next().is_none(), "listing exceeds {IMEM_WORDS} words");
+    if words.next().is_some() {
+        return Err(Error::ListingCapacity {
+            capacity: IMEM_WORDS,
+        });
+    }
     Ok(padded)
 }
 
@@ -365,14 +372,18 @@ fn model(
         .arg(hex)
         .args([cycles, pins])
         .output()
-        .with_context(|| format!("run {}", binary.display()))?;
+        .map_err(|source| Error::CommandSpawn {
+            command: binary.display().to_string(),
+            source,
+        })?;
     let expected = i32::from(!output.stderr.is_empty());
-    ensure!(
-        output.status.code() == Some(expected),
-        "unexpected Rust exit status {} (expected {expected}): {}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr)
-    );
+    if !(output.status.code() == Some(expected)) {
+        return Err(Error::ModelStatus {
+            status: output.status,
+            expected,
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        });
+    }
     Ok(output)
 }
 
@@ -430,7 +441,9 @@ fn examples(
     results: &mut Results,
 ) -> Result<()> {
     let hexes = files(&check.root.join("examples"), "hex")?;
-    ensure!(!hexes.is_empty(), "no examples/*.hex files found");
+    if hexes.is_empty() {
+        return Err(Error::NoExamples);
+    }
     let padded = check.work.join("prog.hex");
     for hex in hexes {
         let text = fs::read_to_string(&hex)?;
@@ -453,11 +466,13 @@ fn examples(
                     pins,
                 )?;
                 let mut events = check.sim(&benches.memory, &sim_args(&hex, cycles, pins))?;
-                ensure!(
-                    pass_line(&events.stdout),
-                    "events testbench did not print PASS for {name}:\n{}",
-                    String::from_utf8_lossy(&events.stdout)
-                );
+                if !(pass_line(&events.stdout)) {
+                    return Err(Error::TraceTestFailed {
+                        bench: "events",
+                        name: name.clone(),
+                        stdout: String::from_utf8_lossy(&events.stdout).into_owned(),
+                    });
+                }
                 events.stdout = without_pass_line(&events.stdout);
                 results.trace(
                     &format!("32-bit CPU events {name}"),
@@ -472,11 +487,13 @@ fn examples(
                 let core = model(check.root, rust, &[], &hex, cycles, pins)?;
                 let cpu32 = model(check.root, rust, &["--slices", "8"], &hex, cycles, pins)?;
                 let mut core_run = check.sim(&benches.core, &padded_args)?;
-                ensure!(
-                    pass_line(&core_run.stdout),
-                    "core testbench did not print PASS for {name}:\n{}",
-                    String::from_utf8_lossy(&core_run.stdout)
-                );
+                if !(pass_line(&core_run.stdout)) {
+                    return Err(Error::TraceTestFailed {
+                        bench: "core",
+                        name: name.clone(),
+                        stdout: String::from_utf8_lossy(&core_run.stdout).into_owned(),
+                    });
+                }
                 core_run.stdout = without_pass_line(&core_run.stdout);
                 results.trace(
                     &format!("core {name}"),
@@ -511,7 +528,11 @@ fn etpu_vectors(
             vectors.clone()
         };
         let inputs = files(&dir, "ops")?;
-        ensure!(!inputs.is_empty(), "no eTPU vectors in {}", dir.display());
+        if inputs.is_empty() {
+            return Err(Error::NoEtpuVectors {
+                directory: dir.clone(),
+            });
+        }
         for ops in inputs {
             let output = check.work.join("vector");
             clean(
@@ -533,7 +554,11 @@ fn etpu_vectors(
                     format!("+EXPECTED={}", output.join("expected.hex").display()),
                 ],
             ) {
-                eprintln!("{} at ACC_W={width}: {error:#}", ops.display());
+                eprintln!(
+                    "{} at ACC_W={width}: {}",
+                    ops.display(),
+                    format_error_chain(&error)
+                );
                 results.failures += 1;
             }
         }
@@ -542,10 +567,13 @@ fn etpu_vectors(
 }
 
 pub(crate) fn run(root: &Path, cycles: &str) -> Result<()> {
-    ensure!(
-        cycles.parse::<i32>().is_ok_and(|count| count > 0),
-        "cycles must be a positive integer"
-    );
+    if !(cycles
+        .parse::<i32>()
+        .context("cycles must be a positive integer")?
+        > 0)
+    {
+        return Err(Error::SvCycles);
+    }
     // Design sources only. Testbenches may drive stimulus on `negedge clk`, which the rule allows.
     for dir in [
         "systemverilog/rtl",
@@ -555,17 +583,16 @@ pub(crate) fn run(root: &Path, cycles: &str) -> Result<()> {
         for path in files(&root.join(dir), "sv")? {
             let text =
                 fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-            ensure!(
-                !text.contains("negedge"),
-                "negedge found in {}: state changes must use posedge clk",
-                path.display()
-            );
+            if text.contains("negedge") {
+                return Err(Error::RtlNegedge { path: path.clone() });
+            }
         }
     }
-    ensure!(
-        root.join(PDK).is_dir(),
-        "missing SRAM simulation models under {PDK}; install the Tiny Tapeout PDK first"
-    );
+    if !(root.join(PDK).is_dir()) {
+        return Err(Error::MissingSramModels {
+            directory: PathBuf::from(PDK),
+        });
+    }
     crate::lint_stubs::generate(root)?;
     let scratch = Scratch::new(root, "sv-check")?;
     let check = Check {
@@ -599,7 +626,9 @@ pub(crate) fn run(root: &Path, cycles: &str) -> Result<()> {
         failures,
         event_programs,
     } = results;
-    ensure!(failures == 0, "{failures} mismatches in {runs} runs");
+    if failures != 0 {
+        return Err(Error::SimulationMismatch { failures, runs });
+    }
     println!(
         "lint, synthesis and simulation warning-free; all {runs} core, 32-bit CPU, brick, wrapper and eTPU runs match Rust ({cycles} cycles; {event_programs} programs with LD/ST compared by events)"
     );

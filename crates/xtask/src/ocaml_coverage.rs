@@ -5,7 +5,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{Result, ensure};
+use crate::{Error, Result};
 
 use crate::tools::{Scratch, capture, run};
 
@@ -47,20 +47,19 @@ pub(crate) fn check(root: &Path) -> Result<()> {
     let summary = String::from_utf8(output.stdout)?;
     print!("{summary}");
     let rows: Vec<_> = summary.lines().filter(|line| line.contains('%')).collect();
-    ensure!(
-        rows.len() >= 2
-            && rows
-                .iter()
-                .all(|row| row.split_whitespace().next() == Some("100.00")),
-        "OCaml coverage below 100%"
-    );
+    if !(rows.len() >= 2
+        && rows
+            .iter()
+            .all(|row| row.split_whitespace().next() == Some("100.00")))
+    {
+        return Err(Error::OcamlCoverage);
+    }
 
     let html = scratch.path().join("html");
     run(report("html").args(["--source-path", ".", "-o"]).arg(&html))?;
-    ensure!(
-        !zero_counts(&html)?,
-        "OCaml coverage: points with a zero count"
-    );
+    if zero_counts(&html)? {
+        return Err(Error::OcamlZeroCounts);
+    }
     println!("OCaml coverage: 100% of files, lines and branches");
     Ok(())
 }

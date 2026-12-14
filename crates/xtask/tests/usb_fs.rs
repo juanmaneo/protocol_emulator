@@ -93,7 +93,13 @@ fn usb_fs_data_task_reports_a_missing_pid() {
         .run(Path::new("."))
         .expect_err("a missing DATA PID is rejected");
 
-    assert!(format!("{error:#}").contains("<data0|data1>"));
+    assert!(
+        matches!(
+            error,
+            xtask::Error::UsbFs(xtask::UsbFsDataError::MissingPid)
+        ),
+        "expected a typed missing-PID error: {error:?}"
+    );
 }
 
 #[test]

@@ -8,7 +8,8 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, bail, ensure};
+use crate::error::Context;
+use crate::{Error, Result};
 
 use crate::tools::{capture, run as run_command};
 
@@ -186,7 +187,11 @@ fn header_guards(config: &Config) -> Result<()> {
             ));
         }
     }
-    ensure!(invalid.is_empty(), "{}", invalid.join("\n"));
+    if !(invalid.is_empty()) {
+        return Err(Error::HeaderGuards {
+            violations: invalid,
+        });
+    }
     Ok(())
 }
 
@@ -242,24 +247,37 @@ fn check_toolchain(config: &Config, cxx: &OsStr) -> Result<()> {
     let mut fields = line
         .lines()
         .last()
-        .context("compiler returned no version")?
+        .ok_or(Error::MissingCompilerField {
+            field: "compiler returned no version",
+        })?
         .split_whitespace();
-    let family = fields.next().context("compiler returned no family")?;
+    let family = fields.next().ok_or(Error::MissingCompilerField {
+        field: "compiler returned no family",
+    })?;
     let version = fields
         .next()
-        .context("compiler returned no version number")?
+        .ok_or(Error::MissingCompilerField {
+            field: "compiler returned no version number",
+        })?
         .parse::<u32>()
         .context("compiler returned an invalid version number")?;
     let minimum = match family {
         "gcc" => MIN_GCC,
         "clang" => MIN_CLANG,
-        _ => bail!("{}: not gcc or clang", cxx.to_string_lossy()),
+        _ => {
+            return Err(Error::CompilerFamily {
+                compiler: cxx.to_string_lossy().into_owned(),
+            });
+        }
     };
-    ensure!(
-        version >= minimum,
-        "{}: {family} {version} is older than the minimum {minimum}",
-        cxx.to_string_lossy()
-    );
+    if version < minimum {
+        return Err(Error::CompilerVersion {
+            compiler: cxx.to_string_lossy().into_owned(),
+            family: family.to_owned(),
+            version,
+            minimum,
+        });
+    }
     println!(
         "{}: {family} {version} (minimum {minimum})",
         cxx.to_string_lossy()
@@ -274,12 +292,16 @@ fn check_toolchain(config: &Config, cxx: &OsStr) -> Result<()> {
         .arg(&source)
         .arg("-lstdc++_libbacktrace")
         .status()
-        .with_context(|| format!("run {} stacktrace probe", cxx.to_string_lossy()))?;
-    ensure!(
-        status.success(),
-        "{}: cannot link std::stacktrace, -lstdc++_libbacktrace is missing; use the dev container",
-        cxx.to_string_lossy()
-    );
+        .map_err(|source| Error::CommandSpawn {
+            command: format!("{} stacktrace probe", cxx.to_string_lossy()),
+            source,
+        })?;
+    if !status.success() {
+        return Err(Error::StacktraceLink {
+            compiler: cxx.to_string_lossy().into_owned(),
+            status,
+        });
+    }
     Ok(())
 }
 
@@ -290,22 +312,28 @@ fn preprocess(cxx: &OsStr, source: &str) -> Result<std::process::Output> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .with_context(|| format!("cannot run {}", cxx.to_string_lossy()))?;
+        .map_err(|source| Error::CommandSpawn {
+            command: cxx.to_string_lossy().into_owned(),
+            source,
+        })?;
     child
         .stdin
         .take()
-        .context("compiler stdin is unavailable")?
+        .ok_or(Error::MissingStdin {
+            operation: "compiler stdin is unavailable",
+        })?
         .write_all(source.as_bytes())
         .context("write compiler probe")?;
     let output = child
         .wait_with_output()
         .context("wait for compiler probe")?;
-    ensure!(
-        output.status.success(),
-        "{} failed to preprocess the toolchain probe: {}",
-        cxx.to_string_lossy(),
-        String::from_utf8_lossy(&output.stderr).trim()
-    );
+    if !output.status.success() {
+        return Err(Error::CompilerProbe {
+            compiler: cxx.to_string_lossy().into_owned(),
+            status: output.status,
+            stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
+        });
+    }
     Ok(output)
 }
 
@@ -384,11 +412,13 @@ fn run_tests(config: &Config) -> Result<()> {
     let listing = String::from_utf8(output.stdout).context("scenario list is not UTF-8")?;
     for line in listing.lines().filter(|line| !line.trim().is_empty()) {
         let mut words = line.split_whitespace();
-        let scenario = words
-            .next()
-            .context("scenario list contains an empty row")?;
+        let scenario = words.next().ok_or(Error::EmptyScenario)?;
         let widths: Vec<&str> = words.collect();
-        ensure!(!widths.is_empty(), "scenario {scenario:?} has no widths");
+        if widths.is_empty() {
+            return Err(Error::ScenarioWidths {
+                scenario: scenario.to_owned(),
+            });
+        }
         for width in widths {
             run_command(
                 Command::new(config.build_dir.join("pe_tests"))
@@ -428,9 +458,11 @@ fn collect_files(
         let entry = entry.with_context(|| format!("read {}", path.display()))?;
         let file = entry.path();
         if file.is_file() && file.extension().is_some_and(|value| value == extension) {
-            files.push(
-                PathBuf::from(directory).join(file.file_name().context("source file has no name")?),
-            );
+            files.push(PathBuf::from(directory).join(file.file_name().ok_or(
+                Error::MissingModuleName {
+                    description: "source file has no name",
+                },
+            )?));
         }
     }
     files.sort();

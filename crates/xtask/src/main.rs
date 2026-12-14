@@ -19,7 +19,11 @@ fn main() -> ExitCode {
     match workspace_root().and_then(|root| task.run(root)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("xtask: {error:#}");
+            let report = anyhow::Error::new(error);
+            let mut messages: Vec<_> = report.chain().map(ToString::to_string).collect();
+            // Typed wrapper variants can display the same message as their concrete cause.
+            messages.dedup();
+            eprintln!("xtask: {}", messages.join(": "));
             ExitCode::FAILURE
         }
     }

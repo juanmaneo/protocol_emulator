@@ -13,7 +13,7 @@ use std::iter;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-use anyhow::{Context, Result, ensure};
+use crate::{Error, Result};
 
 use crate::tools::{self, capture, user};
 
@@ -173,11 +173,11 @@ fn setup(s: &Settings) -> Result<()> {
     )?;
 
     if s.venv.exists() {
-        ensure!(
-            s.venv.join("bin/python").is_file(),
-            "venv exists without an executable Python: {} (set TT_VENV_DIR to a new path)",
-            s.venv.display()
-        );
+        if !(s.venv.join("bin/python").is_file()) {
+            return Err(Error::InvalidVenv {
+                path: s.venv.clone(),
+            });
+        }
     } else {
         tools::run(
             Command::new("uv")
@@ -236,11 +236,11 @@ fn build_submission(s: &Settings) -> Result<()> {
             "warning: uncommitted changes in tiny_tapeout/, systemverilog/rtl/ or LICENSE are in this build"
         );
     }
-    ensure!(
-        !s.build.exists(),
-        "build directory already exists: {} (move it aside before rebuilding)",
-        s.build.display()
-    );
+    if s.build.exists() {
+        return Err(Error::BuildDirectoryExists {
+            path: s.build.clone(),
+        });
+    }
     fs::create_dir_all(&s.build)?;
     tools::run(
         Command::new("cp")
@@ -322,11 +322,11 @@ fn tt_tool(s: &Settings, path: &OsStr, args: &[&str]) -> Result<()> {
 /// Runs the precheck in the Nix container. The Nix store is a named volume, so only the first run
 /// downloads packages.
 fn run_precheck(s: &Settings) -> Result<()> {
-    ensure!(
-        s.build.join("tt_submission").is_dir(),
-        "no submission in {}: run the build stage first",
-        s.build.display()
-    );
+    if !(s.build.join("tt_submission").is_dir()) {
+        return Err(Error::MissingSubmission {
+            path: s.build.clone(),
+        });
+    }
     let owner = user()?;
     let environment = [
         ("PDK_ROOT", s.pdk_root.display().to_string()),
@@ -349,17 +349,22 @@ fn run_precheck(s: &Settings) -> Result<()> {
         .args([NIX_IMAGE, "sh", "-s"])
         .stdin(Stdio::piped());
 
-    let mut child = command
-        .spawn()
-        .with_context(|| format!("cannot run {} (set CONTAINER_ENGINE)", s.engine))?;
-    let mut stdin = child
-        .stdin
-        .take()
-        .context("cannot write the precheck script")?;
+    let mut child = command.spawn().map_err(|source| Error::CommandSpawn {
+        command: format!("{} (set CONTAINER_ENGINE)", s.engine),
+        source,
+    })?;
+    let mut stdin = child.stdin.take().ok_or(Error::MissingStdin {
+        operation: "cannot write the precheck script",
+    })?;
     stdin.write_all(PRECHECK_SCRIPT.as_bytes())?;
     drop(stdin);
     let status = child.wait()?;
-    ensure!(status.success(), "precheck container failed with {status}");
+    if !status.success() {
+        return Err(Error::CommandFailed {
+            command: "precheck container".to_owned(),
+            status,
+        });
+    }
     println!("reports: {}/precheck/reports", s.tools.display());
     Ok(())
 }

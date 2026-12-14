@@ -5,7 +5,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use anyhow::{Context, Result, ensure};
+use crate::error::Context;
+use crate::{Error, Result};
 
 use crate::tools::{Scratch, capture, run};
 
@@ -17,10 +18,9 @@ pub(crate) fn run_benchmark(root: &Path, cycles: &str) -> Result<()> {
     let cycles = cycles
         .parse::<u64>()
         .context("benchmark cycle count must be a positive integer")?;
-    ensure!(
-        cycles > 0,
-        "benchmark cycle count must be a positive integer"
-    );
+    if cycles == 0 {
+        return Err(Error::PositiveCycles { task: "benchmark " });
+    }
 
     let build_dir = root.join("target/dune/ocaml");
     let ocaml_binary = build_dir.join("default/bin/main.exe");

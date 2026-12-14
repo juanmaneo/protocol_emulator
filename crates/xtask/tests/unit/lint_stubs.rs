@@ -73,7 +73,10 @@ fn lint_stubs_task_reports_a_missing_template() {
         .expect_err("a missing template is an error");
 
     assert!(
-        format!("{error:#}").contains("copy lint stub template"),
+        matches!(
+            error,
+            xtask::Error::LintStubs(xtask::LintStubError::CopyTemplate { .. })
+        ),
         "unexpected error: {error:#}"
     );
 }
@@ -90,7 +93,10 @@ fn lint_stubs_task_reports_an_output_directory_that_is_a_file() {
         .expect_err("a file in place of the output directory is an error");
 
     assert!(
-        format!("{error:#}").contains("create"),
+        matches!(
+            error,
+            xtask::Error::LintStubs(xtask::LintStubError::CreateOutputDir { .. })
+        ),
         "unexpected error: {error:#}"
     );
 }

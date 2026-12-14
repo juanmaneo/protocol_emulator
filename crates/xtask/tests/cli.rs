@@ -253,4 +253,10 @@ fn missing_example_names_the_file_and_fails() {
         stderr.contains("no_such_example_for_xtask_tests.asm"),
         "{stderr}"
     );
+    let cause = std::io::Error::from_raw_os_error(nix::libc::ENOENT).to_string();
+    assert_eq!(
+        stderr.matches(&cause).count(),
+        1,
+        "the CLI must report the original I/O cause exactly once: {stderr}"
+    );
 }

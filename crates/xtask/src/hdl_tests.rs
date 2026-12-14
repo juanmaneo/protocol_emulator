@@ -8,7 +8,8 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use anyhow::{Context, Result, ensure};
+use crate::error::Context;
+use crate::{Error, Result};
 
 use crate::tools::{Scratch, run};
 
@@ -47,10 +48,12 @@ fn read(path: &Path) -> Result<String> {
 }
 
 fn replace_once(text: &str, from: &str, to: &str) -> Result<String> {
-    ensure!(
-        text.matches(from).count() == 1,
-        "expected exactly one {from:?}"
-    );
+    if text.matches(from).count() != 1 {
+        return Err(Error::ReplacementCount {
+            fragment: from.to_owned(),
+            count: text.matches(from).count(),
+        });
+    }
     Ok(text.replacen(from, to, 1))
 }
 
@@ -131,27 +134,30 @@ fn diagnostics(text: &str) -> bool {
 }
 
 fn logged(command: &mut Command, log: &Path) -> Result<Output> {
-    let output = command
-        .output()
-        .with_context(|| format!("cannot run {command:?}"))?;
+    let output = command.output().map_err(|source| Error::CommandSpawn {
+        command: format!("{command:?}"),
+        source,
+    })?;
     let mut file = fs::File::create(log)?;
     file.write_all(&output.stdout)?;
     file.write_all(&output.stderr)?;
     io::stdout().write_all(&output.stdout)?;
     io::stderr().write_all(&output.stderr)?;
-    ensure!(
-        output.status.success(),
-        "{command:?} failed with {} (log: {})",
-        output.status,
-        log.display()
-    );
-    ensure!(
-        ![&output.stdout, &output.stderr]
-            .iter()
-            .any(|stream| diagnostics(&String::from_utf8_lossy(stream))),
-        "tool diagnostic in {}",
-        log.display()
-    );
+    if !output.status.success() {
+        return Err(Error::LoggedCommandFailed {
+            command: format!("{command:?}"),
+            status: output.status,
+            log: log.to_owned(),
+        });
+    }
+    if [&output.stdout, &output.stderr]
+        .iter()
+        .any(|stream| diagnostics(&String::from_utf8_lossy(stream)))
+    {
+        return Err(Error::ToolDiagnostic {
+            log: log.to_owned(),
+        });
+    }
     Ok(output)
 }
 
@@ -257,15 +263,13 @@ impl MemoryCase {
                 &log,
             )?;
             let expected = format!("PASS: Spade {detail} seed={seed}");
-            ensure!(
-                [&output.stdout, &output.stderr]
-                    .iter()
-                    .any(|stream| String::from_utf8_lossy(stream)
-                        .lines()
-                        .any(|line| line == expected)),
-                "missing {expected:?} in {}",
-                log.display()
-            );
+            if !([&output.stdout, &output.stderr].iter().any(|stream| {
+                String::from_utf8_lossy(stream)
+                    .lines()
+                    .any(|line| line == expected)
+            })) {
+                return Err(Error::MissingPassMarker { expected, log });
+            }
         }
         Ok(())
     }
@@ -375,25 +379,31 @@ pub(crate) fn veryl_checks(root: &Path) -> Result<()> {
     // The generated tree is already isolated and both baseline checks have completed.
     let path = generated.join("pe_cache_hier.sv");
     fs::write(&path, replace_once(&read(&path)?, HIERARCHY_CLAUSE, "")?)?;
-    let result = Command::new("python3")
+    let mut command = Command::new("python3");
+    command
         .current_dir(root)
         .arg(CHECKER)
         .arg(&generated)
         .arg(ERROR_TB)
-        .arg(work.join("mutant-check"))
-        .output()?;
+        .arg(work.join("mutant-check"));
+    let result = command.output().map_err(|source| Error::CommandSpawn {
+        command: format!("{command:?}"),
+        source,
+    })?;
     io::stdout().write_all(&result.stdout)?;
     let stdout = String::from_utf8_lossy(&result.stdout);
     let mut failures = stdout.lines().filter(|line| line.starts_with("FAIL "));
-    ensure!(
-        result.status.code() == Some(1)
-            && result.stderr.is_empty()
-            && failures.next()
-                == Some("FAIL tb_hier_bad_order: expected message not printed, elaboration exit 0")
-            && failures.next().is_none(),
-        "L2<L3 mutant did not fail exclusively on tb_hier_bad_order: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    if !(result.status.code() == Some(1)
+        && result.stderr.is_empty()
+        && failures.next()
+            == Some("FAIL tb_hier_bad_order: expected message not printed, elaboration exit 0")
+        && failures.next().is_none())
+    {
+        return Err(Error::MutationAccepted {
+            status: result.status,
+            stderr: String::from_utf8_lossy(&result.stderr).into_owned(),
+        });
+    }
     println!("PASS: Veryl and RTL parameter checks; mutation sensitivity verified");
     Ok(())
 }
