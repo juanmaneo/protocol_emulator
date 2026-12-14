@@ -225,7 +225,7 @@ class PhysicalGridOutputTests(PhysicalFixture):
 
 
 class PhysicalBudgetTests(PhysicalFixture):
-    """Keep shared expansion separate from other budgets."""
+    """Rebudget tiny-pair slack without spending routing clearance."""
 
     def test_shared_expansion_is_serialized_for_every_variant(self) -> None:
         """Every cascade uses the same expanded shared-control fence."""
@@ -237,12 +237,12 @@ class PhysicalBudgetTests(PhysicalFixture):
             )
             self.assertEqual(
                 regions["shared"]["rect"],
-                [410, 30, 650, 680],
-                "shared rows must cover the characterized CTS budget",
+                [410, 30, 740, 680],
+                "shared rows must cover measured post-CTS repair growth",
             )
 
     def test_other_footprints_are_preserved(self) -> None:
-        """Do not borrow independent block footprints."""
+        """Borrow west tiny-pair slack, not peripheral footprints."""
         target = physical_config.load_target(
             self.root, physical_config.Variant.MIDDLE
         )
@@ -251,10 +251,10 @@ class PhysicalBudgetTests(PhysicalFixture):
             target.plan["regions"],
         )
         expected = {
-            "tiny0": [690, 390, 960, 670],
+            "tiny0": [780, 390, 960, 670],
             "tiny1": [1000, 390, 1270, 670],
             "tiny2": [1000, 40, 1270, 320],
-            "tiny3": [690, 40, 960, 320],
+            "tiny3": [780, 40, 960, 320],
             "efpga": [30, 390, 400, 670],
             "sram": [30, 40, 400, 340],
             "etpu": [1310, 40, 1694, 670],
@@ -262,7 +262,7 @@ class PhysicalBudgetTests(PhysicalFixture):
         self.assertEqual(
             {name: regions[name]["rect"] for name in expected},
             expected,
-            "only the shared-control footprint may grow",
+            "only shared and the two west tiny-pair footprints may change",
         )
 
     def test_expansion_preserves_safety_reservations(self) -> None:
@@ -276,8 +276,8 @@ class PhysicalBudgetTests(PhysicalFixture):
             "corridor_um": 24,
             "channels": [
                 [960, 40, 1000, 670],
-                [690, 320, 1270, 390],
-                [650, 40, 690, 670],
+                [780, 320, 1270, 390],
+                [740, 40, 780, 670],
             ],
             "sram_halo_um": 10,
             "sram_origin": [60.48, 80.64],
@@ -286,6 +286,23 @@ class PhysicalBudgetTests(PhysicalFixture):
             {name: target.plan[name] for name in expected},
             expected,
             "repair headroom must not come from weaker safety reservations",
+        )
+
+    def test_rebalance_preserves_channel_widths(self) -> None:
+        """Translate channels without narrowing the routing crossbar."""
+        target = physical_config.load_target(
+            self.root, physical_config.Variant.MIDDLE
+        )
+        channels = cast("list[list[float]]", target.plan["channels"])
+        widths = [
+            channels[0][2] - channels[0][0],
+            channels[1][3] - channels[1][1],
+            channels[2][2] - channels[2][0],
+        ]
+        self.assertEqual(
+            widths,
+            [40, 70, 40],
+            "shared capacity must not consume routing-channel width",
         )
 
 

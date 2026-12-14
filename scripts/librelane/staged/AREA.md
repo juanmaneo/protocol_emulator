@@ -51,35 +51,34 @@ The old four-bridge architecture had four × 64 = 256 SRAM words. The current ar
 Neither using fewer addresses nor the old four-macro total establishes an area saving in the
 current single macro. CPU instruction memory is separate.
 
-## Current one-SRAM candidate — legal placement and CTS, no routed fit, 2026-12-14
+## Current one-SRAM rebalance — 2026-12-14
 
 `plan.json:physical_target`, `physical.tcl`, and the separate `physical_config.py`
 now generate and run the U constraints under the actual LibreLane Classic step API.
 The unchanged legacy Python generator still uses its old rectangular CPU. The candidate
 reserves four paired-nibble fences in U order, one shared fetch/control strip, west eFPGA,
-one SRAM with support logic, and east single-client eTPU. A real OpenROAD floorplan now
-provides mapped cell areas and row capacities below. The initial tables are
-**before placement/CTS**; runs g/h also supply legal composed placement, and h
-supplies the accepted baseline CTS below. The connectivity-aware replay l now
-also supplies accepted legal CTS; its local helper accounting is described below.
-Baseline h charged every unowned CTS helper to shared; current ownership follows
-verified sinks. Accepted states and failing capacity probes are distinguished below. No minimum independently routed
-component footprint has been established.
+one SRAM with support logic, and east single-client eTPU. The current geometry borrows
+90 µm from the width of each west tiny-pair fence to enlarge shared control, retaining
+all channel widths and peripheral footprints. Runs g/h/l below characterize **earlier
+geometry**; their legal placement/CTS is not proof for the rebalance. Baseline h charged
+every unowned CTS helper to shared; current ownership follows verified sinks. Accepted
+states and raw capacity probes are distinguished below. No minimum independently
+routed component footprint has been established.
 [RESULTS.md](RESULTS.md) records the exact tool outcomes.
 
 | Candidate reservation | Bounds or size (µm) | Nominal rectangle area (µm²) |
 | --- | --- | ---: |
-| T0, nibbles 0/1 | (690,390)–(960,670), 270 × 280 | 75,600 |
+| T0, nibbles 0/1 | (780,390)–(960,670), 180 × 280 | 50,400 |
 | T1, nibbles 2/3 | (1000,390)–(1270,670), 270 × 280 | 75,600 |
 | T2, nibbles 4/5 | (1000,40)–(1270,320), 270 × 280 | 75,600 |
-| T3, nibbles 6/7 | (690,40)–(960,320), 270 × 280 | 75,600 |
-| Shared fetch/control/prefix logic | (410,30)–(650,680), 240 × 650 | 156,000 |
+| T3, nibbles 6/7 | (780,40)–(960,320), 180 × 280 | 50,400 |
+| Shared fetch/control/prefix logic | (410,30)–(740,680), 330 × 650 | 214,500 |
 | eFPGA + serial client | (30,390)–(400,670), 370 × 280 | 103,600 |
 | SRAM + arbiter/CPU adapter | (30,40)–(400,340), 370 × 300 | 111,000 |
 | Single-client eTPU | (1310,40)–(1694,670), 384 × 630 | 241,920 |
 
 These are **fence capacities, not cell areas, hardened macros, or measured footprints**.
-Their sum is 914,920 µm²; it must not be presented as an area-utilization or fit result.
+Their sum is 923,020 µm²; it must not be presented as an area-utilization or fit result.
 The full die is 1,225,257.0624 µm². A 24 µm continuous perimeter reserves 114,566.4 µm²
 of that area, including the corners; the physical routing adequacy of that width is not yet
 measured. The U's middle vertical gap is 40 µm, its horizontal gap 70 µm, and the shared
@@ -111,7 +110,92 @@ Those PDN replays alone establish no legal placement or CTS footprint. The newer
 run-g placement evidence is recorded separately below; no routed fit or signoff
 is claimed.
 
-### Initial mapped cells, before placement or CTS
+### Rebalanced row budget, retained l3 cells (not placement)
+
+`target/physical-audit/rebalance-m/row-budget.{log,tsv}` uses the unchanged production
+capacity counter on l3's raw repaired ODB and the new region rectangles. It does not
+move cells, change connectivity or legalize the retained database. The previous shared
+budget was 154,820.9376 µm² of rows / 131,597.79696 µm² allowance; the same
+146,677.9104 µm² of cells exceeded it by 15,080.11344 µm².
+
+| Region | Retained cells (µm²) | Candidate whole rows (µm²) | Utilization | Headroom below 85% (µm²) |
+| --- | ---: | ---: | ---: | ---: |
+| T0 | 17,361.9936 | 49,669.2000 | 34.9553% | 24,856.82640 |
+| T1 | 16,133.6448 | 74,305.1232 | 21.7127% | 47,025.70992 |
+| T2 | 16,293.3120 | 74,305.1232 | 21.9276% | 46,866.04272 |
+| T3 | 16,349.5584 | 49,669.2000 | 32.9169% | 25,869.26160 |
+| Shared | 146,677.9104 | 212,840.0064 | 68.9146% | 34,236.09504 |
+| eFPGA | 46,875.0240 | 101,987.4240 | 45.9616% | 39,814.28640 |
+| SRAM support | 14,774.6592 | 85,632.4224 | 17.2536% | 58,012.89984 |
+| eTPU | 57,403.9872 | 240,651.1296 | 23.8536% | 147,149.47296 |
+
+Shared gains **58,019.0688 µm² of whole rows / 49,316.20848 µm² of allowance**.
+T0/T3 remain separate paired-nibble fences, with the original 40/70/40 µm channel
+widths, 24 µm perimeter, 10 µm west gap, SRAM origin/halo and both supply hookups.
+The 85% guard, 10.4 ns clock, hold uncertainty and repair margins are unchanged.
+This row-only pass justified a fresh floorplan/PDN/placement/CTS/repair experiment;
+[RESULTS.md](RESULTS.md) distinguishes its accepted stages from this estimate.
+
+### Measured rebalance m: legal CTS and rejected repair
+
+Fresh run m regenerates floorplan/PDN/placement from h's frozen synthesized
+pre-floorplan state; it does not reuse l3's raw placement. Step22 is accepted
+legal CTS, with fresh zero placement violations and production ownership,
+outline, corridor/halo and capacity checks passing. The accepted-ODB census is
+`target/physical-audit/rebalance-m/accepted-v2-area.tsv`. Step24's final production
+capacity log supplies the **unlegalized** repair column, to its printed precision:
+
+| Region | Accepted CTS cells (µm²) | Counted rows (µm²) | CTS utilization | Raw repaired cells (µm², log precision) | Raw utilization (printed) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| T0 | 15,337.1232 | 49,669.2000 | 30.8785% | 17,345.664 | 34.92% |
+| T1 | 14,364.6048 | 74,305.1232 | 19.3319% | 16,053.811 | 21.61% |
+| T2 | 14,288.4000 | 74,305.1232 | 19.2294% | 15,888.701 | 21.38% |
+| T3 | 14,288.4000 | 49,669.2000 | 28.7671% | 16,316.899 | 32.85% |
+| Shared | 126,626.9760 | 212,840.0064 | 59.4940% | 146,774.074 | 68.96% |
+| eFPGA | 39,677.2992 | 101,987.4240 | 38.9041% | 47,047.392 | 46.13% |
+| SRAM support | 11,684.7360 | 85,632.4224 | 13.6452% | 13,856.573 | 16.18% |
+| eTPU | 50,598.1728 | 240,651.1296 | 21.0255% | 56,752.618 | 23.58% |
+
+Accepted CTS has **18,951 standard cells / 286,865.7120 µm²**, plus exactly one
+**15,240.4480 µm²** SRAM: **18,952 instances / 302,106.1600 µm²** total.
+Shared has **54,287.02944 µm²** headroom below 85% at CTS. After repair its logged
+cell area grows by about **20,147.098 µm²**, still about **34,139.931 µm² below**
+the unchanged shared allowance. All eight post-repair capacity checks pass;
+none of these regions is over the 85% threshold.
+
+Nevertheless, **repair does not reach a legal accepted state**. Stock DPL fails
+on `cpu.u_core.g_nib[4].u_nib._776_` after inserting **2,525** hold buffers.
+The failing T2 footprint was not narrowed and is only **21.38%** occupied by the
+row counter. Its low average density cannot prove local legalizability. The
+flow exits **1, not OOM**; step24 has neither `state_out.json` nor an ODB, and
+step25 is not reached. Total raw standard-cell area is printed as
+**330,035.73 µm²**, not a legalized footprint. The unchanged 500/100 µm
+legalizer limits may be relevant, but the failed cell's post-repair position
+and local available sites were not saved, so the log alone does not prove the
+specific legalization root cause.
+
+The completed read-only **m2** audit independently passes accepted-CTS
+ownership/outline/capacity and placement checks, verifies **37,905 supply
+ITerms**, and reports all shapes connected on both **VPWR and VGND**. The one
+SRAM retains **VDD!/VDDARRAY! → VPWR, VSS! → VGND**. These fresh PSM checks are
+separate from m's newly generated step08 **0/0/0** PDN counters; no post-repair
+power check is possible without a saved repaired ODB. Twenty lower-edge VGND
+PDN-generation warnings remain.
+
+This is measured progress past the shared-capacity blocker, **not post-repair
+fit or timing closure**. Fresh three-corner STA on accepted CTS reports setup WS
+**+2.81558 / −4.77992 / −0.000924594 ns** and hold WS
+**−0.166903 / −0.0488662 / −0.120523 ns** (fast/slow/typical). The slow corner also
+has **−2.70928 ns** register-to-register setup WS, independent of external output
+budgets. These are placement-estimated, propagated-clock results with unchanged
+constraints, not routed timing or results of the rejected repair. The later
+optimizer still warns of unresolved setup at `zero_hi_out`.
+[RESULTS.md](RESULTS.md#completed-m-capacity-passes-post-repair-legalization-fails)
+records accepted/rejected stages, fresh versus inherited power evidence,
+source hashes and the targeted next diagnostic. Further geometry growth is
+not justified by this failure alone.
+
+### Historical initial mapped cells, before placement or CTS
 
 Source: the real `13-openroad-floorplan/openroad-floorplan.log` in
 `target/physical-brick-draft-5/middle/runs/u-middle-20261214-d/` (middle variant).
@@ -196,7 +280,7 @@ clock helpers / 11,269.2384 µm²**, bringing shared to **131,338.9728 µm²**. 
 151,097.7888 µm² row capacity this is **86.92%**, rejected by the unchanged guard.
 The intermediate CTS views are **not an accepted or legal CTS result**.
 
-The current shared rectangle moves its west edge another 6 µm, to
+The h/l shared rectangle moved its west edge another 6 µm, to
 **(410,30)–(650,680) µm**, keeping **10 µm** to the unchanged west peripheral fences.
 Its actual counted rows are **154,820.9376 µm²**, projecting **84.8328%** occupancy
 for g's CTS cells and just **258.8242 µm²** below 85%. The narrower-west-gap
@@ -269,10 +353,10 @@ are raw repaired cell areas, **not accepted post-CTS footprints**.
 The largest full-height strip, `(400,24)–(650,686.64)`, has only
 **164,166.9120 µm²** of counted rows. It would be **106.4313%** full and short
 **35,183.0304 µm²** at 85%, even after eliminating the entire west gap. The
-selected current strip is short **43,127.10864 µm²** at 85%. Smaller expansions cannot
-solve this measured blocker; none is selected. All independent footprints,
-U channels, corridor, halo and PDN20 remain unchanged. This bounds the current
-single-strip topology, not every possible floorplan or helper ownership policy.
+h/k strip is short **43,127.10864 µm²** at 85%. Expanding only into its adjacent
+unused margins cannot solve that measured blocker. This historical bound holds
+the old tiny-pair footprints and all-shared helper accounting fixed; it does not
+bound the later connectivity-aware ownership or the current west-tiny rebalance.
 
 Detached run k used the corrected classifier and the accepted pre-repair
 state with unchanged geometry and gates. It exited **1**, not OOM, at
@@ -299,7 +383,7 @@ Read-only connectivity tracing assigns only **1,126 / 18,387.1296 µm²** of
 the 2,571 delay cells exclusively to shared sinks; the others serve peripherals,
 tiny CPUs or mixed sink regions. All upstream drivers are internal.
 Even optimistically removing all **1,445** other delays from shared's charge
-leaves **151,128.6336 µm²**, above the current 85% allowance by
+leaves **151,128.6336 µm²**, above the h/k 85% allowance by
 **19,530.83664 µm²**. Sink-aware ownership may avoid artificial concentration,
 but alone cannot make this unchanged shared strip fit, and would not remove
 any cell area. The first non-helper sink is not necessarily the STA endpoint.
@@ -309,9 +393,9 @@ records the expanded paths, clock/library/SDC provenance, helper-region table,
 and positive external min-path checks. That investigation changed no repair
 margin, clock uncertainty, helper assignment or footprint.
 
-### Connectivity-aware helper accounting (unchanged geometry and guards)
+### Historical connectivity-aware helper accounting (h/l geometry)
 
-The current hook changes only ownership of electrically verified, exclusively
+The ownership change affected only electrically verified, exclusively
 single-region clock branches/dummy loads and supported hold delays. Ordinary
 signal buffers retain their hierarchy/default ownership. Every cell still
 contributes its full master area; cross-region branches stay shared. No timing
@@ -355,8 +439,9 @@ post-repair legalization**:
 The repaired area is derived from the full-precision rejection ratio
 `0.9474035790880005` × unchanged row area, rounded to 0.0001 µm²; the log prints
 146,677.910 µm². Occupancy is **94.7404%**. This is **90.72 µm² below** j's
-reclassified shared area despite **76 more** logged hold buffers, but no l
-repaired ODB exists to establish its per-master or per-region distribution.
+reclassified shared area despite **76 more** logged hold buffers. The later l3
+diagnostic captured a raw repaired ODB and confirmed this area, without accepting
+or legalizing it; its per-master/destination census is summarized in RESULTS.md.
 The pre-legalization hold console reports are not accepted timing; setup also
 retains `RSZ-0062` and a `zero_hi_out` violation.
 
@@ -369,7 +454,7 @@ reports and completed rejection. PDN zeros are inherited from h, not fresh
 post-CTS or post-repair supply proof. Neither the accounting probes nor l's
 failed repair establish accepted post-repair placement or power safety.
 
-### Remaining rectangular shared-row envelope (read-only measurement)
+### Historical shared-row envelope with the old tiny footprints
 
 Two detached OpenROAD jobs load h's **accepted** CTS ODB, pass the production
 outline audit, and count whole row sites for candidate rectangles. They do not
@@ -380,7 +465,7 @@ Evidence: `target/physical-audit/shared-budget/measure-spare.{tcl,log}` and
 
 | Candidate shared bounds (µm) | Actual rows (µm²) | 85% cell limit (µm²) | Headroom from h (µm²) |
 | --- | ---: | ---: | ---: |
-| Current `(410,30)–(650,680)` | 154,820.9376 | 131,597.79696 | 393.08976 |
+| h/l `(410,30)–(650,680)` | 154,820.9376 | 131,597.79696 | 393.08976 |
 | `(410,26)–(650,684)` | 156,631.7088 | 133,136.95248 | 1,932.24528 |
 | `(410,24)–(650,686.64)` | 157,537.0944 | 133,906.53024 | 2,701.82304 |
 | `(408,24)–(650,686.64)` | 159,115.6224 | 135,248.27904 | 4,043.57184 |
@@ -389,9 +474,11 @@ Evidence: `target/physical-audit/shared-budget/measure-spare.{tcl,log}` and
 
 The last row is a **geometric upper bound**, touching the west peripheral
 fences and removing the west gap completely; it is not selected or demonstrated
-routing-safe. The actual current plan retains its 10 µm gap. Extending the
-vertical bounds from 686 to 686.64 does not add a whole row at these coordinates.
-The independent footprints, corridor, channels, halo and 85% guard are unchanged.
+routing-safe. The rebalance retains the 10 µm west gap instead and changes the
+west tiny-pair widths; this old envelope is not a bound on that new geometry.
+Extending the vertical bounds from 686 to 686.64 did not add a whole row at these
+coordinates. No peripheral footprint, corridor, channel width, halo or 85% guard
+is reduced by the rebalance.
 
 ## ULPI area implications that are actually supported
 

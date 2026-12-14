@@ -22,16 +22,16 @@
     "sram_size": [236.8, 64.36],
     "sram_halo_um": 10,
     "regions": {
-      "tiny0": {"rect": [690, 390, 960, 670], "prefixes": ["cpu/u_core/g_nib[0]", "cpu/u_core/g_nib[1]"]},
+      "tiny0": {"rect": [780, 390, 960, 670], "prefixes": ["cpu/u_core/g_nib[0]", "cpu/u_core/g_nib[1]"]},
       "tiny1": {"rect": [1000, 390, 1270, 670], "prefixes": ["cpu/u_core/g_nib[2]", "cpu/u_core/g_nib[3]"]},
       "tiny2": {"rect": [1000, 40, 1270, 320], "prefixes": ["cpu/u_core/g_nib[4]", "cpu/u_core/g_nib[5]"]},
-      "tiny3": {"rect": [690, 40, 960, 320], "prefixes": ["cpu/u_core/g_nib[6]", "cpu/u_core/g_nib[7]"]},
-      "shared": {"rect": [410, 30, 650, 680], "prefixes": ["cpu"]},
+      "tiny3": {"rect": [780, 40, 960, 320], "prefixes": ["cpu/u_core/g_nib[6]", "cpu/u_core/g_nib[7]"]},
+      "shared": {"rect": [410, 30, 740, 680], "prefixes": ["cpu"]},
       "efpga": {"rect": [30, 390, 400, 670], "prefixes": ["fabric", "efpga_memory"]},
       "sram": {"rect": [30, 40, 400, 340], "prefixes": ["data_sram", "cpu_memory", "sram_arbiter"]},
       "etpu": {"rect": [1310, 40, 1694, 670], "prefixes": ["accelerator"]}
     },
-    "channels": [[960, 40, 1000, 670], [690, 320, 1270, 390], [650, 40, 690, 670]],
+    "channels": [[960, 40, 1000, 670], [780, 320, 1270, 390], [740, 40, 780, 670]],
     "pdn_macro_connections": ["data_sram[./]u_macro VPWR VGND VDD! VSS!", "data_sram[./]u_macro VPWR VGND VDDARRAY! VSS!"],
     "pdn_hpitch_um": 20,
     "integration_contract": "Generate with python3 -m scripts.librelane.staged.physical_config all; execute only via physical_flow_class(). Serialize physical_target as Tcl dict ::physical_plan. Source physical.tcl after floorplan, then physical::apply. Use deferred_flatten; keep exact nibble prefixes. Immediately after PDN require physical::require_zero_pdn; before each legalization use physical::repair; after legalization use physical::audit with actual placement and PDN metrics. Never substitute legacy br_stage, omit client RTL, use the FPGA SRAM model in ASIC synthesis, or tie off the cascade ports. The standalone top exposes logical ports, not a legal Tiny Tapeout pin map."

@@ -82,7 +82,13 @@ set bad $plan
 dict set bad regions efpga rect {0 390 400 670}
 rejects {physical::validate $bad} "perimeter corridor"
 set bad $plan
-dict set bad regions shared rect {440 40 700 670}
+dict set bad regions shared rect {440 40 820 670}
+rejects {physical::validate $bad} "overlaps"
+set bad $plan
+dict set bad channels {{960 40 1000 670} {780 320 1270 390} {650 40 690 670}}
+rejects {physical::validate $bad} "routing channel"
+set bad $plan
+dict set bad regions tiny0 rect {690 390 960 670}
 rejects {physical::validate $bad} "overlaps"
 set bad $plan
 dict set bad channels {{945 320 1010 400}}

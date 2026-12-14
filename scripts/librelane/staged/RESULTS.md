@@ -1,7 +1,214 @@
 # Physical audit — 2026-12-14
 
+## Geometry rebalance m — fixed die and unchanged guards
+
+The current `plan.json:physical_target` expands shared from
+`(410,30)–(650,680)` to **`(410,30)–(740,680)` µm**. T0/T3 start at x=780
+instead of 690, retaining their separate paired-nibble ownership and U order;
+T1/T2 and the independent eFPGA/eTPU/SRAM footprints do not change. The adjacent
+vertical channel moves east, and the horizontal channel begins at x=780;
+channel widths remain **40/70/40 µm**. The die remains **1724.16 × 710.64 µm**,
+with the **24 µm** perimeter, **10 µm** west gap, SRAM origin/halo, both SRAM
+supply hookups and **20 µm** PDN horizontal pitch unchanged.
+
+This changes geometry only: the committed connectivity classifier, RTL, SDC,
+**85%** regional cap, **10.4 ns** clock, **0.25 ns** hold uncertainty and **0.1 ns**
+hold-repair margin are unchanged. No false path or instruction-memory exception
+was added. Retained l3 evidence, not a rerun of that diagnosis, supplies the
+**146,677.9104 µm²** shared repair numerator.
+
+### Frozen experiment and row-budget preflight
+
+All four configs were generated under
+`target/physical-brick-rebalance-20261214/{standalone,low-end,high-end,middle}/`.
+The row-only check first loaded retained l3 `repaired-before-capacity.odb` and
+called the production capacity counter with the new rectangles. It passed all
+eight regions: shared **212,840.0064 µm²** usable rows, **68.9146%** occupancy,
+**34,236.09504 µm²** below its **180,914.00544 µm²** allowance. T0/T3 measure
+**34.9553% / 32.9169%**. `AREA.md` gives the complete table. No cells were moved
+or legalized by this check; it is not PDN, placement or timing evidence.
+
+The subsequent fresh geometry flow consumes h's accepted **step12 pre-floorplan**
+state, not an old placed/clocked ODB. It requests `OpenROAD.Floorplan` through
+`OpenROAD.STAMidPNR-2`, with all production hooks and gates active. It reuses h's
+frozen synthesized RTL so that changed live RTL cannot confound the geometry
+comparison. The initial state has **no PDN metrics**; subsequent PDN results are
+fresh, unlike l/l3's inherited h counters.
+
+Evidence root: **`target/physical-audit/rebalance-m/`**.
+
+- `preflight.json` verifies all four live/generated and frozen source manifests;
+  the only source-manifest difference from l is `scripts/librelane/staged/plan.json`.
+- `snapshot-manifest.json` hashes **1,544** immutable files, including the source,
+  PDK, generated wrappers and every referenced h input view. SHA-256:
+  `3f49a89b1610727e5628f7779c3a75bcf6277526eec7aec0fbc25f412baac5e8`.
+  The copied PDK is a materialized directory; its contents, not a presumed
+  symlink target, were checked against the pinned input manifest.
+- h step12 state SHA-256:
+  `abeb5056ca0f0827b67f00a61209330fa5d474b86ac43886d93fa869e52148c5`.
+  Synthesized netlist SHA-256:
+  `d20434a581435aac1168d4082c9946f8b5d8073deabe41d4386da8f6edd25e3b`.
+- Middle config SHA-256, unchanged from h:
+  `68b9d67a8a6a8a82a681c930a76ee80143102b889cb2d81e9b195c3a9e2b4fde`.
+  Copied production hook SHA-256:
+  `f5fd2668b0986c8668cf7ad488c4293084f0cefba5c6e93acb506a9f4fb1a050`.
+  New serialized plan SHA-256:
+  `d5aea204927d8316bc5d9ef19a31b3cb93f7cb4cd95c0f4d24b470d219b949ef`.
+- PDK pin: `e73adb4045731ddec21634146d536380057f6a26`; LibreLane
+  **3.1.0.dev8**, OpenROAD **26Q4**. All four real flow schemas loaded.
+- Immutable **local image ID**:
+  `sha256:c575cd541f3b19f736adb2002f0ebd71e40d7655d2ecb0ca21f8975b6dad90e3`.
+  This is not a claimed upstream registry digest. `launch.json` records the exact
+  detached argv: network disabled, **4 CPUs / 8 GiB**, UID:GID 1001:1002,
+  read-only source snapshot, separate writable run/evidence, no container timeout.
+- Container: `physical-rebalance-20261214-m`, ID
+  `5d89f9edb8d63ab1f5688eb1978afe95b7ba35e2d82f7c4f2ab0b5465e9ec323`.
+  Persistent logs: `row-budget.log`, `row-budget.tsv`, **`run-m.log`**.
+  Flow output: `target/physical-brick-rebalance-20261214/middle/runs/u-middle-20261214-m/`.
+  h/l/k outputs are preserved separately.
+
+### Completed m: capacity passes; post-repair legalization fails
+
+The container exited **1**, **not OOM**, at **18:52:06.552580261 UTC**
+(started 18:48:37.503686620 UTC). `final-inspect.json` and
+`final-evidence.json` retain the outcome, **173 artifact hashes**, all accepted
+state metrics and the final capacity log values. All **1,544** frozen files
+reverified unchanged; all four live source/generated manifests still matched
+at the recorded observation. This does not qualify later RTL changes.
+
+| Stage | Actual result |
+| --- | --- |
+| 08 GeneratePDN | Accepted; fresh aggregate/VPWR/VGND connectivity counts **0/0/0**. Both grid reports are empty. Twenty lower-edge VGND `PDN-0110` warnings remain. |
+| 17 PowerGridViolations | Accepted. These are m's fresh PDN results, not inherited h/l counters. |
+| 19 Post-GPL repair and 21 detailed placement | Accepted; fresh placement violations **0**, production ownership/outline/capacity checks pass. Shared after post-GPL repair: **120,098.765 µm²**, **56.43%**. |
+| 22 CTS | Accepted; **18,952 instances**, fresh placement violations **0**, all eight regional checks pass. Shared **126,626.9760 / 212,840.0064 µm² = 59.4939730%**. |
+| 23 Mid-PnR STA | Accepted report generation, **not timing closure**. Fresh typical-corner setup WS **−0.000924594 ns**, hold WS **−0.120523 ns**; 1 setup / 56 hold violating endpoints. |
+| 24 Post-CTS repair | All eight capacity checks pass after setup/hold insertion. Shared **146,774.074 µm²**, printed utilization **0.6896**, approximately **34,139.931 µm² below 85%**. Then **`DPL-0017`** rejects legalization. |
+| 25 Mid-PnR STA | **Not reached.** No accepted repaired state or repaired ODB exists. |
+
+The exact new error is:
+
+```text
+[DPL-0017] cannot place instance cpu.u_core.g_nib\[4\].u_nib._776_.
+```
+
+It occurs in the stock diamond detailed placer, after the production
+`physical::repair` membership/capacity check, with the unchanged
+`-max_displacement {500 100}` settings (printed search **±1041 sites / ±26 rows**).
+T2 is **unchanged geometry**, and its repaired cells occupy only **21.38%** of
+its counted rows. This is a **legalization failure**, not another 85% rejection;
+it does not by itself identify displacement, local congestion or a fence/placer
+interaction as the root cause. The failed step has no saved raw ODB from which
+to prove one of those possibilities. No footprint, displacement setting or gate
+was adjusted to conceal the failure.
+
+Before that rejection, setup repair removed **7** buffers, inserted **118**,
+resized **234** instances and swapped **69** pins. It warned `RSZ-0062` and still
+reported approximately **−0.681 ns** setup WNS at `zero_hi_out`. Hold repair
+inserted **2,525** delay cells and reported **+0.100 ns** worst slack at its last
+in-memory iteration. These optimizer values precede failed legalization and
+are **not accepted post-repair timing**. The fresh typical STA belongs to step23;
+pre-placement and other inherited state metrics must not be presented as fresh
+post-CTS analysis. [AREA.md](AREA.md#measured-rebalance-m-legal-cts-and-rejected-repair)
+gives the full regional areas.
+
+Accepted CTS state SHA-256:
+`4265aa0c4feb806b8c496b8391c5c30623803d3a0c48a56fa9e2cfbcdb65b266`.
+Accepted CTS ODB:
+`cb1c5ec0174a6e88d87c19dad2f3473516417ceacbaf492db629f4393a451d2c`.
+Step24 rejection log:
+`51028eaa7f9e3be014157043efe44f5ddc83cf0363a4262ee5175e45c7c03dc3`.
+
+The next justified experiment is a **target-only observer replay of m step24**
+from accepted CTS: capture the repaired database immediately before stock DPL,
+without changing membership, capacity checks, timing or the failing invocation.
+Measure the failed cell's master/bbox, assigned fence, initial position, allowed
+rows/sites and nearby resized/inserted cells; then compare legalizer-only runs
+on that *same* capture. That can distinguish a displacement/search issue from
+local placement/fence behavior. Another region expansion is not supported by
+the present low T2 utilization. Any legalized candidate must still pass the full
+outline, 85%, power and fresh STA checks; false paths are not a remedy.
+
+### Accepted CTS: fresh power and three-corner timing audit
+
+The separate read-only audit **m2** completed with **exit 0, not OOM**, at
+**18:53:19.198336371 UTC**, after starting at 18:52:44.085515359 UTC. Container
+`physical-rebalance-audit-20261214-m2`, ID
+`acde30c4eb44a956fb0fea672789cab8d96bce45e6ddbbd7bc12566c86d85a08`, used the same
+immutable local image with **2 CPUs / 8 GiB**, network disabled, detached and
+without a container timeout. The frozen snapshot and m run were mounted
+read-only. `audit-launch-v2.json` records its exact command; the input accepted
+CTS ODB/state hashes above are unchanged.
+
+`audit-accepted-v2.log` records the production ownership/outline/capacity audit,
+`check_placement`, and all **37,905 supply ITerms** connected to their expected
+nets. Exactly one SRAM has **VDD! and VDDARRAY! → VPWR, VSS! → VGND**. Fresh
+standalone PSM checks report **all shapes connected on both VPWR and VGND**.
+These are new accepted-CTS connectivity checks, distinct from m's fresh step08
+PDN counters and the copies of those counters inherited by later m states.
+They do **not** prove connectivity after the rejected repair, for which no ODB
+exists, or erase the twenty PDN-generation warnings.
+
+The first observer attempt, preserved in `audit-accepted.log` and
+`audit-v1-{inspect,evidence}.json`, exited 1 after VPWR PSM succeeded: it tried
+to open an error report that successful standalone PSM does not create.
+It did not reach VGND or STA. V2 corrects only this target-side observer
+assumption, rejects stale/nonempty error files, and changes no production gate.
+
+Three public `OpenROAD.STAMidPNR` invocations then read the **same accepted
+step22 state**, one per configured corner. Their logs explicitly load the
+respective libraries, use **placement-estimated parasitics**, and their
+`resolved.sdc` retains the **10.4 ns clock**, **0.25 ns uncertainty** and
+`set_propagated_clock`; detailed paths include clock insertion delays. These
+are fresh report values, not the unrelated corner metrics inherited in state
+JSON, and are **not routed timing**:
+
+| Corner | Setup WS (ns) | Setup violating endpoints | Hold WS (ns) | Hold violating endpoints | Setup register-to-register WS (ns) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| `nom_fast_1p32V_m40C` | +2.81558 | 0 | −0.166903 | 2,265 | +5.83775 |
+| `nom_slow_1p08V_125C` | **−4.77992** | 60 | −0.0488662 | 4 | **−2.70928** |
+| `nom_typ_1p20V_25C` | −0.000924594 | 1 | −0.120523 | 56 | +2.95537 |
+
+The slow corner has **56 register-to-register setup violations**, so the setup
+problem is not confined to an external output budget. Maximum-slew violation
+counts are **0 / 3 / 2** (fast/slow/typical); maximum-capacitance and fanout counts
+are zero. The worst setup endpoint remains `zero_hi_out`; the worst fast hold
+path is `cpu_memory._563_/Q` to SRAM `A_ADDR[1]`, with **0.276635 ns** library
+hold in addition to uncertainty. Capacity success is therefore not timing
+closure, and neither a false path nor a reduced hold margin is justified.
+
+Evidence under `target/physical-audit/rebalance-m/`:
+
+- `accepted-v2-area.tsv`: exact accepted-CTS region census and occupied bounds.
+- `cts-sta-all.log` and `cts-sta-<corner>/`: fresh `or_metrics_out.json`,
+  `max.rpt`, `min.rpt`, `resolved.sdc`, logs and accepted report-generation states.
+- `audit-v2-final-inspect.json` and `audit-v2-final-evidence.json`: final outcome,
+  **86 artifact hashes**, all **1,544** frozen files reverified unchanged, and all
+  four live/generated manifests matching at **18:53:37.258839 UTC**. This remains
+  evidence for the frozen h RTL snapshot, not subsequent source changes.
+  Final audit receipt SHA-256:
+  `0ddf6e04356a87a81d13e9c258046574b858c46145f891ce82a4df32a2e81e41`.
+
+No accepted post-repair state, routed design, IR/EM, DRC, LVS, Tiny Tapeout pin
+qualification or signoff result exists.
+
+### Rebalance regression checks
+
+`validation-final.log` and the final `validation-confirmation.log` record
+**53 passing targeted Python tests**, clean
+`py_compile`, Ruff format/check and strict mypy for both physical Python modules.
+Full staged discovery (`-p '*test*.py'`) ran **129 tests: 116 pass, 13 optional-tool
+skips** in `staged-all-tests.log`. The tests execute **158 static Tcl checks × four
+variants**; `tcl.log` separately
+records the same **158 × four** through `tclsh`. New checks reject the obsolete
+west-channel/tiny boundary when combined with expanded shared, and verify all
+preserved channel widths. Existing exact-85%-accept/86%-reject, ambiguous or
+cyclic helper topology, PDN freshness and before/after placement/CTS checks remain.
+Static fixtures are not physical run evidence.
+
 ## Connectivity-aware helper ownership
 
+This section records historical h/l geometry, before rebalance m.
 Baseline: committed `d537452`. The only flow behavior change is ownership of
 hierarchy-unowned, electrically verified helpers. `physical::db_assignment` is
 used by floorplan application, repair and outline auditing:
@@ -153,8 +360,8 @@ unchanged row area**, rounded to 0.0001 µm²; the log itself prints three decim
 Occupancy is **94.7404%**. The tiny-region checks printed before shared passed;
 the later eFPGA/SRAM/eTPU capacity checks were not reached in this invocation.
 Compared with j's reclassified accounting, l has **76 more logged hold buffers**
-but **90.72 µm² less shared area**. Without l's repaired ODB, those differences
-cannot establish its per-master or destination-region distribution.
+but **90.72 µm² less shared area**. The completed l3 raw capture below establishes
+l's actual per-master and destination-region distribution; it remains unaccepted.
 
 Only steps **01 (CTS)** and **02 (typical STA)** have accepted states. Step03
 saved **no output state or ODB**; step04/final STA was not reached. The raw
@@ -167,27 +374,42 @@ an ownership-validation error. Local ownership improved legal CTS placement but
 did not remove hold-repair demand or make shared fit. The remaining setup
 violation is an additional timing blocker, not the cause of this capacity exit.
 
-### Next diagnostic experiment, not executed
+### Completed l3 raw capture and destination census
 
-Replay **only `OpenROAD.ResizerTimingPostCTS` from l's accepted step02**, using
-its frozen config, hook, SDC, views and RTL. Limit additions to a separate
-`target/` diagnostic launcher/observer: capture a raw ODB just before the
-post-repair wrapper calls `physical::repair`, then let the original capacity
-check fail normally. Do not emit an accepted state or suppress the error.
+`target/physical-audit/helper-raw-l3/` retains the completed diagnostic from l's
+accepted step02. Its observer wrote `repaired-before-capacity.odb` immediately
+before the unchanged production hook rejected shared at **94.7404%**. The main
+container exited **1**, not OOM-killed, at **12:48:06.527452146 UTC**; the separate
+read-only probe exited **0** at **12:48:15.557266109 UTC**. Neither output is an
+accepted post-repair state or legalized database. These retained results were
+used directly for the geometry work; the l2/l3 diagnosis was not rerun.
 
-Use that unaccepted capture for a per-master/per-region census through the
-production ownership classifier and trace helpers to real destinations and STA
-endpoints. Report the shared instruction-memory feedback paths suggested by
-retained h/j evidence, the remaining `zero_hi_out` setup path, and launch/capture
-clock contributions; h/j's exact distribution must not be assumed for l. The
-expected first check is reproduction of approximately **146,677.9104 µm² /
-94.7404%** shared occupancy and the same rejection. The census would distinguish
-remaining conservative cross-region accounting from genuine shared-local
-min-delay cost and identify whether clock skew contributes to the costly paths.
-This does not presume either mechanism is proven. Any subsequent functional or
-architecture optimization needs separate authorization and equivalence/timing
-checks. No guard, footprint, uncertainty, repair margin or false path changes
-are part of this experiment.
+`census-summary.json`, `capacity-summary.json`, `before-imem-summary.json`,
+`negative-setup-helper-paths.json` and the retained timing reports establish:
+
+- Shared's **146,677.9104 µm²** comprises functional logic **105,828.5088**,
+  ordinary buffers **15,576.6240**, clock branches **6,217.9488**, dummy loads
+  **406.4256**, and **1,142** hold cells / **18,648.4032 µm²**. All cells count.
+- **1,024** shared hold cells / **16,721.5104 µm²** serve instruction-memory
+  self-feedback, 128 per bank. All 1,024 fast pre-repair feedback paths are
+  negative (worst **−0.055451 ns**); their typical slacks are positive but all
+  remain below the unchanged +0.1 ns repair target. CRPR cancels the common
+  clock contribution. This is real shared-local min-delay cost, not an external
+  min-delay omission or evidence for a false path.
+- Potentially local ordinary data buffers account for only **9,023.0112 µm²**;
+  even reassigning all of that would leave **6,057.10224 µm²** of shared overflow.
+  No such reassignment was implemented.
+- The raw slow maximum-delay report's 30 worst paths include 19 negative
+  endpoints, 18 traversing hold helpers. `zero_hi_out` is **−0.850550 ns** without
+  a hold cell; a matrix endpoint is **−0.150700 ns**. `hold6980` is entirely
+  eTPU-owned and adds **0.691501 ns** in that path. Area relief alone cannot
+  establish setup closure.
+
+The raw capture precedes stock supply reconnection: **2,741 cells / 5,482 supply
+pins** are disconnected there. It is not power-safe. l inherited h's PDN zeros;
+there is no fresh l3 PDN measurement. `provenance-final.json`, `final-inspect.json`
+and `wrapper-verification.json` retain exact frozen-input, exit and observer
+provenance. No timing/area constraint was relaxed.
 
 ### Regression evidence
 
@@ -467,9 +689,10 @@ as today, does not solve this blocker; no cell area would actually disappear.
   not arbitrary removal to fit area.
 
 None of these possibilities has been implemented or demonstrated safe.
-The current blocker remains k's **112.8561% shared occupancy**, with setup
-repair also incomplete. The independent footprints, fixed die, U channels,
-corridor, halo, PDN stop and 85% guard remain unchanged.
+The blocker at that historical checkpoint was k's **112.8561% shared occupancy**,
+with setup repair also incomplete. Later connectivity-aware l/l3 reduced the
+counted shared occupancy to **94.7404%**, still failing; the geometry experiment
+is recorded separately above. No timing or capacity relaxation was used.
 
 ### Diagnostic execution and provenance
 
@@ -559,10 +782,10 @@ OpenROAD measurement (exit **0**, including the expected captured rejection).
 | Shared bounds (µm) | Actual row area (µm²) | g CTS area / rows | Headroom below 85% (µm²) |
 | --- | ---: | ---: | ---: |
 | g `(416,30)–(650,680)` | 151,097.7888 | 86.9232% | −2,905.8523 |
-| **Current `(410,30)–(650,680)`** | **154,820.9376** | **84.8328%** | **258.8242** |
+| **h/l `(410,30)–(650,680)`** | **154,820.9376** | **84.8328%** | **258.8242** |
 | `(408,30)–(650,680)` | 156,372.2496 | 83.9912% | 1,577.4394 |
 
-The numerator is **131,338.9728 µm²** in each projection. The current fence
+The numerator is **131,338.9728 µm²** in each projection. That historical fence
 uses only 6 µm more of the unused west gap and retains **10 µm** clearance to
 both west-side peripheral fences. Every independent footprint, all U channels,
 the 24 µm perimeter, SRAM origin/10 µm halo and PDN20 stay unchanged. The 10 µm
@@ -1141,6 +1364,7 @@ Reproduce the new static checks without creating or editing a Python file:
 python3 - <<'PY'
 import json, tkinter
 from pathlib import Path
+
 p = json.loads(Path('scripts/librelane/staged/plan.json').read_text())['physical_target']
 t = tkinter.Tcl()
 def obj(x):

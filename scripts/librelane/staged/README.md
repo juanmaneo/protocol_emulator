@@ -15,63 +15,57 @@ These are **separate diagnostic structural copies**, not replacements for produc
 
 ## Current single-brick U flow
 
-The current production `br_brick` target is separate from the historical diagnostic
+The production `br_brick` target is separate from the historical diagnostic
 copies below. `physical_config.py` uses one SRAM, four paired-nibble U fences,
 shared CPU control, one four-LUT eFPGA, one eTPU and a reserved perimeter corridor.
 The 20 µm horizontal PDN pitch lands on the SRAM's short upper `VDDARRAY!` pins;
 50 µm missed them at the fixed origin. Both SRAM supplies remain connected to VPWR.
-Run f passed PDN, then stopped before legalization because post-GPL repair filled
-the shared strip to 91.15%, above the unchanged 85% limit. Run g's first expansion
-passed legal placement, then exposed unclassified CTS inverter dummy loads and
-further clock-helper growth. The current strip uses measured unused space only:
-`(410,30)–(650,680)` µm, preserving a 10 µm west gap and all independent block
-footprints, U channels, corridor and SRAM halo. Clock-only dummy loads are checked
-and counted, not exempted. Detached run h **passed legal placement and CTS**:
-shared measured 84.7461%, leaving only 393.09 µm² below the 85% guard. Run i's
-post-CTS repair stopped on an unrecognized inserted IHP delay gate, before
-capacity or legalization. The narrow fix checks connected, distinct signal
-input/output nets on exactly the PDK's `holdN`/`dlygate4sd[123]_1` cells. In
-baseline `d537452`, all unowned helpers were charged to shared. A real diagnostic replay found 2,571 delay cells and
-**174,724.9056 µm²** of shared logic, rejected at **112.8561%** occupancy by the
-unchanged production gate. Even the largest rectangular strip preserving the
-other footprints and channels is short **35,183.0304 µm² at 85%**. That upper
-bound removes the west gap and is not selected or routing-qualified; the current
-10 µm west gap is retained. This bounds baseline all-shared accounting, not every
-possible floorplan or connectivity-aware ownership.
-Detached confirmation k exited **1**, not OOM, at the same capacity gate,
-before detailed placement, with no accepted repair state or saved ODB. See
-[current run evidence](RESULTS.md) for the exact h configuration and the raw,
-**unaccepted** j repair database. The connectivity-aware replay described below
-now also has accepted legal CTS, but no accepted post-CTS repair.
 
-[Read-only hold diagnosis](RESULTS.md#hold-repair-root-cause-investigation-read-only)
-finds internal timing demand, not external-interface hold repair: 2,263 fast
-negative endpoints versus 84 typical. Blanket 0.25 ns hold uncertainty drives
-most broad standard-cell demand, while true SRAM hold/skew remains even without
-that term in an arithmetic sensitivity check. Charging every delay helper to
-shared further concentrates area, but redistributing non-shared-serving delays
-alone still exceeds the 85% shared allowance. Positive external min-path slacks
-validate only the current generic budgets, not ULPI or board timing.
+The current geometry expands shared to **`(410,30)–(740,680)` µm** and narrows
+T0/T3 to **`(780,390)–(960,670)` / `(780,40)–(960,320)` µm**. T1/T2 and the
+independent SRAM/eFPGA/eTPU footprints are unchanged. The U routing channels
+remain **40/70/40 µm** wide; the fixed **1724.16 × 710.64 µm** die, **24 µm**
+perimeter, **10 µm** west gap and SRAM origin/halo are preserved. See
+[AREA.md](AREA.md#current-one-sram-rebalance--2026-12-14) for all rectangles and
+actual whole-row budgets. This rebalance uses measured west tiny-pair slack,
+not a higher capacity limit or lower timing margin.
 
-Current ownership follows checked connectivity for hierarchy-unowned clock
-buffers, clock-only dummy loads and the three supported hold-delay masters.
-A helper moves only when all real downstream sinks belong to one region;
-cross-region branches stay shared. Dummy loads are excluded from real sinks
-but follow their driving subnet. Ordinary data buffers are traversed, never
-reassigned; explicit RTL hierarchy remains authoritative. Multiple drivers,
-cycles, missing real sinks/sources and malformed pins fail before group changes.
-All cells still count, and the geometry, PDN, SDC and 85% limit are unchanged.
-On retained h, 178 clock helpers / 4,604.9472 µm² become local. On raw j, an
-additional 1,430 hold helpers / 23,351.328 µm² become local, but shared still
-fails at **94.7990%**, **15,170.83344 µm² above its 85% allowance**. This is
-in-memory accounting of an unlegalized database, not repaired placement or
-power evidence. See [ownership and replay evidence](RESULTS.md#connectivity-aware-helper-ownership).
+Ownership follows checked connectivity for hierarchy-unowned clock branches,
+clock-only dummy loads and the three supported hold-delay masters. A helper
+moves only when every real downstream sink belongs to one region; cross-region
+branches stay shared. Ordinary data buffers are traversed, never reassigned;
+explicit RTL hierarchy remains authoritative. Multiple drivers, cycles, missing
+real endpoints and malformed pins fail before group changes. All cells count.
+The **85%** regional guard, **10.4 ns** clock, **0.25 ns** hold uncertainty,
+**0.1 ns** hold-repair margin, SDC, RTL and power rules are unchanged.
+
+Historical h and connectivity-aware l reached legal CTS in the old geometry.
+l/l3 post-CTS repair still overflowed shared: **146,677.9104 µm²**, **94.7404%**.
+The completed raw l3 census proves that most shared hold area serves genuine
+instruction-memory self-feedback, not an omitted external minimum-delay budget.
+No false path or instruction-memory exception is justified or added. The new
+row-only check fits those retained cells at **68.9146%**, but is not placement
+or timing proof.
+
+Fresh run **m** then passed regenerated PDN, legal placement and CTS. All eight
+post-repair capacity checks pass; shared is **146,774.074 µm² / 68.96%**, below
+85%. Stock detailed placement instead fails `DPL-0017` on
+`cpu.u_core.g_nib[4].u_nib._776_` in unchanged T2. There is **no accepted repaired
+state or ODB**. The completed read-only **m2** audit verifies accepted-CTS
+placement, all supply hookups and connected VPWR/VGND grids. Fresh
+placement-estimated STA still has hold violations at all three corners and
+**−4.77992 ns slow-corner setup WS** (**−2.70928 ns register-to-register**).
+Neither capacity success nor legal CTS is timing closure. The next supported
+diagnostic is a raw pre-legalization capture of m step24, not another footprint
+expansion or a timing exception.
+[RESULTS.md](RESULTS.md#geometry-rebalance-m--fixed-die-and-unchanged-guards)
+records the exact frozen inputs, final job states and accepted/rejected stages.
 
 Generate only, from the repository root:
 
 ```sh
 python3 -B -m scripts.librelane.staged.physical_config all --pdk-root target/pdk \
-  --output-root target/physical-brick-helper-20261214
+  --output-root target/physical-brick-rebalance-20261214
 # After further input changes, preserve this output and select a NEW target directory.
 ```
 
@@ -86,83 +80,50 @@ Use the custom factory inside the LibreLane runtime, **not plain Classic**:
 from scripts.librelane.staged import physical_config
 
 flow = physical_config.physical_flow_class()(
-    "target/physical-brick-helper-20261214/middle/config.json",
+    "target/physical-brick-rebalance-20261214/middle/config.json",
     pdk_root="/home/neo/dev/protocol_emulator/target/pdk",
 )
 flow.start(tag="new-unique-tag", to="OpenROAD.CTS")
 ```
 
 Launch that process with detached `docker run -d`/Podman, persistent log redirection,
-explicit installed tool paths, and no container timeout. The inspected local image
-and exact confirmation command are recorded in
-`target/physical-audit/shared-budget/launch-k.txt`; its entry point is
-`continue-delay.py`, launch inspection is `launch-k-inspect.json`, and persistent
-log is `middle-k.log` in that directory. This continuation checks all four fresh
-manifests/schemas and that only `physical.tcl` changed from h before loading the
-accepted pre-repair state. The [results](RESULTS.md#fresh-configuration-and-detached-confirmation-k)
-record k's completed status: exit **1** at **12:18:06.962495487 UTC**, with no
-accepted continuation state or ODB (`k-final-evidence.json` and
-`k-final-inspect.json`).
-Old h manifests are now stale against the modified
-hook; do not use them to launch new work. Run h's historical accepted CTS
-states/report hashes and exit remain in `h-final-evidence.json` /
-`h-final-inspect.json`; `audit-h.log` records the separate read-only geometry and
-SRAM supply audit. The raw repair capture and unchanged-gate rejection are
-hashed in `delay-capacity-evidence.json`. Run g's exit and accepted placement
-states remain in `target/physical-audit/shared-budget/g-final-evidence.json`.
-Run f's final inspection and failure snapshot remain `attempt-f-final-inspect.json`
-and `run-f-final-evidence.json` under `target/physical-audit/pdn-fix/`.
-The recorded container name, output log and run tag already exist: preserve them,
-and use new names/paths for any future launch. The 12:20:08 UTC snapshot found
-all live manifest inputs equal to k's and only the physical hook different from
-h's; the final 12:22:30 UTC recheck found the same, with all four current
-manifests verified. This is not validation of future RTL edits. Run identities
-and hashes are in `target/physical-audit/hold-diagnosis/source-snapshot.json`
-and `source-snapshot-final.json`.
-Do not use a failed tag lookup as proof that an immutable image is unavailable.
+explicit installed tool paths, bounded CPU/memory and no container timeout. The
+exact immutable-image command, frozen source receipt and persistent log for m
+are `target/physical-audit/rebalance-m/{launch.json,preflight.json,run-m.log}`.
+The source snapshot is read-only; separate run/evidence mounts are writable.
+This experiment reuses h's frozen synthesized netlist from **pre-floorplan
+step12**, then reruns floorplan and PDN rather than inheriting power metrics.
+It characterizes that RTL snapshot, not concurrent or future RTL changes.
+
+Preserve existing run tags and outputs. Historical manifests are stale against
+new geometry/hooks; regenerate into a new output directory instead of launching
+old configs against live source. A failed tag lookup is not proof that an
+immutable image is unavailable: inspect `docker image ls --digests --no-trunc`.
 The factory checks input hashes, gates fresh aggregate/VPWR/VGND counters immediately
 after PDN, and preserves pre/post-placement and CTS ownership/outline/legalization
 gates. No metrics are invented for runs stopped before PDN. This is characterization
 of logical top ports, **not a legal Tiny Tapeout pin map or signoff**.
 
-The separate connectivity-aware replay used frozen h input views from accepted
-**step 33 (pre-CTS)**. Container `physical-helper-replay-20261214-l2` ran detached
-from the immutable image, without a timeout, and finished on 2026-12-14 at
-**12:42:42.631951179 UTC**, exit **1**, not OOM-killed. Its exact argv, source
-snapshot, persistent `replay-l2.log`, `final-l2-evidence.json` and
-`final-l2-inspect.json` are under `target/physical-audit/helper-ownership/`;
-outputs are under
-`target/physical-brick-helper-20261214/middle/runs/u-middle-20261214-l/`.
-CTS and the following typical-corner STA are accepted. Shared CTS area is
-126,599.7600 µm² with 4,998.03696 µm² headroom; total legalization displacement
-fell from 156,192.7 to 58,605.5 µm. Post-CTS repair inserted **2,647 hold buffers**
-and failed at **94.7404% shared occupancy**, **15,080.11344 µm² above the unchanged
-85% allowance**, before the underlying legalizer ran. Setup repair also left
-`RSZ-0062` / a `zero_hi_out` violation. There is no step03 output state or ODB,
-final STA, accepted repaired placement or post-repair power-connectivity proof.
-PDN zeros are inherited from h, not a new PDN run. This measures the **frozen h
-RTL snapshot**; final evidence records matching live inputs at its observation,
-not validation of concurrent or future source changes. See the
-[completed repair and next diagnostic experiment](RESULTS.md#completed-l-post-cts-repair-capacity-rejection).
+Historical [ownership and replay evidence](RESULTS.md#connectivity-aware-helper-ownership)
+remains under `target/physical-audit/helper-ownership/`; the completed raw census
+and timing reports are under `target/physical-audit/helper-raw-l3/`. The latter
+ODB is pre-legalization and pre-supply-reconnection, not an accepted physical
+result. m uses those retained measurements to select geometry; it does not
+reuse that raw placement or treat l's inherited PDN counters as fresh evidence.
 
 ```sh
 python3 -B -m unittest scripts.librelane.staged.test_physical_config
 ```
 
-Recorded pre-replay checks pass: **52 targeted tests**, **156 static Tcl checks per cascade
-variant**, and full staged discovery **128 tests / 115 pass / 13 optional-tool
-skips**. Static tests exercise the real inventory/capacity entry points with
-fake OpenDB objects; they are not placement or power evidence. Compilation,
-Ruff format/check and strict mypy pass for the two physical Python modules.
-The logs are `{tests-final,full-tests,compile,format,lint,types,tcl}.log`
-under `target/physical-audit/helper-ownership/`. The added OpenDB-boundary
-fixtures test local/mixed clock branches, buffer/inverter dummy loads, hold
-chains, authoritative hierarchy, forbidden transfers, accounting and malformed
-topology. The final documentation-only reconciliation did not rerun these tests;
-all 747 frozen hashes and four live manifests were reverified. The real OpenROAD capacity audit is
-separate: its exit 0 means the expected **capacity rejection** was observed,
-not that repair, placement, power or timing passed. No accepted post-CTS repair,
-routed fit or signoff is claimed.
+Rebalance checks pass: **53 targeted tests**, **158 static Tcl checks per cascade
+variant**, and direct **158 × four** `tclsh` checks. Static fixtures exercise the
+real inventory/capacity entry points with fake OpenDB objects; they are not
+placement or power evidence. Compilation, Ruff format/check and strict mypy
+pass for the two physical Python modules. Logs are
+`target/physical-audit/rebalance-m/{validation-confirmation,tcl,staged-all-tests}.log`.
+Tests retain exact-85%-accept/86%-reject, local/mixed helpers, dummy loads,
+ambiguity/cycles/unconnected topology, full accounting and every safety gate.
+No routed fit or signoff is claimed.
 
 ## Legacy diagnostic physical workflow
 
