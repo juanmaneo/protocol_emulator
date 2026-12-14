@@ -13,6 +13,8 @@ pub mod configuration;
 pub mod gen2;
 /// USB4 Gen 4 binary/ternary symbol and RS-FEC primitives.
 pub mod gen4;
+/// Gen 1x1 Polling.Idle handshake accounting with explicit coding and framing inputs.
+pub mod idle;
 /// Gen 1 ordered-set layouts and single-lane receive-side training handshake detection.
 pub mod ordered_sets;
 
@@ -187,6 +189,7 @@ pub enum Gen1Context {
 }
 
 /// Maintains the USB 3.2 Gen 1 16-bit data scrambler.
+#[derive(Debug)]
 pub struct Gen1Scrambler {
     lfsr: u16,
 }
