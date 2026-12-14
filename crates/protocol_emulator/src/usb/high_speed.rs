@@ -583,14 +583,18 @@ pub enum HighSpeedIsochronousEndpointError {
 /// Models the bounded receive queue of one High-Speed isochronous OUT endpoint.
 ///
 /// The endpoint validates the DATA PID sequence for one to three transactions per microframe. The
-/// caller starts each new microframe with [`Self::begin_microframe`]. There is no handshake, retry or
-/// DATA toggle. Packets arriving while the software queue is full are dropped.
+/// caller closes the previous microframe and starts each new one with [`Self::begin_microframe`].
+/// Only completed, valid bursts become observable at that boundary. There is no handshake, retry or
+/// DATA toggle. Bursts that do not fit the software queue are dropped as a whole.
 #[derive(Debug)]
 pub struct HighSpeedIsochronousOutEndpoint {
     buffer_capacity: usize,
     maximum_packet_size: usize,
     maximum_transactions: u8,
     next_transaction: u8,
+    complete: bool,
+    pending_payloads: Vec<Vec<u8>>,
+    burst_dropped: bool,
     received_payloads: VecDeque<Vec<u8>>,
 }
 
@@ -623,19 +627,37 @@ impl HighSpeedIsochronousOutEndpoint {
             maximum_packet_size,
             maximum_transactions,
             next_transaction: 0,
+            complete: false,
+            pending_payloads: Vec::new(),
+            burst_dropped: false,
             received_payloads: VecDeque::new(),
         })
     }
 
-    /// Resets the DATA PID sequence at the start of a new microframe.
-    pub const fn begin_microframe(&mut self) {
+    /// Closes the previous microframe and starts a new DATA PID sequence.
+    ///
+    /// A complete, valid burst becomes available to [`Self::pop_received_payload`] only now, so an
+    /// extra transaction after its terminal PID can still invalidate the entire microframe.
+    /// Incomplete, invalid and overflowed bursts are discarded. Call this only at a real boundary,
+    /// after all transactions for the previous microframe have been supplied.
+    pub fn begin_microframe(&mut self) {
+        if self.complete && !self.burst_dropped {
+            self.received_payloads
+                .extend(self.pending_payloads.drain(..));
+        }
         self.next_transaction = 0;
+        self.complete = false;
+        self.pending_payloads.clear();
+        self.burst_dropped = false;
     }
 
-    /// Delivers the next correctly sequenced transaction when a receive slot is available.
+    /// Stages a transaction until the next microframe boundary, without publishing any payload.
     ///
-    /// Returns `false` when the queue is full; isochronous traffic has no handshake to back-pressure
-    /// the host.
+    /// DATA0 terminates one transaction, MDATA/DATA1 two, and MDATA/MDATA/DATA2 three.
+    /// Invalid or incomplete bursts are discarded, never partially published. Returns `false`
+    /// when the burst is dropped for lack of queue space; `true` means staged, not yet delivered.
+    /// There is no handshake or back-pressure. Any invalid packet, including an extra transaction
+    /// after the terminal PID, invalidates the entire burst until [`Self::begin_microframe`].
     ///
     /// # Errors
     /// Returns [`HighSpeedIsochronousEndpointError::NotDataPacket`],
@@ -647,30 +669,48 @@ impl HighSpeedIsochronousOutEndpoint {
         packet: &UsbPacket,
     ) -> Result<bool, HighSpeedIsochronousEndpointError> {
         let PacketKind::Data { pid, payload } = &packet.kind else {
+            self.complete = true;
+            self.pending_payloads.clear();
             return Err(HighSpeedIsochronousEndpointError::NotDataPacket);
         };
-        if self.next_transaction >= self.maximum_transactions {
+        if self.complete || self.next_transaction >= self.maximum_transactions {
+            self.pending_payloads.clear();
             return Err(HighSpeedIsochronousEndpointError::TooManyTransactions);
         }
-        let expected_pid = isochronous_out_pid(self.maximum_transactions, self.next_transaction);
-        if *pid != expected_pid {
-            return Err(HighSpeedIsochronousEndpointError::UnsupportedDataPid(*pid));
+        let terminal = match (*pid, self.next_transaction) {
+            (DataPid::Data0, 0) | (DataPid::Data1, 1) | (DataPid::Data2, 2) => true,
+            (DataPid::Mdata, index) if index + 1 < self.maximum_transactions => false,
+            _ => {
+                self.complete = true;
+                self.pending_payloads.clear();
+                return Err(HighSpeedIsochronousEndpointError::UnsupportedDataPid(*pid));
+            }
+        };
+        if let Err(error) = validate_isochronous_payload(payload, self.maximum_packet_size) {
+            self.complete = true;
+            self.pending_payloads.clear();
+            return Err(error);
         }
-        validate_isochronous_payload(payload, self.maximum_packet_size)?;
         self.next_transaction += 1;
-        if self.received_payloads.len() == self.buffer_capacity {
+        self.complete = terminal;
+        if self.received_payloads.len() + self.pending_payloads.len() == self.buffer_capacity {
+            self.burst_dropped = true;
+            self.pending_payloads.clear();
+        }
+        if self.burst_dropped {
             return Ok(false);
         }
-        self.received_payloads.push_back(payload.clone());
+        self.pending_payloads.push(payload.clone());
         Ok(true)
     }
 
-    /// Removes the oldest received payload.
+    /// Removes the oldest payload published by a previous [`Self::begin_microframe`] boundary.
+    /// Current-microframe payloads remain unobservable even after a valid terminal PID.
     pub fn pop_received_payload(&mut self) -> Option<Vec<u8>> {
         self.received_payloads.pop_front()
     }
 
-    /// Returns the number of payloads waiting for the application.
+    /// Returns the number of published payloads, excluding the staged current-microframe burst.
     pub fn buffered_packet_count(&self) -> usize {
         self.received_payloads.len()
     }
@@ -685,7 +725,7 @@ pub struct HighSpeedIsochronousInEndpoint {
     buffer_capacity: usize,
     maximum_packet_size: usize,
     maximum_transactions: u8,
-    next_transaction: u8,
+    remaining_transactions: Option<u8>,
     pending_payloads: VecDeque<Vec<u8>>,
 }
 
@@ -717,14 +757,14 @@ impl HighSpeedIsochronousInEndpoint {
             buffer_capacity,
             maximum_packet_size,
             maximum_transactions,
-            next_transaction: 0,
+            remaining_transactions: None,
             pending_payloads: VecDeque::new(),
         })
     }
 
     /// Resets the DATA PID sequence at the start of a new microframe.
     pub const fn begin_microframe(&mut self) {
-        self.next_transaction = 0;
+        self.remaining_transactions = None;
     }
 
     /// Queues one packet for the next IN token.
@@ -746,15 +786,30 @@ impl HighSpeedIsochronousInEndpoint {
 
     /// Returns the next correctly sequenced DATA packet, or `None` when unavailable.
     ///
-    /// An empty queue leaves the transaction sequence untouched, so the next microframe still
-    /// starts at its first PID.
+    /// The first token snapshots up to the configured number of queued packets, stopping at a
+    /// short packet. The initial DATA PID announces that actual count, not the descriptor ceiling.
+    /// Later enqueues are deferred to the next microframe, including after an empty first poll.
     pub fn next_packet(&mut self) -> Option<UsbPacket> {
-        if self.next_transaction >= self.maximum_transactions {
+        let remaining = *self.remaining_transactions.get_or_insert_with(|| {
+            let mut count = 0;
+            for payload in self
+                .pending_payloads
+                .iter()
+                .take(usize::from(self.maximum_transactions))
+            {
+                count += 1;
+                if payload.len() < self.maximum_packet_size {
+                    break;
+                }
+            }
+            count
+        });
+        if remaining == 0 {
             return None;
         }
         let payload = self.pending_payloads.pop_front()?;
-        let pid = isochronous_in_pid(self.maximum_transactions, self.next_transaction);
-        self.next_transaction += 1;
+        let pid = isochronous_in_pid(remaining, 0);
+        self.remaining_transactions = Some(remaining - 1);
         Some(UsbPacket::data(pid, payload))
     }
 
@@ -2451,11 +2506,17 @@ impl HighSpeedBulkDevice {
         Ok(())
     }
 
-    /// Starts a microframe and resets each isochronous endpoint's transaction PID sequence.
+    /// Closes the previous microframe and starts a newer one, aborting pending tokens.
+    /// Completed valid isochronous OUT bursts become available; incomplete or invalid bursts are
+    /// discarded. Repeated or older ordinals do nothing, including not publishing staged payloads.
     pub fn begin_microframe(&mut self, ordinal: u64) {
-        if self.current_microframe == Some(ordinal) {
+        if self
+            .current_microframe
+            .is_some_and(|current| ordinal <= current)
+        {
             return;
         }
+        self.pending_transaction = PendingBulkDeviceTransaction::Idle;
         for endpoint in &mut self.endpoints {
             match endpoint {
                 ConfiguredHighSpeedBulkEndpoint::IsochronousIn { device, .. } => {
@@ -2569,6 +2630,9 @@ impl HighSpeedBulkDevice {
     }
 
     /// Removes the oldest payload accepted by the selected bulk, interrupt or isochronous OUT endpoint.
+    ///
+    /// Isochronous payloads become available only after a newer [`Self::begin_microframe`] closes
+    /// their microframe, allowing any invalid transaction to discard the entire burst first.
     ///
     /// # Errors
     /// Returns [`HighSpeedBulkDeviceError::Packet`] for an endpoint above 15 or
@@ -3124,6 +3188,9 @@ impl HighSpeedDevice {
 
     /// Removes the oldest payload received by an active bulk, interrupt or isochronous OUT endpoint.
     ///
+    /// Isochronous payloads are published only when [`super::UsbPacketBus::set_high_speed_microframe`]
+    /// advances to a newer ordinal, closing their microframe. Before that boundary they remain staged.
+    ///
     /// # Errors
     /// Returns [`HighSpeedDeviceError::Bulk`] when the endpoint is inactive.
     pub fn pop_received_payload(
@@ -3358,6 +3425,7 @@ type PeriodicEndpointKey = (super::Address, super::Endpoint, super::EndpointDire
 struct PeriodicTransferSchedule {
     microframe: HighSpeedMicroframe,
     transactions: u8,
+    next_in_pid: Option<DataPid>,
 }
 
 const fn periodic_interval_microframes(b_interval: u8) -> u64 {
@@ -3428,6 +3496,7 @@ impl HighSpeedHost {
             PeriodicTransferSchedule {
                 microframe,
                 transactions,
+                next_in_pid: None,
             },
         );
         self.last_microframe = Some(microframe);
@@ -3522,6 +3591,18 @@ impl HighSpeedHost {
             .get(&key)
             .filter(|schedule| schedule.microframe == microframe)
             .map_or(0, |schedule| schedule.transactions);
+        let expected_in_pid = self
+            .periodic_transfers
+            .get(&key)
+            .filter(|schedule| schedule.microframe == microframe)
+            .and_then(|schedule| schedule.next_in_pid);
+        if transfer_type == PeriodicTransferType::Isochronous {
+            // A failed isochronous exchange must not become an implicit retry in this microframe.
+            self.record_periodic_transfer(key, microframe);
+            if let Some(schedule) = self.periodic_transfers.get_mut(&key) {
+                schedule.transactions = maximum_transactions;
+            }
+        }
         bus.set_high_speed_microframe(microframe.ordinal());
         let response = match (transfer_type, transfer) {
             (PeriodicTransferType::Interrupt, PeriodicTransfer::In) => {
@@ -3531,9 +3612,39 @@ impl HighSpeedHost {
                 self.host.send_out(bus, address, endpoint, payload)?
             }
             (PeriodicTransferType::Isochronous, PeriodicTransfer::In) => {
-                let pid = isochronous_in_pid(maximum_transactions, transaction_index);
-                self.host
-                    .receive_isochronous_in_with_pid(bus, address, endpoint, pid)?
+                let token = super::token_packet(TokenPid::In, address, endpoint);
+                match bus.exchange(&token)? {
+                    None => super::HostTransactionResponse::NoResponse,
+                    Some(packet) => {
+                        let valid_pid = match &packet.kind {
+                            PacketKind::Data { pid, .. } => expected_in_pid.map_or_else(
+                                || match pid {
+                                    DataPid::Data0 => true,
+                                    DataPid::Data1 => maximum_transactions >= 2,
+                                    DataPid::Data2 => maximum_transactions == 3,
+                                    DataPid::Mdata => false,
+                                },
+                                |expected| *pid == expected,
+                            ),
+                            _ => false,
+                        };
+                        match packet.kind {
+                            PacketKind::Data { pid, payload } if valid_pid => {
+                                if pid != DataPid::Data0 && payload.len() == maximum_packet_size {
+                                    if let Some(schedule) = self.periodic_transfers.get_mut(&key) {
+                                        schedule.transactions = transaction_index + 1;
+                                        schedule.next_in_pid = Some(match pid {
+                                            DataPid::Data2 => DataPid::Data1,
+                                            _ => DataPid::Data0,
+                                        });
+                                    }
+                                }
+                                super::HostTransactionResponse::IsochronousData(payload)
+                            }
+                            kind => super::HostTransactionResponse::Unexpected(UsbPacket { kind }),
+                        }
+                    }
+                }
             }
             (PeriodicTransferType::Isochronous, PeriodicTransfer::Out(payload)) => {
                 let pid = isochronous_out_pid(maximum_transactions, transaction_index);
@@ -3541,17 +3652,13 @@ impl HighSpeedHost {
                     .send_isochronous_out_with_pid(bus, address, endpoint, pid, payload)?
             }
         };
-        self.record_periodic_transfer(key, microframe);
-        if transfer_type == PeriodicTransferType::Isochronous
-            && direction == super::EndpointDirection::In
-            && matches!(
-                &response,
-                super::HostTransactionResponse::IsochronousData(payload)
-                    if payload.len() < maximum_packet_size
-            )
+        if transfer_type == PeriodicTransferType::Interrupt {
+            self.record_periodic_transfer(key, microframe);
+        } else if direction == super::EndpointDirection::Out
+            && response == super::HostTransactionResponse::IsochronousOut
         {
             if let Some(schedule) = self.periodic_transfers.get_mut(&key) {
-                schedule.transactions = maximum_transactions;
+                schedule.transactions = transaction_index + 1;
             }
         }
         if direction == super::EndpointDirection::In {
@@ -3833,10 +3940,11 @@ impl HighSpeedHost {
     /// Polls an active isochronous IN endpoint when its descriptor interval is due.
     ///
     /// The first poll is immediately due. Later polls use `2^(bInterval - 1)` microframes. Up to
-    /// the descriptor's one-to-three transactions may be polled in one microframe. A short packet
-    /// ends that endpoint's IN transactions for the microframe. Opportunities are consumed even
-    /// when no packet arrives; no ACK or duplicate suppression is used. `microframe` must not
-    /// precede a previously supplied timepoint.
+    /// the descriptor's one-to-three transactions may be polled in one microframe. The first DATA
+    /// PID announces the actual count; subsequent PIDs must count down to DATA0. DATA0, a short
+    /// packet, no response, an invalid response or a transport error ends that endpoint's IN
+    /// transactions for the microframe. No ACK, retry or duplicate suppression is used.
+    /// `microframe` must not precede a previously supplied timepoint.
     /// Returns `None` without bus traffic when not due.
     ///
     /// # Errors
@@ -3863,7 +3971,115 @@ impl HighSpeedHost {
         )
     }
 
-    /// Sends an isochronous OUT payload when its descriptor interval is due.
+    /// Sends an entire isochronous OUT microframe burst, split at the descriptor's packet size.
+    ///
+    /// The actual payload length selects one to three transactions and their terminal DATA PID.
+    /// An empty payload sends one DATA0 zero-length packet. The entire service opportunity is
+    /// consumed before bus I/O, including on errors; no retry or later continuation is scheduled.
+    /// Returns `None` without traffic when not due or when this endpoint was already used in the
+    /// supplied microframe. An unexpected response stops the burst and is included in the result.
+    /// Model-device payload delivery remains staged until the caller advances the bus to a newer
+    /// microframe via [`super::UsbPacketBus::set_high_speed_microframe`].
+    ///
+    /// # Errors
+    /// Returns a periodic endpoint/type/timepoint error, [`HighSpeedPeriodicTransferError::PayloadTooLarge`]
+    /// if the payload exceeds the descriptor's total microframe capacity, or the transport error.
+    pub fn send_isochronous_out_burst<B: super::UsbPacketBus>(
+        &mut self,
+        bus: &mut B,
+        address: super::Address,
+        endpoint: super::Endpoint,
+        microframe: HighSpeedMicroframe,
+        payload: &[u8],
+    ) -> Result<Option<Vec<super::HostTransactionResponse>>, HighSpeedPeriodicTransferError<B::Error>>
+    {
+        let direction = super::EndpointDirection::Out;
+        let descriptor = self
+            .host
+            .endpoint_descriptor(address, endpoint, direction)
+            .ok_or(HighSpeedPeriodicTransferError::EndpointNotActive {
+                endpoint,
+                direction,
+            })?;
+        if descriptor.transfer_type() != super::EndpointTransferType::Isochronous {
+            return Err(HighSpeedPeriodicTransferError::NotIsochronousEndpoint {
+                endpoint,
+                direction,
+            });
+        }
+        let packet_size = descriptor_isochronous_packet_size(descriptor.maximum_packet_size());
+        let maximum_transactions =
+            descriptor_isochronous_transactions(descriptor.maximum_packet_size());
+        let maximum = packet_size * usize::from(maximum_transactions);
+        if payload.len() > maximum {
+            return Err(HighSpeedPeriodicTransferError::PayloadTooLarge {
+                length: payload.len(),
+                maximum,
+            });
+        }
+        if let Some(previous) = self.microframe_regresses(microframe) {
+            return Err(HighSpeedPeriodicTransferError::NonMonotonicMicroframe {
+                previous,
+                current: microframe.ordinal(),
+            });
+        }
+        let key = (address, endpoint, direction);
+        if self
+            .periodic_transfers
+            .get(&key)
+            .is_some_and(|schedule| schedule.microframe == microframe)
+            || !self.periodic_transfer_is_due(
+                key,
+                microframe,
+                periodic_interval_microframes(descriptor.interval()),
+                maximum_transactions,
+            )
+        {
+            self.record_microframe(microframe);
+            return Ok(None);
+        }
+        // Descriptor validation bounds this conversion to 1..=3, even for a zero-length burst.
+        let count = if payload.len() > packet_size * 2 {
+            3
+        } else if payload.len() > packet_size {
+            2
+        } else {
+            1
+        };
+        self.periodic_transfers.insert(
+            key,
+            PeriodicTransferSchedule {
+                microframe,
+                transactions: maximum_transactions,
+                next_in_pid: None,
+            },
+        );
+        self.record_microframe(microframe);
+        bus.set_high_speed_microframe(microframe.ordinal());
+        let mut responses = Vec::with_capacity(usize::from(count));
+        for index in 0..count {
+            let start = usize::from(index) * packet_size;
+            let end = (start + packet_size).min(payload.len());
+            let response = self.host.send_isochronous_out_with_pid(
+                bus,
+                address,
+                endpoint,
+                isochronous_out_pid(count, index),
+                payload[start..end].to_vec(),
+            )?;
+            let complete = response == super::HostTransactionResponse::IsochronousOut;
+            responses.push(response);
+            if !complete {
+                break;
+            }
+        }
+        Ok(Some(responses))
+    }
+
+    /// Sends one transaction of a descriptor-maximum isochronous OUT burst when its interval is due.
+    ///
+    /// Call this exactly the descriptor's transaction count in the same microframe to complete the
+    /// burst. Use [`Self::send_isochronous_out_burst`] when the actual count varies.
     ///
     /// The first transfer is immediately due. Later transfers use `2^(bInterval - 1)` microframes.
     /// Up to the descriptor's one-to-three transactions may be sent in one microframe, using the

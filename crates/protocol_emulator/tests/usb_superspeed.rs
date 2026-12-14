@@ -58,8 +58,8 @@ fn gen1_com_resets_and_skp_does_not_advance_the_scrambler() {
     );
     let mut skipped = Gen1Scrambler::new();
     assert_eq!(
-        skipped.process(Symbol::Control(ControlSymbol::K28_0), Gen1Context::Normal),
-        Symbol::Control(ControlSymbol::K28_0)
+        skipped.process(Symbol::Control(ControlSymbol::K28_1), Gen1Context::Normal),
+        Symbol::Control(ControlSymbol::K28_1)
     );
     assert_eq!(
         skipped.process(Symbol::Data(0x00), Gen1Context::Normal),
@@ -81,8 +81,8 @@ fn gen1_training_bypasses_data_but_advances_and_control_advances() {
     );
     let mut control = Gen1Scrambler::new();
     assert_eq!(
-        control.process(Symbol::Control(ControlSymbol::K28_1), Gen1Context::Normal),
-        Symbol::Control(ControlSymbol::K28_1)
+        control.process(Symbol::Control(ControlSymbol::K28_0), Gen1Context::Normal),
+        Symbol::Control(ControlSymbol::K28_0)
     );
     assert_eq!(
         control.process(Symbol::Data(0x00), Gen1Context::Normal),

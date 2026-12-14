@@ -2507,6 +2507,7 @@ fn high_speed_isochronous_endpoints_deliver_data0_without_duplicate_suppression(
     assert_eq!(out.receive_data_packet(&packet), Ok(true));
     out.begin_microframe();
     assert_eq!(out.receive_data_packet(&packet), Ok(true));
+    out.begin_microframe();
     assert_eq!(out.buffered_packet_count(), 2);
     assert_eq!(out.pop_received_payload(), Some(vec![0xA1]));
     assert_eq!(out.pop_received_payload(), Some(vec![0xA1]));
@@ -2522,6 +2523,7 @@ fn high_speed_isochronous_endpoints_deliver_data0_without_duplicate_suppression(
         out.receive_data_packet(&token(TokenPid::Out, 7, 1)),
         Err(HighSpeedIsochronousEndpointError::NotDataPacket)
     );
+    out.begin_microframe();
     assert_eq!(
         out.receive_data_packet(&data(DataPid::Data0, vec![0; 5])),
         Err(HighSpeedIsochronousEndpointError::PayloadTooLarge {
@@ -2574,8 +2576,21 @@ fn high_speed_isochronous_in_endpoints_bound_packets_and_emit_data0() {
     );
     assert_eq!(
         endpoint.next_packet(),
-        Some(data(DataPid::Data1, vec![0xA1]))
+        None,
+        "an empty initial poll consumes the microframe"
     );
+    endpoint.begin_microframe();
+    assert_eq!(
+        endpoint.next_packet(),
+        Some(data(DataPid::Data0, vec![0xA1])),
+        "a short queued packet needs only one transaction"
+    );
+    assert_eq!(
+        endpoint.next_packet(),
+        None,
+        "short packet terminates this microframe"
+    );
+    endpoint.begin_microframe();
     assert_eq!(
         endpoint.next_packet(),
         Some(data(DataPid::Data0, vec![0xA2]))
@@ -2633,6 +2648,8 @@ fn high_speed_composite_device_routes_isochronous_packets_without_handshakes() {
         Ok(None),
         "isochronous OUT does not return an ACK"
     );
+    assert_eq!(out_device.pop_received_payload(1), Ok(None));
+    out_device.begin_microframe(1);
     assert_eq!(out_device.pop_received_payload(1), Ok(Some(vec![0xB1])));
 }
 
@@ -2735,10 +2752,12 @@ fn high_speed_isochronous_endpoints_follow_high_bandwidth_pid_sequences() {
         )),
         "an out-of-sequence PID is rejected"
     );
-    assert_eq!(out.pop_received_payload(), Some(vec![0x01]));
-    assert_eq!(out.pop_received_payload(), Some(vec![0x02]));
-    assert_eq!(out.pop_received_payload(), Some(vec![0x03]));
-    assert_eq!(out.pop_received_payload(), Some(vec![0x05]));
+    out.begin_microframe();
+    assert_eq!(
+        out.pop_received_payload(),
+        None,
+        "neither the burst with an extra fourth transaction nor the wrong-PID burst may publish"
+    );
 
     let mut two_transaction_out = HighSpeedIsochronousOutEndpoint::new_with_transactions(2, 8, 2)
         .expect("valid two-transaction OUT endpoint");
@@ -2767,12 +2786,12 @@ fn high_speed_isochronous_endpoints_follow_high_bandwidth_pid_sequences() {
         .expect("valid three-transaction IN endpoint");
     input.begin_microframe();
     assert_eq!(
-        input.enqueue_payload(vec![0x31]),
+        input.enqueue_payload(vec![0x31; 8]),
         Ok(()),
         "the first payload fits"
     );
     assert_eq!(
-        input.enqueue_payload(vec![0x32]),
+        input.enqueue_payload(vec![0x32; 8]),
         Ok(()),
         "the second payload fits"
     );
@@ -2783,12 +2802,12 @@ fn high_speed_isochronous_endpoints_follow_high_bandwidth_pid_sequences() {
     );
     assert_eq!(
         input.next_packet(),
-        Some(data(DataPid::Data2, vec![0x31])),
+        Some(data(DataPid::Data2, vec![0x31; 8])),
         "the first of three IN transactions uses DATA2"
     );
     assert_eq!(
         input.next_packet(),
-        Some(data(DataPid::Data1, vec![0x32])),
+        Some(data(DataPid::Data1, vec![0x32; 8])),
         "the second of three IN transactions uses DATA1"
     );
     assert_eq!(
@@ -2809,8 +2828,8 @@ fn high_speed_isochronous_endpoints_follow_high_bandwidth_pid_sequences() {
     );
     assert_eq!(
         input.next_packet(),
-        Some(data(DataPid::Data2, vec![0x34])),
-        "the IN PID sequence restarts at the next microframe"
+        Some(data(DataPid::Data0, vec![0x34])),
+        "a single queued packet in the next microframe announces DATA0"
     );
 
     assert_eq!(
@@ -2982,6 +3001,12 @@ fn high_speed_host_sends_high_bandwidth_isochronous_out_sequences() {
         Ok(None),
         "a fourth OUT transaction in one microframe is not scheduled"
     );
+    assert_eq!(
+        device.pop_received_payload(1),
+        Ok(None),
+        "terminal DATA2 is not observable before the boundary"
+    );
+    device.set_high_speed_microframe(4);
     assert_eq!(device.pop_received_payload(1), Ok(Some(vec![0xC1])));
     assert_eq!(device.pop_received_payload(1), Ok(Some(vec![0xC2])));
     assert_eq!(device.pop_received_payload(1), Ok(Some(vec![0xC3])));
@@ -2996,7 +3021,11 @@ fn high_speed_host_sends_high_bandwidth_isochronous_out_sequences() {
         Ok(Some(HostTransactionResponse::IsochronousOut)),
         "the OUT PID sequence restarts at the next microframe"
     );
-    assert_eq!(device.pop_received_payload(1), Ok(Some(vec![0xC5])));
+    assert_eq!(
+        device.pop_received_payload(1),
+        Ok(None),
+        "MDATA alone does not complete a burst"
+    );
 }
 
 #[test]
@@ -3027,18 +3056,23 @@ fn high_speed_isochronous_device_rejects_out_of_sequence_out_pids() {
         )),
         "the first of two OUT transactions must be MDATA"
     );
+    device.set_high_speed_microframe(10);
     assert_eq!(
         device.handle_packet(&token(TokenPid::Out, 7, 1)),
         Ok(None),
-        "the OUT token is accepted"
+        "the next microframe's OUT token is accepted"
     );
     assert_eq!(
         device.handle_packet(&data(DataPid::Mdata, vec![0xD2])),
         Ok(None),
-        "the correctly sequenced MDATA packet is accepted"
+        "the correctly sequenced MDATA packet is staged"
     );
-    assert_eq!(device.pop_received_payload(1), Ok(Some(vec![0xD2])));
-    device.set_high_speed_microframe(10);
+    assert_eq!(
+        device.pop_received_payload(1),
+        Ok(None),
+        "incomplete bursts are not published"
+    );
+    device.set_high_speed_microframe(11);
     assert_eq!(
         device.handle_packet(&token(TokenPid::Out, 7, 1)),
         Ok(None),
@@ -3049,7 +3083,21 @@ fn high_speed_isochronous_device_rejects_out_of_sequence_out_pids() {
         Ok(None),
         "the sequence restarts at the next microframe"
     );
+    assert_eq!(
+        device.pop_received_payload(1),
+        Ok(None),
+        "the incomplete previous burst was discarded"
+    );
+    device
+        .handle_packet(&token(TokenPid::Out, 7, 1))
+        .expect("terminal OUT token");
+    device
+        .handle_packet(&data(DataPid::Data1, vec![0xD4]))
+        .expect("terminal DATA1");
+    assert_eq!(device.pop_received_payload(1), Ok(None));
+    device.set_high_speed_microframe(12);
     assert_eq!(device.pop_received_payload(1), Ok(Some(vec![0xD3])));
+    assert_eq!(device.pop_received_payload(1), Ok(Some(vec![0xD4])));
 }
 
 #[test]
@@ -3320,8 +3368,14 @@ fn high_speed_interrupt_out_and_isochronous_out_are_microframe_scheduled() {
     );
     assert_eq!(
         isochronous_device.pop_received_payload(1),
+        Ok(None),
+        "a suppressed isochronous transaction does not advance the device boundary"
+    );
+    isochronous_device.set_high_speed_microframe(21);
+    assert_eq!(
+        isochronous_device.pop_received_payload(1),
         Ok(Some(vec![0xC1])),
-        "a suppressed isochronous transaction does not reach the device"
+        "the caller's explicit boundary publishes the valid previous microframe"
     );
     assert_eq!(
         isochronous_host.send_isochronous_out(

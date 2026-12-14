@@ -9,9 +9,10 @@ use protocol_emulator::usb::{
     Address, BulkTransferError, ControlRequestError, DataPid, DeviceError, Endpoint,
     EndpointDirection, EndpointError, EndpointTransferType, EnumerationError,
     FULL_SPEED_CLOCKS_PER_BIT, FrameNumber, FullSpeedDevice, FullSpeedEndpoint, FullSpeedHost,
-    FullSpeedPacketBus, HandshakePid, HostTransactionResponse, InterruptTransferError,
-    IsochronousTransferError, LOW_SPEED_CLOCKS_PER_BIT, LineState, PeriodicFrameError, SetupPacket,
-    SetupPacketError, StandardRequestError, StartOfFrameError, TokenPid, UsbPacket,
+    FullSpeedPacketBus, FullSpeedReceiveError, FullSpeedReceiver, HandshakePid,
+    HostTransactionResponse, InterruptTransferError, IsochronousTransferError,
+    LOW_SPEED_CLOCKS_PER_BIT, LineState, PeriodicFrameError, SetupPacket, SetupPacketError,
+    StandardRequestError, StartOfFrameError, TokenPid, UsbPacket,
 };
 use std::collections::VecDeque;
 use std::error::Error;
@@ -5514,6 +5515,214 @@ fn high_speed_decoder_rejects_invalid_sync_and_eop() {
     assert_eq!(
         UsbPacket::decode_high_speed_line_states(&missing_eop_j),
         Err(protocol_emulator::usb::PacketError::InvalidFraming)
+    );
+}
+
+fn receive_clock_slots(
+    receiver: &mut FullSpeedReceiver,
+    slots: &[LineState],
+) -> Result<Vec<UsbPacket>, FullSpeedReceiveError> {
+    let mut packets = Vec::new();
+    for &slot in slots {
+        for _ in 0..FULL_SPEED_CLOCKS_PER_BIT {
+            if let Some(packet) = receiver.push_sample(slot)? {
+                packets.push(packet);
+            }
+        }
+    }
+    Ok(packets)
+}
+
+#[test]
+fn full_speed_decoders_enforce_the_1023_byte_data_limit_without_limiting_high_speed() {
+    for pid in [DataPid::Data0, DataPid::Data1] {
+        for length in [1023, 1024] {
+            let packet = UsbPacket::data(pid, vec![0xff; length]);
+            let slots = packet.full_speed_line_states();
+            let samples: Vec<_> = slots
+                .iter()
+                .flat_map(|&state| std::iter::repeat_n(state, FULL_SPEED_CLOCKS_PER_BIT))
+                .collect();
+            let expected = if length == 1023 {
+                Ok(packet.clone())
+            } else {
+                Err(protocol_emulator::usb::PacketError::PayloadTooLarge {
+                    length,
+                    maximum: 1023,
+                })
+            };
+            assert_eq!(
+                UsbPacket::decode_full_speed_line_states(&slots),
+                expected,
+                "CRC-valid DATA at max+1 must fail the shared Full-Speed decoder"
+            );
+            assert_eq!(
+                UsbPacket::decode_full_speed_clock_samples(&samples),
+                expected,
+                "clock-sample decoding must enforce the same payload limit"
+            );
+            assert_eq!(
+                UsbPacket::decode_high_speed_line_states(&packet.high_speed_line_states()),
+                Ok(packet),
+                "the 1024-byte High-Speed limit must remain supported"
+            );
+        }
+    }
+}
+
+#[test]
+fn full_speed_stream_receiver_handles_arbitrary_batches_and_maximum_payloads() {
+    let packets = vec![
+        UsbPacket::token(TokenPid::Out, 7, 1).expect("valid OUT"),
+        UsbPacket::data(DataPid::Data0, vec![0xff; 1023]),
+        UsbPacket::handshake(HandshakePid::Ack),
+        UsbPacket::sof(2047).expect("valid SOF"),
+        UsbPacket::data(DataPid::Data1, vec![]),
+    ];
+    let mut samples = vec![LineState::Se0; 23];
+    samples.extend([LineState::J; 13]);
+    for packet in &packets {
+        for state in packet.full_speed_line_states() {
+            samples.extend(std::iter::repeat_n(state, FULL_SPEED_CLOCKS_PER_BIT));
+        }
+        samples.extend([LineState::J; 29]);
+    }
+    for batch_size in [1, 3, 17, 128] {
+        let mut receiver = FullSpeedReceiver::new();
+        let mut received = Vec::new();
+        for batch in samples.chunks(batch_size) {
+            for &sample in batch {
+                if let Some(packet) = receiver
+                    .push_sample(sample)
+                    .expect("valid continuous sample stream")
+                {
+                    received.push(packet);
+                }
+            }
+        }
+        assert_eq!(
+            received, packets,
+            "batch boundaries must not change packet decoding"
+        );
+        assert_eq!(receiver.finish(), Ok(()), "all packets have complete EOPs");
+    }
+}
+
+#[test]
+fn full_speed_stream_receiver_reports_crc_and_pid_errors_and_recovers() {
+    let mut receiver = FullSpeedReceiver::new();
+    let crc5 = receive_clock_slots(&mut receiver, &line_states_from_bytes(&[0xe1, 0x07, 0x60]));
+    assert!(
+        matches!(
+            crc5,
+            Err(FullSpeedReceiveError::Packet(
+                protocol_emulator::usb::PacketError::Crc5Mismatch { .. }
+            ))
+        ),
+        "bad token CRC5 is rejected"
+    );
+    let crc16 = receive_clock_slots(&mut receiver, &line_states_from_bytes(&[0xc3, 0, 1, 0]));
+    assert!(
+        matches!(
+            crc16,
+            Err(FullSpeedReceiveError::Packet(
+                protocol_emulator::usb::PacketError::Crc16Mismatch { .. }
+            ))
+        ),
+        "bad data CRC16 is rejected"
+    );
+    assert_eq!(
+        receive_clock_slots(&mut receiver, &line_states_from_bytes(&[0x02])),
+        Err(FullSpeedReceiveError::Packet(
+            protocol_emulator::usb::PacketError::InvalidPidComplement(0x02)
+        )),
+        "bad PID complement is rejected"
+    );
+    let packet = UsbPacket::handshake(HandshakePid::Ack);
+    assert_eq!(
+        receive_clock_slots(&mut receiver, &packet.full_speed_line_states()),
+        Ok(vec![packet]),
+        "an error must not poison later packets"
+    );
+}
+
+#[test]
+fn full_speed_stream_receiver_bounds_unterminated_and_oversized_packets() {
+    let mut receiver = FullSpeedReceiver::new();
+    assert_eq!(receiver.push_sample(LineState::J), Ok(None));
+    let mut overrun = None;
+    for _ in 0..100_000 {
+        match receiver.push_sample(LineState::K) {
+            Ok(None) => {}
+            outcome => {
+                overrun = Some(outcome);
+                break;
+            }
+        }
+    }
+    assert_eq!(
+        overrun,
+        Some(Err(FullSpeedReceiveError::PacketTooLong)),
+        "a missing EOP must not grow the capture without bound"
+    );
+    let oversized = UsbPacket::data(DataPid::Data0, vec![0; 1024]);
+    assert_eq!(
+        receive_clock_slots(&mut receiver, &oversized.full_speed_line_states()),
+        Err(FullSpeedReceiveError::Packet(
+            protocol_emulator::usb::PacketError::PayloadTooLarge {
+                length: 1024,
+                maximum: 1023,
+            }
+        )),
+        "an oversized but CRC-valid DATA packet is rejected"
+    );
+    assert_eq!(
+        receive_clock_slots(&mut receiver, &[LineState::J, LineState::K]),
+        Ok(vec![])
+    );
+    assert_eq!(
+        receiver.finish(),
+        Err(FullSpeedReceiveError::Packet(
+            protocol_emulator::usb::PacketError::InvalidFraming
+        )),
+        "a truncated finite capture reports its missing EOP"
+    );
+    assert_eq!(
+        receiver.finish(),
+        Ok(()),
+        "finish resets the partial capture"
+    );
+    receive_clock_slots(&mut receiver, &[LineState::J, LineState::K])
+        .expect("partial capture starts");
+    receiver.reset();
+    assert_eq!(
+        receiver.finish(),
+        Ok(()),
+        "explicit external reset discards a partial packet"
+    );
+}
+
+#[test]
+fn full_speed_stream_receiver_rejects_bad_stuffing_and_eop() {
+    let mut receiver = FullSpeedReceiver::new();
+    let mut bad_stuff = UsbPacket::data(DataPid::Data0, vec![0xff; 4]).full_speed_line_states();
+    let index = stuffed_zero_index(&bad_stuff).expect("all-one data contains stuffing");
+    bad_stuff[index] = bad_stuff[index - 1];
+    assert_eq!(
+        receive_clock_slots(&mut receiver, &bad_stuff),
+        Err(FullSpeedReceiveError::Packet(
+            protocol_emulator::usb::PacketError::InvalidStuffedBit
+        )),
+        "stuffing errors propagate through streaming receive"
+    );
+    let mut bad_eop = UsbPacket::handshake(HandshakePid::Ack).full_speed_line_states();
+    bad_eop.remove(bad_eop.len() - 2);
+    assert_eq!(
+        receive_clock_slots(&mut receiver, &bad_eop),
+        Err(FullSpeedReceiveError::Packet(
+            protocol_emulator::usb::PacketError::InvalidFraming
+        )),
+        "a single SE0 slot is not a valid EOP"
     );
 }
 

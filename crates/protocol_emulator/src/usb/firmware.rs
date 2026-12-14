@@ -8,8 +8,98 @@ use crate::isa::{Cond, EncodeError, IMEM_WORDS, Instr};
 
 use super::{
     DataPid, FULL_SPEED_CLOCKS_PER_BIT, HandshakePid, LOW_SPEED_CLOCKS_PER_BIT, LineState,
-    PacketKind, TokenPid, UsbPacket,
+    PacketError, PacketKind, TokenPid, UsbPacket,
 };
+
+/// Number of bit-slot samples captured by the bounded Full-Speed handshake receiver.
+pub const FULL_SPEED_HANDSHAKE_CAPTURE_SLOTS: usize = 19;
+/// Data-memory word containing the handshake receiver's completion flag (zero then one).
+pub const FULL_SPEED_HANDSHAKE_COMPLETE_ADDRESS: u8 = 19;
+
+/// Reports why captured Full-Speed input pins cannot be decoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum FirmwareReceiveError {
+    /// D+ and D− were both high (SE1), which is not a valid packet state.
+    #[error("invalid USB differential pins {pins:#04x} at capture slot {index}")]
+    InvalidLineState { index: usize, pins: u8 },
+    /// The captured packet failed framing, PID, stuffing, length or CRC validation.
+    #[error(transparent)]
+    Packet(#[from] PacketError),
+}
+
+/// Compiles a one-shot Full-Speed handshake capture into exactly 64 instruction words.
+///
+/// The program waits for idle D+ high, then K (D− high), and samples input bits 0/1
+/// at the centers of 19 eight-clock bit slots: SYNC, PID and EOP. Raw pin bytes are stored in
+/// data-memory words 0..19. Word 19 is cleared on startup and set to one when capture completes;
+/// the CPU then parks without rearming. Decode the first 19 words with [`decode_full_speed_capture`].
+/// ACK, NAK and STALL are selected at runtime by the incoming waveform, not by compilation.
+/// The input must start after the receiver is armed. Data-memory stores must complete in one
+/// cycle (as in `Cpu` with `IdealMemory`); memory wait states invalidate the sample timing.
+/// No OUT instruction is emitted: external hardware must disable the bus output driver.
+/// This is bounded handshake capture, not general token/DATA reception, timeout handling,
+/// clock recovery, or an autonomous USB device.
+///
+/// # Errors
+/// Returns [`FirmwareError::InstructionEncoding`] if an instruction cannot be encoded.
+pub fn compile_full_speed_handshake_receiver() -> Result<Vec<u16>, FirmwareError> {
+    let mut words = vec![
+        instruction(Instr::Ldi { reg: 0, imm: 0 })?,
+        instruction(Instr::Store {
+            reg: 0,
+            addr: FULL_SPEED_HANDSHAKE_COMPLETE_ADDRESS,
+        })?,
+        instruction(Instr::Wait { high: true, pin: 0 })?,
+        instruction(Instr::Wait { high: true, pin: 1 })?,
+        instruction(Instr::Dly { cycles: 2 })?,
+    ];
+    for address in 0..FULL_SPEED_HANDSHAKE_COMPLETE_ADDRESS {
+        words.push(instruction(Instr::In { reg: 0 })?);
+        words.push(instruction(Instr::Store {
+            reg: 0,
+            addr: address,
+        })?);
+        if address + 1 < FULL_SPEED_HANDSHAKE_COMPLETE_ADDRESS {
+            words.push(instruction(Instr::Dly { cycles: 5 })?);
+        }
+    }
+    words.push(instruction(Instr::Ldi { reg: 0, imm: 1 })?);
+    words.push(instruction(Instr::Store {
+        reg: 0,
+        addr: FULL_SPEED_HANDSHAKE_COMPLETE_ADDRESS,
+    })?);
+    words.push(instruction(Instr::Jmp {
+        cond: Cond::Always,
+        pin: 0,
+        addr: 63,
+    })?);
+    Ok(words)
+}
+
+/// Decodes captured Full-Speed D+/D− pin bytes, one byte per bit slot, excluding idle before SYNC.
+///
+/// Bit 0 is D+ and bit 1 is D−; unrelated input bits are ignored. The final samples must contain
+/// two SE0 slots followed by J. This can decode the bounded CPU handshake capture or a larger
+/// externally acquired token/DATA capture. DATA payloads are limited to 1023 bytes by the shared
+/// Full-Speed decoder. It performs packet validation in software, not on CPU.
+///
+/// # Errors
+/// Returns [`FirmwareReceiveError::InvalidLineState`] for SE1, or a packet framing, PID, stuffing,
+/// length or CRC error.
+pub fn decode_full_speed_capture(samples: &[u8]) -> Result<UsbPacket, FirmwareReceiveError> {
+    let mut states = Vec::with_capacity(samples.len() + 1);
+    states.push(LineState::J);
+    for (index, &pins) in samples.iter().enumerate() {
+        states.push(match pins & 0b11 {
+            0b00 => LineState::Se0,
+            0b01 => LineState::J,
+            0b10 => LineState::K,
+            _ => return Err(FirmwareReceiveError::InvalidLineState { index, pins }),
+        });
+    }
+    Ok(UsbPacket::decode_full_speed_line_states(&states)?)
+}
 
 /// Reports why a USB packet cannot be compiled into a CPU program.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]

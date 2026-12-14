@@ -275,6 +275,9 @@ pub enum PacketError {
     /// A packet has a field length that does not match its PID.
     #[error("USB packet has an invalid field length")]
     InvalidPacketLength,
+    /// A DATA packet exceeds the maximum payload size for the decoding speed.
+    #[error("USB data payload length {length} exceeds maximum {maximum}")]
+    PayloadTooLarge { length: usize, maximum: usize },
     /// The token or SOF CRC5 did not match.
     #[error("USB CRC5 mismatch: received 0x{received:02X}, expected 0x{expected:02X}")]
     Crc5Mismatch { received: u8, expected: u8 },
@@ -501,6 +504,7 @@ impl UsbPacket {
     ///
     /// The input contains the initial idle J, SYNC, the packet fields and EOP. It must contain one
     /// sample per bit slot, without the eight-clock expansion used by the 96 MHz pin model.
+    /// DATA payloads are limited to 1023 bytes, including when their CRC is valid.
     ///
     /// # Errors
     /// Returns a typed error for invalid framing, SYNC, stuffing, PID, packet length or CRC.
@@ -659,6 +663,13 @@ impl UsbPacket {
                     return Err(PacketError::InvalidPacketLength);
                 }
                 let crc_offset = bytes.len() - 2;
+                let payload_length = crc_offset - 1;
+                if !allow_high_speed_pids && payload_length > FULL_SPEED_MAX_PAYLOAD {
+                    return Err(PacketError::PayloadTooLarge {
+                        length: payload_length,
+                        maximum: FULL_SPEED_MAX_PAYLOAD,
+                    });
+                }
                 let payload = bytes[1..crc_offset].to_vec();
                 let received = u16::from_le_bytes([bytes[crc_offset], bytes[crc_offset + 1]]);
                 let expected = crc16(&payload);
@@ -697,6 +708,110 @@ impl UsbPacket {
             }
             _ => Err(PacketError::UnsupportedPid(pid)),
         }
+    }
+}
+
+/// Reports a malformed or overlong packet in a Full-Speed sample stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+#[non_exhaustive]
+pub enum FullSpeedReceiveError {
+    /// The packet failed framing, SYNC, PID, stuffing, length or CRC validation.
+    #[error(transparent)]
+    Packet(#[from] PacketError),
+    /// The capture exceeds the largest Full-Speed DATA packet (1023 payload bytes).
+    #[error("Full-Speed packet exceeds the 1023-byte payload or stuffed-bit capture limit")]
+    PacketTooLong,
+}
+
+const FULL_SPEED_MAX_PAYLOAD: usize = 1023;
+const FULL_SPEED_MAX_BODY_BITS: usize = 8 + FULL_SPEED_MAX_PAYLOAD * 8 + 16;
+const FULL_SPEED_MAX_PACKET_SLOTS: usize =
+    1 + 8 + FULL_SPEED_MAX_BODY_BITS + FULL_SPEED_MAX_BODY_BITS / 6 + 3;
+
+/// Receives successive Full-Speed packets from normalized J/K/SE0 clock samples.
+///
+/// Feed one sample per 96 MHz emulator clock. A J-to-K edge establishes the eight-clock
+/// bit grid and each slot is sampled at its center. Packets are returned after EOP with the
+/// same PID, stuffing and CRC checks as [`UsbPacket::decode_full_speed_line_states`].
+/// The capture is bounded to the largest stuffed 1023-byte DATA packet, and is reset after
+/// success or error. Idle and reset SE0 samples outside a packet are ignored. This is a software
+/// stream decoder, not CPU firmware, clock recovery, reset detection or electrical compliance.
+#[derive(Debug, Default)]
+pub struct FullSpeedReceiver {
+    states: Vec<LineState>,
+    previous_sample: Option<LineState>,
+    clocks_until_sample: usize,
+}
+
+impl FullSpeedReceiver {
+    /// Creates an idle receiver with no partially captured packet.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            states: Vec::new(),
+            previous_sample: None,
+            clocks_until_sample: 0,
+        }
+    }
+
+    /// Consumes one clock sample, returning a packet only at its end.
+    ///
+    /// # Errors
+    /// Returns a typed packet-validation error or [`FullSpeedReceiveError::PacketTooLong`].
+    /// On either error the partial capture is discarded; later packets can be received normally.
+    pub fn push_sample(
+        &mut self,
+        sample: LineState,
+    ) -> Result<Option<UsbPacket>, FullSpeedReceiveError> {
+        if self.states.is_empty() {
+            if self.previous_sample == Some(LineState::J) && sample == LineState::K {
+                self.states.push(LineState::J);
+                self.clocks_until_sample = FULL_SPEED_CLOCKS_PER_BIT / 2;
+            } else {
+                self.previous_sample = Some(sample);
+                return Ok(None);
+            }
+        }
+        self.previous_sample = Some(sample);
+        if self.clocks_until_sample != 0 {
+            self.clocks_until_sample -= 1;
+            return Ok(None);
+        }
+        self.clocks_until_sample = FULL_SPEED_CLOCKS_PER_BIT - 1;
+        let was_se0 = self.states.last() == Some(&LineState::Se0);
+        self.states.push(sample);
+        if self.states.len() > FULL_SPEED_MAX_PACKET_SLOTS {
+            self.reset();
+            return Err(FullSpeedReceiveError::PacketTooLong);
+        }
+        if was_se0 && sample != LineState::Se0 {
+            let decoded = UsbPacket::decode_full_speed_line_states(&self.states);
+            self.reset();
+            self.previous_sample = Some(sample);
+            return Ok(Some(decoded?));
+        }
+        Ok(None)
+    }
+
+    /// Discards a partial packet and forgets the previous sample, for an externally detected reset.
+    pub fn reset(&mut self) {
+        self.states.clear();
+        self.previous_sample = None;
+        self.clocks_until_sample = 0;
+    }
+
+    /// Ends a finite capture and discards any partial packet.
+    ///
+    /// # Errors
+    /// Returns [`PacketError::InvalidFraming`] through [`FullSpeedReceiveError::Packet`] if EOP
+    /// was not reached. An idle capture succeeds.
+    pub fn finish(&mut self) -> Result<(), FullSpeedReceiveError> {
+        let incomplete = !self.states.is_empty();
+        self.reset();
+        if incomplete {
+            return Err(PacketError::InvalidFraming.into());
+        }
+        Ok(())
     }
 }
 
@@ -3006,6 +3121,9 @@ pub trait UsbPacketBus {
 
     /// Supplies the absolute High-Speed microframe before a periodic transaction.
     ///
+    /// High-Speed device models publish valid isochronous OUT bursts only when this advances to
+    /// a newer ordinal. Callers must also supply that boundary when no periodic transfer is due;
+    /// otherwise the last microframe's received payloads remain staged.
     /// Packet transports that do not need timing context can keep the default implementation.
     fn set_high_speed_microframe(&mut self, _ordinal: u64) {}
 
@@ -4977,25 +5095,6 @@ impl FullSpeedHost {
             }
         }
         Ok(outcome)
-    }
-
-    pub(super) fn receive_isochronous_in_with_pid<B: FullSpeedPacketBus>(
-        &mut self,
-        bus: &mut B,
-        address: Address,
-        endpoint: Endpoint,
-        expected_pid: DataPid,
-    ) -> Result<HostTransactionResponse, B::Error> {
-        let in_token = token_packet(TokenPid::In, address, endpoint);
-        let Some(response) = bus.exchange(&in_token)? else {
-            return Ok(HostTransactionResponse::NoResponse);
-        };
-        match response.kind {
-            PacketKind::Data { pid, payload } if pid == expected_pid => {
-                Ok(HostTransactionResponse::IsochronousData(payload))
-            }
-            kind => Ok(HostTransactionResponse::Unexpected(UsbPacket { kind })),
-        }
     }
 
     fn read_standard_byte<B: FullSpeedPacketBus>(

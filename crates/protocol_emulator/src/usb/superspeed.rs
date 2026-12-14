@@ -1,7 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! USB 3.2 Gen 1 8b/10b symbol coding. This module models symbols and running disparity; it does not
-//! model USB link training, ordered-set sequencing, scrambling, SKP insertion or the electrical PHY.
+//! USB 3.2 Gen 1 symbol coding, scrambling, ordered sets and receive-side training detection.
+//! Gen 2 and USB4 Gen 4 coding primitives are provided in submodules. This is not a complete
+//! link implementation: LTSSM transitions, SKP scheduling and the electrical PHY remain external.
 
 #[path = "superspeed_tables.rs"]
 mod tables;
@@ -10,6 +11,8 @@ mod tables;
 pub mod gen2;
 /// USB4 Gen 4 binary/ternary symbol and RS-FEC primitives.
 pub mod gen4;
+/// Gen 1 ordered-set layouts and single-lane receive-side training handshake detection.
+pub mod ordered_sets;
 
 /// Names the running disparity before the next 8b/10b symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -167,6 +170,7 @@ impl Encoder {
 }
 
 /// Decodes 10-bit code groups while maintaining the receiver's running disparity.
+#[derive(Debug)]
 pub struct Decoder {
     disparity: RunningDisparity,
 }
@@ -193,7 +197,7 @@ impl Gen1Scrambler {
 
     /// Scrambles or descrambles one data/control symbol and advances or resets the LFSR per Gen 1 rules.
     ///
-    /// COM (`K28.5`) resets the LFSR and passes unchanged. SKP (`K28.0`) passes unchanged without
+    /// COM (`K28.5`) resets the LFSR and passes unchanged. SKP (`K28.1`) passes unchanged without
     /// advancing. Other control symbols and training data pass unchanged while advancing.
     pub fn process(&mut self, symbol: Symbol, context: Gen1Context) -> Symbol {
         match symbol {
@@ -201,7 +205,7 @@ impl Gen1Scrambler {
                 self.lfsr = 0xffff;
                 symbol
             }
-            Symbol::Control(ControlSymbol::K28_0) => symbol,
+            Symbol::Control(ControlSymbol::K28_1) => symbol,
             Symbol::Control(_) => {
                 self.lfsr = advance_gen1_lfsr(self.lfsr);
                 symbol
