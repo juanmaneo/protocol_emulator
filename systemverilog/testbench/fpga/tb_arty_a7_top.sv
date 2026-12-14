@@ -186,7 +186,13 @@ module tb_arty_a7_top;
     if ({led0, led1, led2, led3} !== 12'b0) begin
       $fatal(1, "RGB outputs must stay low to keep the board LEDs off");
     end
-    wait_clocks(8);
+    repeat (2) begin
+      wait_clocks(1);
+      if (dut.reset !== 1'b1) $fatal(1, "FAIL: cold boot reset must span all four synchronizer stages");
+    end
+    wait_clocks(1);
+    if (dut.reset !== 1'b0) $fatal(1, "FAIL: cold boot reset must release after four clocks");
+    wait_clocks(5);
     if (dut.brick_rst_n !== 1'b0 || dut.program_loaded !== 1'b0 || led[2] !== 1'b0) begin
       $fatal(1, "the brick must stay in reset until a program is loaded");
     end
@@ -247,6 +253,9 @@ module tb_arty_a7_top;
     btn[0] = 1'b1;
     wait_clocks(8);
     if (dut.trap !== 1'b0 || led[3] !== 1'b0) $fatal(1, "BTN0 must clear the trap");
+    if (dut.program_loaded !== 1'b1 || dut.brick_rst_n !== 1'b0) begin
+      $fatal(1, "FAIL: BTN0 must hold the brick in reset without clearing the loaded program");
+    end
     btn[0] = 1'b0;
     wait_clocks(8);
     if (dut.program_loaded !== 1'b1) $fatal(1, "BTN0 must keep the program loaded");

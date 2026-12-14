@@ -148,7 +148,16 @@ window and draws CS#, SCK, MOSI and MISO as waveforms.
 ```sh
 cargo xtask fpga-test   # host-loader integration tests, then the Icarus bench; must print PASS
 cargo xtask fpga-synth  # Verilator -Wall lint, Yosys synth_xilinx, and the netlist for Vivado
+cargo xtask sv-check 200  # production RTL lint, synthesis and simulation against the Rust model
 ```
+
+These gates have been verified with Verilator 5.054, Yosys 0.66 and Icarus Verilog 13.0.
+The `protocol-emulator-dev:latest` image tested with Verilator 5.032 is not compatible: that
+Verilator does not recognize the `PROCASSINIT` warning used by the narrowly scoped lint pragmas
+around the intentional FPGA register initializers. Use the verified toolchain for these gates;
+an older minimum version has not been established. Do not remove the initializers to work around the lint failure:
+`reset_pipe` must power up asserted, and `program_loaded` must power up clear but survive BTN0.
+These values describe FPGA configuration state, not a runtime reset.
 
 `cargo xtask fpga-test` (also available as `scripts/fpga_test.sh`) first runs Rust integration tests
 for the host loader. These check hex-file parsing, NOP padding, eFPGA and view command ordering, and
@@ -156,7 +165,9 @@ serial transmission through a pseudo-terminal. It then runs `fpga/tb_arty_a7_top
 including the OLED stream at the production SPI rate. The bench loads an eFPGA configuration and
 the program through the UART, checks the brick stays in reset until the load completes, and checks
 the OLED framing, the two waveform images and the SPI frames. It then loads a program that traps,
-and checks the trap outputs.
+and checks the trap outputs. It also checks that cold-start reset remains asserted for the
+first three clocks and releases after the fourth, and that BTN0 holds the brick in reset without
+clearing the loaded program.
 
 `cargo xtask fpga-synth` (also available as `scripts/fpga_synth.sh`) writes `target/fpga/arty_a7_top.v` for Vivado and reports Yosys resource estimates.
 
