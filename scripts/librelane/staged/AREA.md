@@ -60,9 +60,10 @@ reserves four paired-nibble fences in U order, one shared fetch/control strip, w
 one SRAM with support logic, and east single-client eTPU. A real OpenROAD floorplan now
 provides mapped cell areas and row capacities below. The initial tables are
 **before placement/CTS**; runs g/h also supply legal composed placement, and h
-supplies accepted CTS below.
-The current shared fence also reserves all measured CTS helpers; its latest
-accepted/failing gates are distinguished below. No minimum independently routed
+supplies the accepted baseline CTS below. The connectivity-aware replay l now
+also supplies accepted legal CTS; its local helper accounting is described below.
+Baseline h charged every unowned CTS helper to shared; current ownership follows
+verified sinks. Accepted states and failing capacity probes are distinguished below. No minimum independently routed
 component footprint has been established.
 [RESULTS.md](RESULTS.md) records the exact tool outcomes.
 
@@ -305,9 +306,68 @@ any cell area. The first non-helper sink is not necessarily the STA endpoint.
 
 [The hold investigation](RESULTS.md#hold-repair-root-cause-investigation-read-only)
 records the expanded paths, clock/library/SDC provenance, helper-region table,
-and positive external min-path checks. No repair margin, clock uncertainty,
-helper assignment or footprint was changed; no new legal or power-safe
-post-repair placement is claimed.
+and positive external min-path checks. That investigation changed no repair
+margin, clock uncertainty, helper assignment or footprint.
+
+### Connectivity-aware helper accounting (unchanged geometry and guards)
+
+The current hook changes only ownership of electrically verified, exclusively
+single-region clock branches/dummy loads and supported hold delays. Ordinary
+signal buffers retain their hierarchy/default ownership. Every cell still
+contributes its full master area; cross-region branches stay shared. No timing
+constraint, region boundary, SRAM halo, corridor or power hookup changed.
+
+The real OpenDB probe uses retained databases without legalization or saving
+modified views (`target/physical-audit/helper-ownership/probe-{h34,j}.log`):
+
+| Retained database | Clock helpers moved out of shared | Hold helpers moved out of shared | Shared after reassignment (µm²) | Above 85% allowance (µm²) |
+| --- | ---: | ---: | ---: | ---: |
+| h accepted CTS | 178 / 4,604.9472 µm² | 0 | 126,599.7600 | Below by 4,998.03696 |
+| j raw post-repair | 178 / 4,604.9472 µm² | 1,430 / 23,351.3280 µm² | 146,768.6304 | **15,170.83344** |
+
+This narrower change intentionally leaves ordinary data helpers in shared.
+The unchanged production capacity check rejects j at **94.7989546%**. The
+probe's exit 0 means it observed the expected rejection, not successful repair.
+All **18,939 h / 21,610 j instances** are assigned; no area vanished. Reassigning
+h in memory does not legalize its old central clock cells in their new fences,
+and j remains the same unaccepted, pre-global-connection capture.
+
+A separate frozen replay l from h's accepted **pre-CTS** placement, not its old
+clocked database, has accepted legal CTS with the same **126,599.7600 µm²** shared
+area and **zero fresh placement violations**. Its full outline audit passes;
+total legalization displacement is **58,605.5 µm** versus h's 156,192.7 µm.
+This is actual placement evidence, distinct from the in-memory probes above.
+
+The detached replay finished **2026-12-14 12:42:42.631951179 UTC**, exit **1**,
+not OOM-killed. After **95** setup buffers / **258** upsizes and **2,647** hold
+buffers, ownership validation completed but shared capacity failed **before
+post-repair legalization**:
+
+| l shared accounting | µm² |
+| --- | ---: |
+| Unchanged usable rows | 154,820.9376 |
+| Unchanged 85% allowance | 131,597.79696 |
+| Accepted CTS cell area | 126,599.7600 |
+| Rejected post-repair cell area | 146,677.9104 |
+| Growth from accepted CTS | 20,078.1504 |
+| Excess above allowance | **15,080.11344** |
+
+The repaired area is derived from the full-precision rejection ratio
+`0.9474035790880005` × unchanged row area, rounded to 0.0001 µm²; the log prints
+146,677.910 µm². Occupancy is **94.7404%**. This is **90.72 µm² below** j's
+reclassified shared area despite **76 more** logged hold buffers, but no l
+repaired ODB exists to establish its per-master or per-region distribution.
+The pre-legalization hold console reports are not accepted timing; setup also
+retains `RSZ-0062` and a `zero_hi_out` violation.
+
+Only l's CTS and following typical STA states are accepted; no step03 output
+state/ODB or step04/final STA was produced. Ownership improved CTS locality but
+did not solve shared repair capacity. [RESULTS.md](RESULTS.md#connectivity-aware-helper-ownership),
+`accepted-cts-evidence.json`, `final-l2-evidence.json` and `final-l2-inspect.json`
+under `target/physical-audit/helper-ownership/` preserve the exact snapshot,
+reports and completed rejection. PDN zeros are inherited from h, not fresh
+post-CTS or post-repair supply proof. Neither the accounting probes nor l's
+failed repair establish accepted post-repair placement or power safety.
 
 ### Remaining rectangular shared-row envelope (read-only measurement)
 

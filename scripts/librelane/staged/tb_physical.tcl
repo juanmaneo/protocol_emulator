@@ -312,4 +312,5 @@ rejects {physical::db_inventory ::cts_fixture::block} "unexpected hold delay pin
 set ::cts_fixture::input_direction INPUT
 set ::cts_fixture::include_output 0
 rejects {physical::db_inventory ::cts_fixture::block} "unexpected hold delay pins"
+source [file join [file dirname [info script]] tb_physical_ownership.tcl]
 puts "PHYSICAL_STATIC_PASS checks=$checks (no OpenROAD execution)"

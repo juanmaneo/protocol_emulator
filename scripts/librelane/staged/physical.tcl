@@ -18,7 +18,7 @@ namespace eval physical {
 
     proc cts_load {name master} {
         return [expr {[regexp {^clkload[0-9]+$} $name] &&
-            [regexp {^sg13cmos5l_inv_[0-9]+$} $master]}]
+            [regexp {^sg13cmos5l_(inv|buf)_[0-9]+$} $master]}]
     }
 
     proc hold_delay {name master} {
@@ -263,6 +263,134 @@ namespace eval physical {
         return $entries
     }
 
+    # Only transparent, electrically checked cells participate in ownership
+    # tracing. Hierarchy remains authoritative for every functional endpoint.
+    proc db_topology {block} {
+        set kinds {}
+        set links {}
+        foreach inst [$block getInsts] {
+            set name [$inst getName]
+            set master [[$inst getMaster] getName]
+            if {[cts_load $name $master]} {
+                check_cts_load $inst
+                set kind load
+            } elseif {[hold_delay $name $master]} {
+                check_hold_delay $inst
+                set kind hold
+            } elseif {[regexp {^sg13cmos5l_buf_[0-9]+$} $master]} {
+                set kind buffer
+            } else {
+                continue
+            }
+            set pins {}
+            foreach pin [$inst getITerms] {
+                if {[$pin getSigType] in {POWER GROUND}} { continue }
+                dict lappend pins [$pin getIoType] [$pin getNet]
+            }
+            if {[lsort [dict keys $pins]] ne {INPUT OUTPUT} ||
+                [llength [dict get $pins INPUT]] != 1 || [llength [dict get $pins OUTPUT]] != 1} {
+                fail "ambiguous helper pins: $name"
+            }
+            set input [lindex [dict get $pins INPUT] 0]
+            set output [lindex [dict get $pins OUTPUT] 0]
+            if {$input eq "NULL" || ($kind ne "load" && $output eq "NULL")} {
+                fail "unconnected helper: $name"
+            }
+            if {$kind ne "load"} {
+                if {$input eq $output} { fail "helper cycle: $name" }
+                set type [$input getSigType]
+                if {$type ni {CLOCK SIGNAL} || [$output getSigType] ne $type} {
+                    fail "inconsistent helper net types: $name"
+                }
+                if {$kind eq "buffer" && $type eq "CLOCK"} { set kind clock }
+            }
+            dict set kinds $name $kind
+            dict set links $name [list $input $output]
+        }
+        return [dict create kinds $kinds links $links]
+    }
+
+    # Check both sides of every traversed net. A multiple-driver net is not a
+    # license to guess an owner; top-level outputs are explicit shared sinks.
+    proc net_endpoints {net} {
+        set drivers {}
+        set sinks {}
+        foreach pin [$net getITerms] {
+            if {[$pin getSigType] in {POWER GROUND}} { continue }
+            set name [[$pin getInst] getName]
+            switch -- [$pin getIoType] {
+                OUTPUT { lappend drivers [list cell $name] }
+                INPUT { lappend sinks [list cell $name] }
+                default { fail "ambiguous net direction: [$net getName]" }
+            }
+        }
+        foreach pin [$net getBTerms] {
+            switch -- [$pin getIoType] {
+                INPUT { lappend drivers [list port [$pin getName]] }
+                OUTPUT { lappend sinks [list port [$pin getName]] }
+                default { fail "ambiguous port direction: [$net getName]" }
+            }
+        }
+        if {[llength $drivers] != 1} { fail "ambiguous or unconnected driver: [$net getName]" }
+        return [list $drivers $sinks]
+    }
+
+    proc trace_regions {net direction topology owners visiting memo_name} {
+        upvar 1 $memo_name memo
+        set key [list [$net getName] $direction]
+        if {$key in $visiting} { fail "helper cycle: [$net getName]" }
+        if {[dict exists $memo $key]} { return [dict get $memo $key] }
+        lappend visiting $key
+        lassign [net_endpoints $net] drivers sinks
+        set endpoints [expr {$direction eq "sink" ? $sinks : $drivers}]
+        set regions {}
+        foreach endpoint $endpoints {
+            lassign $endpoint type name
+            if {$type eq "port"} {
+                lappend regions shared
+                continue
+            }
+            if {![dict exists $topology kinds $name]} {
+                lappend regions [dict get $owners $name]
+                continue
+            }
+            set kind [dict get $topology kinds $name]
+            if {$kind eq "load"} {
+                if {$direction ne "sink"} { fail "clock load drives net: $name" }
+                continue
+            }
+            lassign [dict get $topology links $name] input output
+            set next [expr {$direction eq "sink" ? $output : $input}]
+            if {[$next getSigType] ne [$net getSigType]} { fail "helper changes net type: $name" }
+            set regions [concat $regions [trace_regions $next $direction $topology $owners $visiting memo]]
+        }
+        if {![llength $regions]} { fail "unconnected real $direction: [$net getName]" }
+        set regions [lsort -unique $regions]
+        dict set memo $key $regions
+        return $regions
+    }
+
+    proc db_assignment {plan block} {
+        set owners [inventory $plan [db_inventory $block]]
+        set topology [db_topology $block]
+        set movable {}
+        set memo {}
+        dict for {name kind} [dict get $topology kinds] {
+            if {$kind ni {clock load hold} || [owner $plan $name] ne ""} { continue }
+            lassign [dict get $topology links $name] input output
+            # Even a locally terminating branch must have a connected,
+            # unambiguous source. Trace loads via their driving clock subnet.
+            trace_regions $input source $topology $owners {} memo
+            set net [expr {$kind eq "load" ? $input : $output}]
+            set regions [trace_regions $net sink $topology $owners {} memo]
+            set region shared
+            if {[llength $regions] == 1} { set region [lindex $regions 0] }
+            dict set owners $name $region
+            dict set movable $name 1
+        }
+        return [dict create owners $owners movable $movable]
+    }
+
     proc db_box {box dbu} {
         set result {}
         foreach v $box { lappend result [expr {int(round($v*$dbu))}] }
@@ -275,7 +403,7 @@ namespace eval physical {
         set dbu [$block getDbUnitsPerMicron]
         if {[staged::rect_list [$block getDieArea]] ne [db_box [dict get $plan die] $dbu]} { fail "actual die differs" }
         if {![llength [$block getRows]]} { fail "no placement rows" }
-        set owners [inventory $plan [db_inventory $block]]
+        set owners [dict get [db_assignment $plan $block] owners]
         dict for {name spec} [dict get $plan regions] {
             set box [db_box [dict get $spec rect] $dbu]
             if {![staged::contained [staged::rect_list [$block getCoreArea]] $box]} { fail "$name outside actual row core" }
@@ -328,7 +456,8 @@ namespace eval physical {
 
     proc repair {plan} {
         set block [ord::get_db_block]
-        set owners [inventory $plan [db_inventory $block]]
+        set assignment [db_assignment $plan $block]
+        set owners [dict get $assignment owners]
         foreach inst [$block getInsts] {
             if {[[$inst getMaster] isBlock]} { continue }
             set group [$inst getGroup]
@@ -338,7 +467,13 @@ namespace eval physical {
                 if {![helper [[$inst getMaster] getName] [$inst getName]]} { fail "ungrouped non-helper: [$inst getName]" }
                 $expected addInst $inst
             } elseif {$group ne $expected} {
-                fail "wrong group: [$inst getName]"
+                if {![dict exists $assignment movable [$inst getName]] ||
+                    [$group getName] ni [lmap region [dict keys [dict get $plan regions]] { string cat physical_ $region }]} {
+                    fail "wrong group: [$inst getName]"
+                }
+                puts "PHYSICAL_HELPER_MOVE [$inst getName] [$group getName] -> [$expected getName]"
+                $group removeInst $inst
+                $expected addInst $inst
             }
         }
         capacity $plan $block
@@ -377,7 +512,7 @@ namespace eval physical {
     proc audit_outlines {plan} {
         set block [ord::get_db_block]
         set dbu [$block getDbUnitsPerMicron]
-        set owners [inventory $plan [db_inventory $block]]
+        set owners [dict get [db_assignment $plan $block] owners]
         foreach inst [$block getInsts] {
             if {[$inst getPlacementStatus] ni {PLACED FIRM LOCKED}} { fail "unplaced: [$inst getName]" }
             set name [dict get $owners [$inst getName]]

@@ -1,8 +1,216 @@
 # Physical audit — 2026-12-14
 
+## Connectivity-aware helper ownership
+
+Baseline: committed `d537452`. The only flow behavior change is ownership of
+hierarchy-unowned, electrically verified helpers. `physical::db_assignment` is
+used by floorplan application, repair and outline auditing:
+
+- Clock buffers follow all real downstream sinks through transparent branches.
+  A uniquely local branch belongs to that region; mixed-region branches remain
+  shared. Dummy loads are not real sinks, but follow their own driving subnet.
+  Both buffer- and inverter-based `clkloadN` cells require one clock input and
+  a disconnected output; naming alone never permits reassignment.
+- Only the existing three supported `holdN` delay masters can follow a uniquely
+  local destination through transparent buffers. Ordinary data buffers may be
+  traversed but never reassigned. Explicit RTL hierarchy remains authoritative.
+- Upstream sources and downstream destinations must be connected and
+  unambiguous. Multiple drivers, direction ambiguity, helper loops, changed
+  net types and missing real endpoints fail before group mutation. Verified
+  helpers may transfer only between known physical groups. All instances still
+  count, and every original capacity, PDN, placement and CTS gate remains.
+
+No geometry, SDC, RTL, supply hookup, uncertainty, repair margin or 85% capacity
+limit changed. In particular, no instruction-memory exception or false path
+was introduced.
+
+### Real retained-database checks
+
+`target/physical-audit/helper-ownership/` contains the evidence. The initial
+`probe.tcl` successfully audited/repaired h's **18,520-instance pre-CTS** state,
+then hit OpenROAD `ORD-0047`: this runtime cannot read a second database into
+an already-populated process. The corrected `probe-single.tcl` runs one database
+per process. Container `physical-helper-probe-20261214-b` exited **0**, not OOM.
+`probe-h34.log`, `probe-j.log` and `accounting-evidence.json` record:
+
+| In-memory accounting only | h accepted CTS | j raw repair capture |
+| --- | ---: | ---: |
+| Instances assigned, none omitted | 18,939 | 21,610 |
+| Clock helpers moved out of shared, including loads | 178 / 4,604.9472 µm² | 178 / 4,604.9472 µm² |
+| Hold helpers moved out of shared | 0 | 1,430 / 23,351.3280 µm² |
+| Shared cell area after reassignment | 126,599.7600 µm² | 146,768.6304 µm² |
+| Shared usable rows, unchanged | 154,820.9376 µm² | 154,820.9376 µm² |
+| Shared utilization | 81.7717% | **94.7990%** |
+| Result of unchanged capacity gate | pass | **fail** |
+
+The j rejection is `physical: overfull shared: 0.9479895463441503`, still
+**15,170.83344 µm² above the 85% allowance**. It is not the broader earlier
+projection that also moved ordinary data buffers. Group removal/addition was
+exercised against real OpenDB. No modified database was saved by these probes:
+h's old centrally placed helpers are not legalized under their new ownership;
+j remains unaccepted and lacks newly inserted supply connections before the
+stock global-connection stage. Probe exit 0 means the expected rejection was
+observed, not successful P&R.
+
+### Frozen replay from accepted h placement
+
+Replay l started at **h step 33**, not the already-clocked h step 34:
+
+- Accepted input state SHA-256:
+  `48878e3a7122277a60f40f0dfa7f6eaaab2e943cf093c4c0ddfa55d1ec221747`.
+- Separate output: `target/physical-brick-helper-20261214/middle/runs/u-middle-20261214-l/`.
+  All four variants have generated configs; all four manifests and real flow
+  schemas passed before launching CTS. h/k outputs are untouched.
+- Config SHA-256, **identical to h**:
+  `68b9d67a8a6a8a82a681c930a76ee80143102b889cb2d81e9b195c3a9e2b4fde`.
+  New hook SHA-256:
+  `f5fd2668b0986c8668cf7ad488c4293084f0cefba5c6e93acb506a9f4fb1a050`.
+- `snapshot/` freezes **747 input/artifact files**, including RTL, PDK views,
+  Python flow implementation, generated wrappers and every referenced h input
+  view. It is mounted at the original project path **read-only**; only the
+  separate run/evidence directories are writable. `snapshot-manifest.json`
+  SHA-256 is `04998372c4f6c2514858790a5ddcc263e1a13e9f5db897d5d06694d4b215cee6`.
+  Its source manifest differs from h only in `physical.tcl`. This characterizes
+  that frozen RTL snapshot, not concurrent or future repository RTL edits.
+- Immutable local image:
+  `sha256:c575cd541f3b19f736adb2002f0ebd71e40d7655d2ecb0ca21f8975b6dad90e3`;
+  detached, network disabled, 4 CPUs/8 GiB, **no container timeout**. Exact argv:
+  `launch-l2.json`; container `physical-helper-replay-20261214-l2`;
+  persistent log `replay-l2.log`. Startup failures before any flow step are
+  retained in `prestart-l-inspect.json` (missing read-only mountpoint) and
+  `replay-l.log` (Python import path); `l2` supplies the frozen root via
+  `PYTHONPATH`. Neither failure produced a physical result.
+- Aggregate/VPWR/VGND PDN zeros are inherited from h's accepted state and checked
+  before CTS. This replay does not rerun PDN and is not fresh power-connectivity
+  evidence. It retains the pre-CTS placement/outline gate, helper repair before
+  legalization, and post-CTS fresh placement/outline/capacity gates.
+
+Replay **l has accepted legal CTS** (`01-openroad-cts/state_out.json`) and its
+following typical-corner STA (`02-openroad-stamidpnr-1/state_out.json`), but
+**post-CTS repair failed the unchanged shared-capacity gate**.
+`accepted-cts-evidence.json` hashes the accepted CTS reports, database and state.
+`final-l2-evidence.json` and `final-l2-inspect.json` record the completed outcome,
+superseding the historical **12:41:23.944638 UTC** running snapshot in
+`running-evidence.json` / `running-l2-inspect.json`. The final evidence capture
+rechecked all **747** frozen hashes and all four live manifests; live source
+inputs still matched the frozen inputs at that observation. This is not a claim
+about later repository changes.
+
+| CTS placement comparison | h | l |
+| --- | ---: | ---: |
+| Instances | 18,939 | 18,939 |
+| Shared cell area (µm²) | 131,204.7072 | 126,599.7600 |
+| Shared headroom below 85% (µm²) | 393.08976 | 4,998.03696 |
+| Fresh placement violations | 0 | 0 |
+| Total legalization displacement (µm) | 156,192.7 | 58,605.5 |
+| Maximum legalization displacement (µm) | 1,082.33 | 1,016.30 |
+| Legalizer HPWL increase | 7% | 1% |
+
+Displacement is for **all moved cells**, not just clock helpers; HPWL is not
+routed length. Fresh typical-corner pre-repair STA changes worst hold slack
+from **−0.384520 ns to −0.354551 ns**, but total negative hold slack worsens
+from **−6.36037 ns to −7.27705 ns**. Worst setup slack changes from
+−0.399600 ns to −0.331191 ns. This does not demonstrate timing closure or
+removal of hold-repair demand. `pre-repair-comparison.json` records the source
+states; other corners inherited in those state files are not fresh STA evidence.
+No post-repair fit, routed result, fresh PDN result or signoff is claimed.
+
+### Completed l post-CTS repair: capacity rejection
+
+Container `physical-helper-replay-20261214-l2` started at
+**12:39:29.281318858 UTC** and finished at **12:42:42.631951179 UTC** on
+2026-12-14, exit **1**, not OOM-killed. The persistent `replay-l2.log` and
+`03-openroad-resizertimingpostcts/openroad-resizertimingpostcts.log` record:
+
+- Setup repair found **82** violating endpoints, inserted **95** buffers and
+  upsized **258** instances. It left **one** violating endpoint, `zero_hi_out`,
+  with rounded WNS **−0.851 ns**, and emitted `RSZ-0062` (unable to repair all
+  setup violations).
+- Hold repair then found **2,294** violating endpoints and inserted **2,647**
+  hold buffers. Its final console row reports WNS **+0.100 ns**, TNS **0.000 ns**
+  and **+14.2%** area. These are **pre-legalization repair progress**, not accepted
+  final timing closure or a measured per-region area breakdown.
+- The `detailed_placement` wrapper called `physical::repair`; ownership validation
+  completed, then `physical::capacity` rejected shared **before the underlying
+  post-repair legalizer ran**:
+
+  ```text
+  PHYSICAL_CAPACITY shared cells_um2=146677.910 row_um2=154820.938 utilization=0.9474
+  physical: overfull shared: 0.9474035790880005
+  ```
+
+| Shared capacity, unchanged geometry | µm² |
+| --- | ---: |
+| Usable rows | 154,820.9376 |
+| 85% allowance | 131,597.79696 |
+| l accepted CTS cell area | 126,599.7600 |
+| l after repair, rejected | 146,677.9104 |
+| Growth from l CTS | 20,078.1504 |
+| Excess above 85% | **15,080.11344** |
+
+The finer repaired area is **derived from the full-precision failure ratio ×
+unchanged row area**, rounded to 0.0001 µm²; the log itself prints three decimals.
+Occupancy is **94.7404%**. The tiny-region checks printed before shared passed;
+the later eFPGA/SRAM/eTPU capacity checks were not reached in this invocation.
+Compared with j's reclassified accounting, l has **76 more logged hold buffers**
+but **90.72 µm² less shared area**. Without l's repaired ODB, those differences
+cannot establish its per-master or destination-region distribution.
+
+Only steps **01 (CTS)** and **02 (typical STA)** have accepted states. Step03
+saved **no output state or ODB**; step04/final STA was not reached. The raw
+`or_metrics_out.json` error counter is zero, but the Tcl failure and container
+exit 1 are decisive. Inherited aggregate/VPWR/VGND zeros are **not fresh PDN or
+post-repair supply-connectivity proof**, including for the new repair cells.
+
+The immediate blocker is counted shared repair area, not helper recognition or
+an ownership-validation error. Local ownership improved legal CTS placement but
+did not remove hold-repair demand or make shared fit. The remaining setup
+violation is an additional timing blocker, not the cause of this capacity exit.
+
+### Next diagnostic experiment, not executed
+
+Replay **only `OpenROAD.ResizerTimingPostCTS` from l's accepted step02**, using
+its frozen config, hook, SDC, views and RTL. Limit additions to a separate
+`target/` diagnostic launcher/observer: capture a raw ODB just before the
+post-repair wrapper calls `physical::repair`, then let the original capacity
+check fail normally. Do not emit an accepted state or suppress the error.
+
+Use that unaccepted capture for a per-master/per-region census through the
+production ownership classifier and trace helpers to real destinations and STA
+endpoints. Report the shared instruction-memory feedback paths suggested by
+retained h/j evidence, the remaining `zero_hi_out` setup path, and launch/capture
+clock contributions; h/j's exact distribution must not be assumed for l. The
+expected first check is reproduction of approximately **146,677.9104 µm² /
+94.7404%** shared occupancy and the same rejection. The census would distinguish
+remaining conservative cross-region accounting from genuine shared-local
+min-delay cost and identify whether clock skew contributes to the costly paths.
+This does not presume either mechanism is proven. Any subsequent functional or
+architecture optimization needs separate authorization and equivalence/timing
+checks. No guard, footprint, uncertainty, repair margin or false path changes
+are part of this experiment.
+
+### Regression evidence
+
+**52 targeted Python tests pass**, including **156 static Tcl checks for each
+of four variants**. Separate `tclsh /dev/stdin` executions also pass **156 × 4**.
+The new `tb_physical_ownership.tcl` exercises production DB assignment/repair
+through fake OpenDB objects: local/mixed branches, buffer/inverter dummy loads,
+hold chains through data buffers, hierarchy authority, output ports, multiple
+drivers, loops, missing sources/sinks, disconnected/extra pins, type mismatches,
+name-only impersonation, forbidden functional/group moves and full accounting.
+Existing exact 85% accept / 86% reject checks remain.
+
+Full staged discovery: **128 tests / 115 pass / 13 optional-tool skips**.
+Ruff format/check, strict mypy (`--explicit-package-bases`) and `py_compile`
+pass for the unchanged physical Python modules. Logs under the evidence directory:
+`tests-final.log`, `full-tests.log`, `tcl.log`, `format.log`, `lint.log`,
+`types.log`, `compile.log`. These pre-replay logs were inspected during the final
+Markdown/evidence-only reconciliation, not rerun. Static fixtures are not
+placement or power evidence.
+
 ## Post-CTS delay cells: measured rectangular-capacity blocker
 
-**The latest accepted physical state remains h's legal CTS.** Run i's repair
+**Baseline `d537452` ended at h's legal CTS.** Run i's repair
 failed on ownership, not capacity. Observational replay j captured the actual
 repaired database; production confirmation k subsequently exited **1** at the
 unchanged capacity gate, at **112.8561% shared occupancy**. No further strip expansion

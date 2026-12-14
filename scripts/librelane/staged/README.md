@@ -30,18 +30,19 @@ and counted, not exempted. Detached run h **passed legal placement and CTS**:
 shared measured 84.7461%, leaving only 393.09 µm² below the 85% guard. Run i's
 post-CTS repair stopped on an unrecognized inserted IHP delay gate, before
 capacity or legalization. The narrow fix checks connected, distinct signal
-input/output nets on exactly the PDK's `holdN`/`dlygate4sd[123]_1` cells; all
-remain charged to shared. A real diagnostic replay found 2,571 delay cells and
+input/output nets on exactly the PDK's `holdN`/`dlygate4sd[123]_1` cells. In
+baseline `d537452`, all unowned helpers were charged to shared. A real diagnostic replay found 2,571 delay cells and
 **174,724.9056 µm²** of shared logic, rejected at **112.8561%** occupancy by the
 unchanged production gate. Even the largest rectangular strip preserving the
 other footprints and channels is short **35,183.0304 µm² at 85%**. That upper
 bound removes the west gap and is not selected or routing-qualified; the current
-10 µm west gap is retained. No further enlargement or helper redistribution was
-made. This bounds the current single-strip layout, not every possible floorplan.
+10 µm west gap is retained. This bounds baseline all-shared accounting, not every
+possible floorplan or connectivity-aware ownership.
 Detached confirmation k exited **1**, not OOM, at the same capacity gate,
 before detailed placement, with no accepted repair state or saved ODB. See
 [current run evidence](RESULTS.md) for the exact h configuration and the raw,
-**unaccepted** j repair database; h remains the latest accepted physical state.
+**unaccepted** j repair database. The connectivity-aware replay described below
+now also has accepted legal CTS, but no accepted post-CTS repair.
 
 [Read-only hold diagnosis](RESULTS.md#hold-repair-root-cause-investigation-read-only)
 finds internal timing demand, not external-interface hold repair: 2,263 fast
@@ -49,15 +50,28 @@ negative endpoints versus 84 typical. Blanket 0.25 ns hold uncertainty drives
 most broad standard-cell demand, while true SRAM hold/skew remains even without
 that term in an arithmetic sensitivity check. Charging every delay helper to
 shared further concentrates area, but redistributing non-shared-serving delays
-alone still exceeds the 85% shared allowance. No SDC, margin, helper ownership,
-footprint or guard was changed. Positive external min-path slacks validate only
-the current generic budgets, not ULPI or board timing.
+alone still exceeds the 85% shared allowance. Positive external min-path slacks
+validate only the current generic budgets, not ULPI or board timing.
+
+Current ownership follows checked connectivity for hierarchy-unowned clock
+buffers, clock-only dummy loads and the three supported hold-delay masters.
+A helper moves only when all real downstream sinks belong to one region;
+cross-region branches stay shared. Dummy loads are excluded from real sinks
+but follow their driving subnet. Ordinary data buffers are traversed, never
+reassigned; explicit RTL hierarchy remains authoritative. Multiple drivers,
+cycles, missing real sinks/sources and malformed pins fail before group changes.
+All cells still count, and the geometry, PDN, SDC and 85% limit are unchanged.
+On retained h, 178 clock helpers / 4,604.9472 µm² become local. On raw j, an
+additional 1,430 hold helpers / 23,351.328 µm² become local, but shared still
+fails at **94.7990%**, **15,170.83344 µm² above its 85% allowance**. This is
+in-memory accounting of an unlegalized database, not repaired placement or
+power evidence. See [ownership and replay evidence](RESULTS.md#connectivity-aware-helper-ownership).
 
 Generate only, from the repository root:
 
 ```sh
 python3 -B -m scripts.librelane.staged.physical_config all --pdk-root target/pdk \
-  --output-root target/physical-brick-delay-20261214
+  --output-root target/physical-brick-helper-20261214
 # After further input changes, preserve this output and select a NEW target directory.
 ```
 
@@ -72,7 +86,7 @@ Use the custom factory inside the LibreLane runtime, **not plain Classic**:
 from scripts.librelane.staged import physical_config
 
 flow = physical_config.physical_flow_class()(
-    "target/physical-brick-delay-20261214/middle/config.json",
+    "target/physical-brick-helper-20261214/middle/config.json",
     pdk_root="/home/neo/dev/protocol_emulator/target/pdk",
 )
 flow.start(tag="new-unique-tag", to="OpenROAD.CTS")
@@ -111,19 +125,41 @@ after PDN, and preserves pre/post-placement and CTS ownership/outline/legalizati
 gates. No metrics are invented for runs stopped before PDN. This is characterization
 of logical top ports, **not a legal Tiny Tapeout pin map or signoff**.
 
+The separate connectivity-aware replay used frozen h input views from accepted
+**step 33 (pre-CTS)**. Container `physical-helper-replay-20261214-l2` ran detached
+from the immutable image, without a timeout, and finished on 2026-12-14 at
+**12:42:42.631951179 UTC**, exit **1**, not OOM-killed. Its exact argv, source
+snapshot, persistent `replay-l2.log`, `final-l2-evidence.json` and
+`final-l2-inspect.json` are under `target/physical-audit/helper-ownership/`;
+outputs are under
+`target/physical-brick-helper-20261214/middle/runs/u-middle-20261214-l/`.
+CTS and the following typical-corner STA are accepted. Shared CTS area is
+126,599.7600 µm² with 4,998.03696 µm² headroom; total legalization displacement
+fell from 156,192.7 to 58,605.5 µm. Post-CTS repair inserted **2,647 hold buffers**
+and failed at **94.7404% shared occupancy**, **15,080.11344 µm² above the unchanged
+85% allowance**, before the underlying legalizer ran. Setup repair also left
+`RSZ-0062` / a `zero_hi_out` violation. There is no step03 output state or ODB,
+final STA, accepted repaired placement or post-repair power-connectivity proof.
+PDN zeros are inherited from h, not a new PDN run. This measures the **frozen h
+RTL snapshot**; final evidence records matching live inputs at its observation,
+not validation of concurrent or future source changes. See the
+[completed repair and next diagnostic experiment](RESULTS.md#completed-l-post-cts-repair-capacity-rejection).
+
 ```sh
 python3 -B -m unittest scripts.librelane.staged.test_physical_config
 ```
 
-Current checks pass: **52 targeted tests**, **118 static Tcl checks per cascade
+Recorded pre-replay checks pass: **52 targeted tests**, **156 static Tcl checks per cascade
 variant**, and full staged discovery **128 tests / 115 pass / 13 optional-tool
 skips**. Static tests exercise the real inventory/capacity entry points with
 fake OpenDB objects; they are not placement or power evidence. Compilation,
 Ruff format/check and strict mypy pass for the two physical Python modules.
-Logs are `{tests,full-tests,format,lint,types,tcl}-delay.log` under
-`target/physical-audit/shared-budget/`; the final recheck is
-`{tests,full-tests,compile,format,lint,types,tcl}-final.log` with the same counts
-and all four current manifests verified. The real OpenROAD capacity audit is
+The logs are `{tests-final,full-tests,compile,format,lint,types,tcl}.log`
+under `target/physical-audit/helper-ownership/`. The added OpenDB-boundary
+fixtures test local/mixed clock branches, buffer/inverter dummy loads, hold
+chains, authoritative hierarchy, forbidden transfers, accounting and malformed
+topology. The final documentation-only reconciliation did not rerun these tests;
+all 747 frozen hashes and four live manifests were reverified. The real OpenROAD capacity audit is
 separate: its exit 0 means the expected **capacity rejection** was observed,
 not that repair, placement, power or timing passed. No accepted post-CTS repair,
 routed fit or signoff is claimed.
