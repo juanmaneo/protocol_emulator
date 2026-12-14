@@ -152,7 +152,9 @@ does not qualify the current RTL ([status](STATUS.md#physical)).
 
 The [single-brick physical flow](../scripts/librelane/staged/README.md) now constrains each pair of
 nibbles to its own U-ordered region, separate from shared control, SRAM, eFPGA and eTPU. A recorded
-run reached legal placement and CTS, but post-CTS repair exceeds the shared region's capacity.
+run reached legal placement and CTS. Rebalanced post-CTS capacity passes, but repair legalization
+still fails acceptance: diagnostic geometric placement does not satisfy the original-input
+helper-displacement guard. The production tool pin and guards are unchanged.
 The older rectangular `br_stage` runs are not evidence for this topology. The U has **no routed
 signoff result**; [status](STATUS.md#physical) and the [run evidence](../scripts/librelane/staged/RESULTS.md)
 distinguish accepted stages from failed repair attempts.

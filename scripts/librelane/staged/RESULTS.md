@@ -1,5 +1,42 @@
 # Physical audit — 2026-12-14
 
+## Latest diagnostic: geometric recovery is not placement acceptance
+
+The separately built **q3 baseline / q4 patched** OpenROAD comparison completed on the frozen m
+post-repair input. One added `groupAssignCellRegions()` call after negotiation grid initialization
+lets the diagnostic tool converge geometrically: `check_placement` and all eight production
+outline/capacity checks pass. Shared occupancy is **68.96%**, below the unchanged **85%** ceiling.
+The rebuilt baseline still fails with three overlap pairs and three padding failures (`DPL-0033`).
+
+**Both results are rejected.** The unchanged guard compares against the original raw pre-DPL ODB,
+not the legalizer's snapped internal origins. Four helpers exceed the **500 µm** horizontal limit:
+
+| Instance | Owner | Raw x (µm) | Patched x (µm) | Absolute displacement (µm) | Minimum continuous move into owner (µm) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `rebuffer4469` | shared | 1368.000 | 733.440 | 634.560 | 634.240 |
+| `rebuffer4470` | shared | 1368.000 | 737.760 | 630.240 | 629.920 |
+| `hold6752` | eTPU | 809.540 | 1310.880 | 501.340 | 500.460 |
+| `hold6802` | eTPU | 811.220 | 1317.120 | 505.900 | 498.780 |
+
+The first three cannot reach their current owner fences within the guard even before row/site,
+occupancy and blockage constraints. The next investigation is the timing-repair insertion and
+ownership handoff **before creating a new frozen pre-DPL input**. Moving these frozen helpers or
+rebasing the displacement reference would hide the failure. No new helper classification is proven.
+
+Evidence is retained in `target/physical-audit/legalizer-build-m-q/`, including `FINDINGS.md`,
+separate build/replay logs, raw databases and hashes. Both builds use OpenROAD commit
+`c4d317e4fa2398b9880920a1411c20258a2175a9` with identical dependencies; only q4 adds the region
+initialization correction. The raw input SHA-256 is
+`9b9abd1f94b2aae230146d645698bbef5c5a885b63f52e9b9685909086a812b0`;
+the q4 output is `26b66f7acabe2eef35387c871812c8c5721d7dc235fcf0a9fbb4fca23e5c193a`.
+The two replays preserve **21,588 instances**, owners, fences, die/rows/blockages, fixed objects,
+U geometry, SRAM access, SDC and `-max_displacement {500 100}`. Production tools are unchanged.
+
+The detached builds and replays completed without OOM under explicit CPU/memory limits and no
+container timeout. No candidate supply/PSM or STA run followed the rejections. Inherited CTS PDN
+metrics are not fresh candidate evidence. This comparison establishes neither timing closure nor
+routing, LVS or signoff, and uses frozen m sources rather than later repository RTL.
+
 ## Geometry rebalance m — fixed die and unchanged guards
 
 The current `plan.json:physical_target` expands shared from

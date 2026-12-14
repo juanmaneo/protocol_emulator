@@ -97,6 +97,8 @@ check list is in [docs/verification.md](docs/verification.md).
 
 - [Instruction set](docs/isa.md): instructions, pipeline, trace format and assembly syntax.
 - [Protocols](docs/protocols.md): pin maps and timing for each example.
+- [QDF/1 depth feed](docs/qdf.md): three bit-banged packet examples and a reusable serializer.
+- [Standalone FS/LS ULPI frontend](docs/usb_ulpi.md): transport interface and integration limits.
 - [Verification](docs/verification.md): every check, its gate and its command.
 - [Architecture](docs/architecture.md) and [brick model](docs/brick_model.md).
 - [Development](docs/development.md): container, pinned versions and the Tiny Tapeout flow.
@@ -109,7 +111,8 @@ check list is in [docs/verification.md](docs/verification.md).
 
 See [docs/STATUS.md](docs/STATUS.md). In short: the software models and the SystemVerilog implement
 the single-brick topology, and the Veryl translation is checked against the SystemVerilog. Spade
-covers only the ALU and two memories. The physical design has no fit, routing or signoff result yet.
+covers the ALU, two memories and bounded packed views, not the CPU or brick. Physical qualification
+is incomplete: legal placement/CTS exists, but repaired legalization, routing and signoff remain open.
 
 ## AI usage
 

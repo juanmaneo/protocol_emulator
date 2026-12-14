@@ -23,6 +23,8 @@ container (see [development.md](development.md)), in the order a change should p
 | eTPU Rust model | `cargo test --locked -p etpu` | cycle model, operation parser and signed/wrap boundary cases | all pass |
 | eTPU RTL with Marlin | `cargo test --locked -p hw_marlin --test etpu --target x86_64-unknown-linux-gnu` | eTPU RTL versus Rust model through Marlin and Verilator | every cycle matches |
 | RTL | `cargo xtask sv-check [cycles]` | every RTL module and testbench, see [SystemVerilog](#systemverilog) | lint, synthesis check, identical traces, and all testbenches pass |
+| QDF/1 | `cargo test -p protocol_emulator --test qdf_codec --test qdf_receiver --test qdf_firmware --test qdf_preloaded -- --include-ignored` | host codec/receiver, streaming Brick model and three preloaded real-Brick RTL packets | exact bytes, CRCs, event boundaries and pin timing |
+| ULPI FS/LS transport | `sh scripts/check_usb_ulpi_fs_frontend.sh` | standalone RTL and synthesized netlist; see [interface](usb_ulpi.md) | warning-free lint/synthesis and identical public-port scoreboard |
 | FPGA OLED simulation | `cargo xtask fpga-test` (or `scripts/fpga_test.sh`) | full SSD1331 command and pixel stream from the Arty top | Icarus decodes every OLED byte and both refreshes |
 | FPGA synthesis | `cargo xtask fpga-synth` (or `scripts/fpga_synth.sh`) | SystemVerilog for the Arty A7-35T | Verilator lint and Yosys `check -assert` pass |
 | FPGA implementation | `VIVADO_ROOT=... cargo xtask fpga-vivado` (or `scripts/fpga_vivado.sh`) | hierarchical Yosys netlist for the Arty A7-35T | Vivado: DRC report written, 100 MHz setup timing met, bitstream written only then |
@@ -122,6 +124,10 @@ Edit the RTL, not the generated HDL sources.
 
 Spade covers the unsigned combinational ALU and the leaf memories `systemverilog/rtl/br_sram.sv` and
 `systemverilog/rtl/pe_instruction_memory_bank.sv`; it is **not a full-core or full-brick translation**.
+Bounded unsigned packed views also preserve descending word/bit selections, concatenation order
+and slice widths; scalar selections and unsupported dynamic shapes are rejected. The public CLI,
+real Spade compiler and RTL co-simulation cover 5,513 packed-view checks, not full CPU lowering;
+see [packed-view validation](../ocaml/transpiler/README.md#spade-packed-views).
 Sequential lowering supports default parameters, `$clog2`, constant size casts, one rising-edge
 input clock, nonblocking whole-scalar/whole-word assignments and nested `if`/`else`. Old-state
 reads, holds and last-assignment priority are preserved. Zero-based packed/unpacked word arrays
@@ -203,6 +209,12 @@ CPU traces and memory events. The PDK model is needed for the SRAM wrapper and A
 simulations (see [development](development.md)). These regressions exercise the checked-in RTL;
 target-brick integration status is tracked in [status](STATUS.md).
 
+The four QDF listings are explicitly classified as prerequisite-dependent, not run against
+uninitialized SRAM or silently omitted. `sv-check` and the canonical cocotb wrapper suite invoke
+the dedicated QDF suites, including the normally opt-in preloaded real-Brick RTL test. Streaming
+refill coverage uses the Rust Brick model. The original three self-contained memory fixtures retain
+their instruction-derived event expectations and exhaustive discovery guard. See [QDF](qdf.md).
+
 Use `tb/tb_br_sram_arbiter.sv` for simultaneous requests, round-robin progress and tagged
 responses. For target integration, check low/high CPU access order, invalid addresses, fabric
 and eTPU access to the same SRAM, and contention. Functional benches do not establish physical
@@ -240,8 +252,10 @@ The generator creates four cascade variants with one SRAM, separate paired-nibbl
 hashed, immutable configuration. Use its `PhysicalClassic` factory rather than plain Classic;
 run the process in a detached container without a container timeout. Fresh PDN, capacity,
 legalization and outline checks gate progress. The [staged flow guide](../scripts/librelane/staged/README.md)
-documents the factory and retained run evidence. Legal CTS has been recorded, but post-CTS
-repair fails the shared-capacity gate. There is no completed routing, timing closure or precheck.
+documents the factory and retained run evidence. Legal CTS and rebalanced repair capacity have
+been recorded. Post-repair acceptance still fails legalization/displacement guards, including with
+a separately built diagnostic legalizer correction. No production tool pin or guard was relaxed;
+there is no completed routing, timing closure or precheck.
 
 ## SystemC model
 

@@ -30,8 +30,11 @@ numbering. Bits that a program does not use stay 0 on the output.
 | USB 1.1 full-speed ACK | `usb_fs_ack.asm` | bit 0 D+, bit 1 D− | none |
 | USB 1.1 full-speed NAK | `usb_fs_nak.asm` | bit 0 D+, bit 1 D− | none |
 | USB 1.1 full-speed STALL | `usb_fs_stall.asm` | bit 0 D+, bit 1 D− | none |
+| QDF/1 packet replay | `qdf_1001.asm`, `qdf_1002.asm`, `qdf_1003.asm` | bit 0 DATA, bit 1 SCK, bit 2 CS | none; requires SRAM preload |
+| QDF/1 streaming serializer | `qdf_stream.asm` | bit 0 DATA, bit 1 SCK, bit 2 CS | bit 7 local feeder request; SRAM mailbox |
 
-Each protocol is checked cycle by cycle in `crates/protocol_emulator/tests/proto_*.rs` (see
+QDF uses packet/edge comparisons with explicit SRAM prerequisites, described [below](#qdf1-depth-feed).
+The other protocol fixtures are checked cycle by cycle in `crates/protocol_emulator/tests/proto_*.rs` (see
 [verification.md](verification.md#rust-model)). Test names say what is checked, for example
 `each_bit_is_twenty_three_cycles_with_sck_high_for_ten` (SPI) and
 `bit_period_off_by_one_fails_to_decode` (UART and RS-232).
@@ -218,9 +221,28 @@ An Idle receive coding failure preserves its typed `CodecError` source, clears a
 
 The Gen 2 module implements 128b/132b data-block encoding/decoding, 128-bit training/SYNC/SDS control-block scrambling modes, and raw 192-bit SKP control-block framing. Gen 2 SKP payload fields are not validated; Gen 2 ordered-set sequencing, SKP insertion policy, link training and its link state machine are not implemented. The Gen 4 module can encode and decode one 480-symbol data block: it adds 24 RS(504,480) parity symbols, converts symbols between 11-bit binary and seven-trit forms, and corrects up to 12 symbol errors. A software marker carries data/control identity. Ordered-set placement, transmitter distribution, physical ternary signaling and the Gen 4 link state machine are not implemented. USB4 router/path management and USB3/PCIe/DisplayPort tunneling are not implemented. These software primitives do not run at USB4 line rate on the 96 MHz CPU.
 
+## Standalone ULPI transport
+
+The [FS/LS ULPI frontend](usb_ulpi.md) transports caller-supplied packets to an external PHY and
+reports raw receive bytes and errors. It is a standalone RTL block, not integrated into the brick;
+its interface, buffering limits and RTL/netlist verification are documented separately.
+
+## QDF/1 depth feed
+
+The [QDF guide](qdf.md) runs all three vectors from the [invented feed specification](quaternion_depth_feed_spec.md).
+The one-shot programs fit the 64-word instruction memory and preload 32 or 64 bytes of SRAM.
+Their real-Brick RTL traces reproduce the exact bytes/CRCs with at least 500 ns clock and CS phases
+at an assumed 96 MHz. The reusable 43-instruction serializer instead accepts nine bytes per SRAM
+mailbox submission; host-model tests stream packets up to 512 bytes. Refills stretch SCK low,
+so neither mode claims fixed 1 MHz operation or a heartbeat/refresh scheduler.
+
+No CPU/ISA or nested-topology change is needed for these examples. Hardware use still needs an
+SRAM preload/refill path; the existing Tiny Tapeout loader cannot provide it. See the guide for
+the raw `.mem` versus serializer-image distinction and autonomous storage limits.
+
 ## Full brick
 
-The ten protocol examples in the summary (all except `wait_echo`) run on the Rust model of the full brick, in `crates/protocol_emulator/tests/brick_examples.rs`. Each run uses the stimulus of that example's `proto_*.rs` test, and the test compares pc and pins_out with the 8-bit CPU cycle by cycle. All ten match for those stimuli. The test does not run the RTL (`systemverilog/rtl/br_brick.sv`).
+Ten legacy protocol fixtures run on the Rust model of the full brick, in `crates/protocol_emulator/tests/brick_examples.rs`. Each run uses the stimulus of that example's `proto_*.rs` test, and the test compares pc and pins_out with the 8-bit CPU cycle by cycle. All ten match for those stimuli. The test does not run the RTL (`systemverilog/rtl/br_brick.sv`).
 
 Four examples needed width fixes for the 32-bit CPU: `i2c_write` and `i3c_write` (a borrow from 0x7F, not a carry), and `spi_master` and `rs232_echo` (masked lanes).
 
