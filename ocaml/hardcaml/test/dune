@@ -3,6 +3,7 @@
 ; The test runs the CLI as a subprocess so that bin/hardcaml_emulator.ml is covered too.
 (test
  (name test_hw)
+ (modules test_hw test_brick)
  (libraries pe_hardcaml protocol_emulator testkit)
  (deps ../bin/hardcaml_emulator.exe)
  (action
@@ -10,3 +11,22 @@
    HARDCAML_EMULATOR_CLI
    %{exe:../bin/hardcaml_emulator.exe}
    (run %{test}))))
+
+(test
+ (name test_bridge_old_state)
+ (modules test_bridge_old_state)
+ (libraries pe_hardcaml testkit))
+
+; File-driven RTL validation is kept separate from the software differential tests.
+(executable
+ (name brick_trace)
+ (modules brick_trace)
+ (libraries pe_hardcaml protocol_emulator))
+
+(test
+ (name test_trace_cli)
+ (modules test_trace_cli)
+ (libraries testkit)
+ (deps brick_trace.exe)
+ (action
+  (setenv HARDCAML_TRACE_CLI %{exe:brick_trace.exe} (run %{test}))))

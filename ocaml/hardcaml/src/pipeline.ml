@@ -23,12 +23,14 @@ module O = Ports.O
 (* Sub-opcode 7 of a control word holds LD and ST, docs/isa.md section 3.3. *)
 let sub_mem = 7
 
-(* Phases of the data-memory port. Idle presents the low half of a new access, WaitLow waits for
-   its response, IssueHigh presents the high half, and WaitHigh waits for the high response. *)
+(* Match br_cpu_sram_client: accept the CPU request before issuing either half.
+   A low response advances to IssueHigh; it cannot grant the high half on that same edge. *)
 let phase_idle = 0
-let phase_wait_low = 1
-let phase_issue_high = 2
-let phase_wait_high = 3
+let phase_issue_low = 1
+let phase_wait_low = 2
+let phase_issue_high = 3
+let phase_wait_high = 4
+let phase_out_of_range = 5
 
 (* The inputs of the CPU netlist. The clock and pipeline clear are shared with the rest of the
    brick; the memory inputs come from the shared-SRAM arbiter. *)
@@ -89,7 +91,8 @@ let core ~slices ~memory (i : core_in) : core_out =
   let dly_busy = wire 1 and dly_left = wire 12 in
   let halted = wire 1 and trap_pc = wire 6 and trap_word = wire 16 in
   let pins_out = wire 8 in
-  let mem_phase = wire 2 and mem_low = wire 16 in
+  let mem_phase = wire 3 and mem_low = wire 16 in
+  let mem_addr_q = wire 5 and mem_write_q = wire 1 and mem_data_q = wire 32 in
   let imem =
     List.init Isa.imem_words (fun k ->
         reg imem_spec ~enable:(i.load_en &: (i.load_addr ==:. k)) i.load_data)
@@ -150,19 +153,15 @@ let core ~slices ~memory (i : core_in) : core_out =
   let dly_cur = mux2 dly_busy dly_left dly_n in
   let dly_exec = ex_is Isa.sub_dly in
   let dly_stall = dly_exec &: (dly_cur <>:. 0) in
-  (* The port requests in its first EX clock, and again while it waits for its grant. It also
-     requests the high half in the clock that the low response arrives. The access completes in
-     the clock of the high response, so every other clock of the access stalls. *)
+  (* The adapter accepts in Idle, then requests each half in its own issue state.
+     Even out-of-range accesses respond on the next edge, never combinationally. *)
   let in_phase p = mem_phase ==:. p in
   let mem_oob = mem_addr >=:. 32 in
-  let mem_high = in_phase phase_issue_high |: in_phase phase_wait_low in
-  let mem_req =
-    mx
-    &: ~:mem_oob
-    &: (in_phase phase_idle |: in_phase phase_issue_high
-       |: (in_phase phase_wait_low &: i.mem_rsp_valid))
+  let mem_high = in_phase phase_issue_high in
+  let mem_req = mx &: (in_phase phase_issue_low |: in_phase phase_issue_high) in
+  let mem_done =
+    mx &: (in_phase phase_out_of_range |: (in_phase phase_wait_high &: i.mem_rsp_valid))
   in
-  let mem_done = mx &: (mem_oob |: (in_phase phase_wait_high &: i.mem_rsp_valid)) in
   let mem_stall = mx &: ~:mem_done in
   let stall = wait_stall |: dly_stall |: mem_stall in
   (* A stall or trap does not move the pipeline. A taken jump moves it but completes nothing,
@@ -194,15 +193,16 @@ let core ~slices ~memory (i : core_in) : core_out =
   let dly_busy_n = mux2 dly_exec (dly_cur <>:. 0) dly_busy in
   let dly_left_n = mux2 dly_stall (dly_cur -:. 1) dly_left in
   let pc_n = mux2 taken target (pc +:. 1) in
+  let phase p = of_int ~width:3 p in
   let phase_n =
     mux mem_phase
       [
-        mux2 i.mem_grant (of_int ~width:2 phase_wait_low) (of_int ~width:2 phase_idle);
-        mux2 i.mem_rsp_valid
-          (mux2 i.mem_grant (of_int ~width:2 phase_wait_high) (of_int ~width:2 phase_issue_high))
-          (of_int ~width:2 phase_wait_low);
-        mux2 i.mem_grant (of_int ~width:2 phase_wait_high) (of_int ~width:2 phase_issue_high);
-        mux2 i.mem_rsp_valid (of_int ~width:2 phase_idle) (of_int ~width:2 phase_wait_high);
+        mux2 mem_oob (phase phase_out_of_range) (phase phase_issue_low);
+        mux2 i.mem_grant (phase phase_wait_low) (phase phase_issue_low);
+        mux2 i.mem_rsp_valid (phase phase_issue_high) (phase phase_wait_low);
+        mux2 i.mem_grant (phase phase_wait_high) (phase phase_issue_high);
+        mux2 i.mem_rsp_valid (phase phase_idle) (phase phase_wait_high);
+        phase phase_idle;
       ]
   in
   let fetch = mux pc imem in
@@ -235,9 +235,13 @@ let core ~slices ~memory (i : core_in) : core_out =
   halted <== reg spec (halted |: trap_now);
   trap_pc <== reg spec ~enable:trap_now idex_pc;
   trap_word <== reg spec ~enable:trap_now idex_word;
-  mem_phase <== reg spec ~enable:(mx &: ~:mem_oob) phase_n;
-  mem_low <== reg spec ~enable:(mx &: ~:mem_oob &: in_phase phase_wait_low &: i.mem_rsp_valid) i.mem_rsp_data;
-  let mem_half = mux2 mem_high (select mem_word 31 16) (select mem_word 15 0) in
+  mem_phase <== reg spec ~enable:mx phase_n;
+  let mem_accept = mx &: in_phase phase_idle &: ~:mem_oob in
+  mem_addr_q <== reg spec ~enable:mem_accept (select mem_addr 4 0);
+  mem_write_q <== reg spec ~enable:mem_accept mem_st;
+  mem_data_q <== reg spec ~enable:mem_accept mem_word;
+  mem_low <== reg spec ~enable:(mx &: in_phase phase_wait_low &: i.mem_rsp_valid) i.mem_rsp_data;
+  let mem_half = mux2 mem_high (select mem_data_q 31 16) (select mem_data_q 15 0) in
   (* Each event is registered, so after a clock it shows what that clock did. A read after a step
      therefore sees the events of the clock that ran, and settling the outputs cannot change
      them. *)
@@ -248,9 +252,9 @@ let core ~slices ~memory (i : core_in) : core_out =
     trap_pc;
     trap_word;
     mem_req;
-    mem_write = mem_st;
+    mem_write = mem_write_q;
 
-    mem_sram_addr = concat_msb [ select mem_addr 4 0; mem_high ];
+    mem_sram_addr = concat_msb [ mem_addr_q; mem_high ];
     mem_wdata = mem_half;
     ev_out_v = reg spec ev_out_v;
     ev_out = reg spec exmem_out;

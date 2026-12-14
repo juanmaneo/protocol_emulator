@@ -365,6 +365,21 @@ let loads_read_the_shared_sram () =
     [ "ld 00 00010002"; "ld 01 00030004"; "ld 1F 00050006"; "ld 20 00000000" ]
     (events brick 50)
 
+let instruction_write_preserves_the_in_flight_fetch () =
+  let brick = brick_with [| ldi 1 0x11; out 1; jmp 0 |] in
+  let inputs = brick.Machine.inputs in
+  inputs.Pe_hardcaml.Ports.Brick.I.load_en := Hardcaml.Bits.vdd;
+  inputs.Pe_hardcaml.Ports.Brick.I.load_addr := Hardcaml.Bits.of_int ~width:6 0;
+  inputs.Pe_hardcaml.Ports.Brick.I.load_data := Hardcaml.Bits.of_int ~width:16 (ldi 1 0x22);
+  Machine.step brick;
+  inputs.Pe_hardcaml.Ports.Brick.I.load_en := Hardcaml.Bits.gnd;
+  clocks brick 4;
+  check_int "same-edge instruction write must not replace the old fetched word"
+    ~expected:0x11 (Machine.pins_out brick);
+  clocks brick 5;
+  check_int "the next fetch must observe the newly written instruction"
+    ~expected:0x22 (Machine.pins_out brick)
+
 let stores_land_in_the_shared_sram () =
   let brick =
     brick_with
@@ -385,7 +400,7 @@ let cpu_out_of_range_accesses_are_ignored () =
     [ "st 20 0000005A"; "ld 20 00000000"; "out 00" ] (events brick 40);
   check_sram "out-of-range store" brick []
 
-let an_access_holds_ex_for_five_clocks () =
+let an_access_holds_ex_for_seven_clocks () =
   let brick = brick_with [| st 1 0; ld 2 0; st 1 1; jmp 3 |] in
   let completions = ref [] in
   for clock = 0 to 29 do
@@ -394,8 +409,8 @@ let an_access_holds_ex_for_five_clocks () =
   done;
   match List.rev !completions with
   | [ first; second; third ] ->
-      check_int "the load after the store" ~expected:5 (second - first);
-      check_int "the store after the load" ~expected:5 (third - second)
+      check_int "the load after the store" ~expected:7 (second - first);
+      check_int "the store after the load" ~expected:7 (third - second)
   | found ->
       fail "three accesses complete" (Printf.sprintf "%d accesses" (List.length found))
 
@@ -718,6 +733,28 @@ let serial_client_writes_and_reads_in_three_clocks () =
   check_int "the read takes three clocks" ~expected:3 (wait_idle brick );
   check_int "the read response is the word" ~expected:0xBEEF (read_response brick )
 
+let serial_read_keeps_the_word_before_a_cpu_overwrite () =
+  let brick = brick_with [| ldi 1 0x57; st 1 0; jmp 2 |] in
+  clocks brick 20;
+  Machine.load brick [| ldi 1 0xCA; dly 197; st 1 0; ld 2 0; out 2; jmp 5 |];
+  Machine.load_config brick (serial_config ());
+  send_command brick (command ~write:false ~addr:0 ~data:0);
+  (* Configuration and command shifting consume 201 clocks. The read grants at
+     202, then the CPU low-half write grants at 203, on the read's response edge. *)
+  Machine.step brick;
+  check_int "serial read grants before the CPU overwrite" ~expected:0x57
+    (Machine.sram brick ~word:0);
+  Machine.step brick;
+  check_int "CPU overwrites SRAM on the serial read response edge" ~expected:0xCA
+    (Machine.sram brick ~word:0);
+  Machine.step brick;
+  check_int "serial response is ready after the overwrite" ~expected:0
+    (Machine.ext_out brick land 4);
+  check_int "serial response retains the pre-overwrite word" ~expected:0x57
+    (read_response brick);
+  check_int "subsequent CPU load observes the overwritten word" ~expected:0xCA
+    (Machine.pins_out brick)
+
 let serial_go_held_high_starts_one_command () =
   let brick = brick_with [||] in
   Machine.load_config brick (serial_config ());
@@ -773,8 +810,9 @@ let tests =
     ("brick CLI number refusals", cli_number_refusals);
     ("brick CLI listing refusals", cli_listing_refusals);
     ("brick loads read the shared SRAM", loads_read_the_shared_sram);
+    ("instruction write preserves in-flight fetch", instruction_write_preserves_the_in_flight_fetch);
     ("brick stores land in the shared SRAM", stores_land_in_the_shared_sram);
-    ("brick access holds EX for five clocks", an_access_holds_ex_for_five_clocks);
+    ("one access holds EX for seven clocks", an_access_holds_ex_for_seven_clocks);
     ("brick trap halts on the third clock", trap_halts_the_brick_on_the_third_clock);
     ("brick configuration loads after a trap", configuration_loads_after_a_trap);
     ("brick without a configuration drives nothing", brick_without_a_configuration_drives_nothing);
@@ -796,6 +834,7 @@ let tests =
     ("configuration bits follow the layout", configuration_bits_follow_the_documented_layout);
     ("configuration refuses bad indices", configuration_refuses_bad_indices);
     ("serial client writes and reads", serial_client_writes_and_reads_in_three_clocks);
+    ("serial read survives CPU overwrite", serial_read_keeps_the_word_before_a_cpu_overwrite);
     ("serial go held starts one command", serial_go_held_high_starts_one_command);
     ("serial client waits for the grant", serial_client_waits_for_the_grant_when_the_cpu_wins);
     ("configuration after a trap still loads", configuration_after_a_trap_still_loads);
