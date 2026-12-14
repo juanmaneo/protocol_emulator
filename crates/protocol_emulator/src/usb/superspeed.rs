@@ -1,12 +1,14 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! USB 3.2 Gen 1 symbol coding, scrambling, ordered sets and receive-side training detection.
+//! USB 3.2 Gen 1 symbol coding, scrambling, ordered sets and training handshakes.
 //! Gen 2 and USB4 Gen 4 coding primitives are provided in submodules. This is not a complete
 //! link implementation: LTSSM transitions, SKP scheduling and the electrical PHY remain external.
 
 #[path = "superspeed_tables.rs"]
 mod tables;
 
+/// Gen 1x1 bidirectional Polling.Configuration handshake accounting, without LTSSM policy.
+pub mod configuration;
 /// USB 3.2 Gen 2 128b/132b data-block and scrambler primitives.
 pub mod gen2;
 /// USB4 Gen 4 binary/ternary symbol and RS-FEC primitives.

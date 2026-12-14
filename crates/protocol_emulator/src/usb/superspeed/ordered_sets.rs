@@ -5,7 +5,9 @@
 //! Layouts follow USB 3.2 Revision 1.1, Sections 6.4.1.1 and 6.4.3.1, Tables 6-3 through
 //! 6-6 and 6-12. The consecutive-set predicate follows Sections 7.5.4.8.2 and 7.5.10.3.2.
 //! This is not an LTSSM: PHY lock, polarity correction, timers, TSEQ transmission counts,
-//! SKP scheduling, Configuration/Idle handshakes and multi-lane coordination remain external.
+//! SKP scheduling, Idle handshakes and multi-lane coordination remain external. The sibling
+//! [`crate::usb::superspeed::configuration`] module accounts for the bidirectional
+//! Configuration handshake.
 
 use super::{
     CodeWord10, CodecError, ControlSymbol, Decoder, Encoder, Gen1Context, Gen1Scrambler,
@@ -17,7 +19,8 @@ const SKP: Symbol = Symbol::Control(ControlSymbol::K28_1);
 const TSEQ_DATA: [u8; 15] = [
     0xff, 0x17, 0xc0, 0x14, 0xb2, 0xe7, 0x02, 0x82, 0x72, 0x6e, 0x28, 0xa6, 0xbe, 0x6d, 0xbf,
 ];
-const ACTIVE_HANDSHAKE_SETS: u8 = 8;
+/// Consecutive receive sets required by the Active and Configuration exit handshakes.
+pub(super) const TRAINING_HANDSHAKE_SETS: u8 = 8;
 // Table 6-6 reserves bits 1, 6 and 7; reserved fields are ignored on reception.
 const LINK_CONFIGURATION_DEFINED_BITS: u8 = 0x3d;
 
@@ -320,7 +323,7 @@ impl Gen1TrainingReceiver {
     /// This is a current-run predicate, not a latched LTSSM transition. An interruption clears it.
     #[must_use]
     pub const fn active_handshake_complete(&self) -> bool {
-        self.consecutive == ACTIVE_HANDSHAKE_SETS
+        self.consecutive == TRAINING_HANDSHAKE_SETS
     }
 
     const fn clear_progress(&mut self) {
@@ -353,7 +356,7 @@ impl Gen1TrainingReceiver {
             }
             Gen1OrderedSet::Ts1(_) | Gen1OrderedSet::Ts2(_) => {
                 self.consecutive = if self.last_training == Some(matching_set) {
-                    (self.consecutive + 1).min(ACTIVE_HANDSHAKE_SETS)
+                    (self.consecutive + 1).min(TRAINING_HANDSHAKE_SETS)
                 } else {
                     1
                 };
