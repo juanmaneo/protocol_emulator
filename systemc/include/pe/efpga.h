@@ -131,8 +131,7 @@ constexpr std::size_t route_at(const ConfigBits& bits, std::size_t output) noexc
 
 // Returns the output of LUT `lut` for the bus `bus`: the truth-table bit that its four selected
 // inputs address, with input k at weight 2^k.
-// NOLINTNEXTLINE(bugprone-easily-swappable-parameters)
-constexpr bool lut_comb(const ConfigBits& bits, std::size_t lut, Bus bus) noexcept {
+constexpr bool lut_comb(std::size_t lut, const ConfigBits& bits, Bus bus) noexcept {
     const std::size_t base = lut * kLutBits;
     std::size_t index = 0;
     for (std::size_t input = 0; input < kLutInputs; ++input) {
@@ -186,7 +185,7 @@ public:
         for (std::size_t lut = 0; lut < kLuts; ++lut) {
             const bool value = detail::is_registered(cfg_, lut)
                                    ? bit_of(lut_reg_, lut)
-                                   : detail::lut_comb(cfg_, lut, inputs);
+                                   : detail::lut_comb(lut, cfg_, inputs);
             lut_values = static_cast<LutValues>(lut_values | (static_cast<unsigned>(value) << lut));
         }
         const Bus routed = detail::make_bus(ext_in, int_in, lut_values);
@@ -213,7 +212,7 @@ public:
         const Bus inputs = detail::make_bus(ext_in, int_in, lut_reg_);
         LutValues next = 0;
         for (std::size_t lut = 0; lut < kLuts; ++lut) {
-            if (detail::lut_comb(cfg_, lut, inputs)) {
+            if (detail::lut_comb(lut, cfg_, inputs)) {
                 next = static_cast<LutValues>(next | (1U << lut));
             }
         }

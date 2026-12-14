@@ -7,9 +7,11 @@
 #include <array>
 #include <cstdint>
 #include <optional>
+#include <string_view>
 #include <utility>
 
 #include "isa.h"
+#include "panic.h"
 
 namespace pe {
 
@@ -84,8 +86,9 @@ public:
         static_cast<std::uint32_t>((std::uint64_t{1} << kWidth) - 1U);
 
     // Returns register `index` as one word. The slices hold the nibbles, so no slice has the whole
-    // value.
+    // value. An index outside the register file is a bug and panics.
     [[nodiscard]] constexpr std::uint32_t read_reg(std::uint8_t index) const {
+        check_register(index);
         std::uint32_t value = 0;
         for (unsigned k = 0; k < kSlices; ++k) {
             value |= static_cast<std::uint32_t>(slices_.at(k).ram.at(index)) << (kSliceBits * k);
@@ -94,8 +97,9 @@ public:
     }
 
     // Stores each nibble of `value` in its slice. Bits above the width are dropped, because no
-    // slice takes them.
+    // slice takes them. An index outside the register file is a bug and panics.
     constexpr void write_reg(std::uint8_t index, std::uint32_t value) {
+        check_register(index);
         for (unsigned k = 0; k < kSlices; ++k) {
             slices_.at(k).ram.at(index) = static_cast<std::uint8_t>(detail::nibble(value, k));
         }
@@ -155,6 +159,14 @@ public:
     }
 
 private:
+    static constexpr std::string_view kRegisterPanic = "register index is out of range";
+
+    static constexpr void check_register(std::uint8_t index) {
+        if (index >= kNumRegs) {
+            panic_exit({.program = "pe::Datapath", .what = kRegisterPanic});
+        }
+    }
+
     struct Slice {
         std::array<std::uint8_t, kNumRegs> ram{};
         std::uint8_t q = 0;

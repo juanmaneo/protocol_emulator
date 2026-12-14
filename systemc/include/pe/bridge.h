@@ -9,6 +9,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <string_view>
+
+#include "panic.h"
 
 namespace pe {
 
@@ -49,10 +52,16 @@ constexpr std::uint8_t wrap_sram(std::size_t addr) {
 // Models the brick's shared SRAM and the arbiter registers that pick the next grant.
 class Bridge {
 public:
-    // Returns the word at `addr`, without an access.
-    [[nodiscard]] constexpr std::uint16_t word(std::uint8_t addr) const { return sram_.at(addr); }
-    // Sets the word at `addr` without an access, so a test can preload the SRAM.
-    constexpr void set_word(std::uint8_t addr, std::uint16_t value) { sram_.at(addr) = value; }
+    // Returns the word at `addr`, without an access. An address outside SRAM is a bug and panics.
+    [[nodiscard]] constexpr std::uint16_t word(std::uint8_t addr) const {
+        check_address(addr);
+        return sram_.at(addr);
+    }
+    // Preloads SRAM without an access. An address outside SRAM is a bug and panics.
+    constexpr void set_word(std::uint8_t addr, std::uint16_t value) {
+        check_address(addr);
+        sram_.at(addr) = value;
+    }
 
     // Returns the request that the round robin grants: the first requesting client, counting from
     // the round-robin start and wrapping after the last client.
@@ -77,7 +86,11 @@ public:
 
     // Advances the shared SRAM by one clock. `grant` is the request that the arbiter granted in
     // this clock. A write commits on this edge, and a read returns the word as it is now.
+    // The address must be in SRAM; an invalid grant address is a bug and panics.
     constexpr void clock(const std::optional<Grant>& grant) {
+        if (grant) {
+            check_address(grant->request.addr);
+        }
         rdata_ = sram_out_;
         responding_ = granted_;
         granted_ = grant ? std::optional<std::size_t>{grant->client} : std::nullopt;
@@ -92,6 +105,14 @@ public:
     }
 
 private:
+    static constexpr std::string_view kAddressPanic = "SRAM address is out of range";
+
+    static constexpr void check_address(std::uint8_t addr) {
+        if (addr >= kSramWords) {
+            panic_exit({.program = "pe::Bridge", .what = kAddressPanic});
+        }
+    }
+
     std::array<std::uint16_t, kSramWords> sram_{};
     // Holds the client that the round robin tries first.
     std::size_t rr_start_ = 0;

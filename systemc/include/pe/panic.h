@@ -7,6 +7,7 @@
 #pragma once
 
 #include <cstdio>
+#include <cstdlib>
 #include <print>
 #include <stacktrace>
 #include <string_view>
@@ -43,6 +44,12 @@ inline int panic(const PanicReport& report) noexcept {
         write_stderr("stack unavailable\n");
     }
     return kPanicStatus;
+}
+
+// Ends the process for a violated library invariant, without throwing through the caller.
+// Do not run global destructors: other threads may still be using those objects.
+[[noreturn]] inline void panic_exit(const PanicReport& report) noexcept {
+    std::_Exit(panic(report));
 }
 
 }  // namespace pe

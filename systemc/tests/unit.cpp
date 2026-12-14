@@ -29,6 +29,7 @@
 
 #include <magic_enum/magic_enum.hpp>
 
+#include "bounds_unit.h"
 #include "brick_unit.h"
 #include "datapath.h"
 #include "described_error.h"
@@ -678,6 +679,12 @@ constexpr auto kTests = std::to_array<TestCase>({
         .name = "datapath: every byte matches the reference",
         .run = alu_matches_the_reference_for_every_byte,
     },
+    {.name = "bounds: invalid SRAM addresses panic",
+     .run = pe::test::sram_bounds_panic_instead_of_throwing},
+    {.name = "bounds: invalid register indices panic",
+     .run = pe::test::register_bounds_panic_instead_of_throwing},
+    {.name = "bounds: valid SRAM and register addresses",
+     .run = pe::test::valid_addresses_retain_their_values},
     {.name = "brick: address map", .run = pe::test::address_map_follows_the_spec},
     {
         .name = "brick: LD and ST decode with memory",
@@ -705,11 +712,15 @@ constexpr auto kTests = std::to_array<TestCase>({
         .run = pe::test::fabric_config_follows_the_bit_layout,
     },
     {
+        .name = "brick: invalid fabric settings retain typed errors and configuration",
+        .run = pe::test::fabric_rejects_invalid_settings_without_mutation,
+    },
+    {
         .name = "brick: configuration load takes 177 clocks",
         .run = pe::test::load_config_takes_177_clocks,
     },
     {
-        .name = "brick: eTPU job runs with the CPU",
+        .name = "brick: eTPU and configuration finish despite a CPU trap",
         .run = pe::test::etpu_finishes_its_job_after_a_trap,
     },
     {
