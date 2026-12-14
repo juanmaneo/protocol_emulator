@@ -1,28 +1,64 @@
 ; SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 ; SPDX-License-Identifier: Apache-2.0
-; Stores one byte in the first word of each bridge (CPU words 0, 32, 64 and 127), overwrites the
-; word at 32, then loads four words back in another order and outputs them. The last load feeds an
-; add at once, so the add reads the register that the LD wrote. Every word is written before it is
-; read, as docs/brick_model.md section 9 item 4 requires.
-; Expected outputs, in order: 44, 33, 11, 5A.
-        ldi r1, 0x11
-        st r1, 0                 ; bridge 0
-        ldi r1, 0x22
-        st r1, 32                ; bridge 1
-        ldi r1, 0x33
-        st r1, 64                ; bridge 2
-        ldi r1, 0x44
-        st r1, 127               ; bridge 3, word 31
-        ldi r1, 0x55
-        st r1, 32                ; overwrites 22
-        ld r2, 127
-        out r2                   ; 44
-        ld r3, 64
-        out r3                   ; 33
+; One shared 64x16 SRAM exposes CPU words 0..31, not four independent bridges.
+; Words 32..127 read zero and ignore writes. Rejected writes must not alias the
+; valid boundary words 0 and 31. Every mapped word is written before it is read.
+; R1 = (A5 << 9) | 5A = 00014A5A exercises both SRAM halfwords; shifting the loaded
+; value right by 16 exposes its high half. The rejected LD at 127 feeds ADD at once.
+; Rejected loads replace an EE sentinel; nonzero outputs separate the zero reads
+; so every expected OUT changes the pins.
+; Expected outputs, in order: 5A, 3C, 00, 5A, 00, 3C, 05, 01.
+        ldi r1, 0xA5
+        or zb, shl, r0, r1
+        or zb, shl, r0, r1
+        or zb, shl, r0, r1
+        or zb, shl, r0, r1
+        or zb, shl, r0, r1
+        or zb, shl, r0, r1
+        or zb, shl, r0, r1
+        or zb, shl, r0, r1
+        or zb, shl, r0, r1
+        ldi r2, 0x5A
+        or ab, ram, r2, r1
+        st r1, 0
+        ldi r2, 0x3C
+        st r2, 31
+        ldi r3, 0xEE
+        st r3, 32
+        st r3, 64
+        st r3, 127
         ld r4, 0
-        out r4                   ; 11
-        ld r7, 32                ; 55, the store above wins
+        out r4                   ; 5A: rejected writes did not alias word 0
+        ld r5, 31
+        ldi r6, 0xEE
+        out r5                   ; 3C: rejected writes did not alias word 31
+        ld r6, 32
+        out r6                   ; 00: first unmapped word
+        ldi r6, 0xEE
+        out r4                   ; 5A: makes the next zero observable
+        ld r6, 64
+        out r6                   ; 00: next legacy bridge boundary
+        ldi r7, 0xEE
+        out r5                   ; 3C: separates the rejected load-use result
         ldi r6, 0x05
-        add ab, ram, r7, r6      ; r6 <- 55 + 05
-        out r6                   ; 5A
+        ld r7, 127
+        add ab, ram, r7, r6      ; R6 <- 0 + 5, with no gap after LD
+        out r6                   ; 05
+        or zb, shr, r0, r4
+        or zb, shr, r0, r4
+        or zb, shr, r0, r4
+        or zb, shr, r0, r4
+        or zb, shr, r0, r4
+        or zb, shr, r0, r4
+        or zb, shr, r0, r4
+        or zb, shr, r0, r4
+        or zb, shr, r0, r4
+        or zb, shr, r0, r4
+        or zb, shr, r0, r4
+        or zb, shr, r0, r4
+        or zb, shr, r0, r4
+        or zb, shr, r0, r4
+        or zb, shr, r0, r4
+        or zb, shr, r0, r4
+        out r4                   ; 01: the loaded high half survived
 done:   jmp done

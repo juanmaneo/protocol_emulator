@@ -5,9 +5,9 @@
 SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
-SRC_DIR = $(PWD)/../src
-# Compile order, as in tiny_tapeout/info.yaml source_files. Keep the two lists in step.
-PROJECT_SOURCES = br_efpga.sv br_efpga_client.sv br_sram_arbiter.sv br_cache.sv br_sram_macro.sv br_bridge.sv pe_pkg.sv pe_alu_slice.sv pe_nibble.sv pe_instruction_memory_bank.sv pe_instruction_memory.sv protocol_emulator.sv pe_cpu32.sv pe_cache.sv pe_cache_bridge.sv pe_cache_hier.sv etpu.sv etpu_port.sv etpu_dual.sv br_etpu_grid.sv br_brick.sv tt_um_protocol_emulator.sv
+SRC_DIR = $(abspath $(CURDIR)/../systemverilog/rtl)
+# Use canonical sources: the legacy src/ aliases omit newer brick modules.
+PROJECT_SOURCES = br_efpga.sv br_efpga_client.sv br_sram_arbiter.sv br_cache.sv br_sram_macro.sv br_bridge.sv pe_pkg.sv pe_alu_slice.sv pe_nibble.sv pe_instruction_memory_bank.sv pe_instruction_memory.sv protocol_emulator.sv pe_cpu32.sv pe_cache.sv pe_cache_bridge.sv pe_cache_hier.sv etpu.sv etpu_port.sv etpu_dual.sv br_etpu_grid.sv br_cpu_sram_client.sv etpu_single.sv br_brick.sv ../tiny_tapeout/tt_um_protocol_emulator.sv
 
 ifneq ($(GATES),yes)
 
@@ -15,7 +15,7 @@ ifneq ($(GATES),yes)
 SIM_BUILD				= sim_build/rtl
 VERILOG_SOURCES += $(addprefix $(SRC_DIR)/,$(PROJECT_SOURCES))
 # The PDK SRAM macro is not installed in CI, so the RTL run uses a stand-in for it.
-VERILOG_SOURCES += $(PWD)/RM_IHPSG13_1P_64x16_c2_sim.sv
+VERILOG_SOURCES += $(CURDIR)/RM_IHPSG13_1P_64x16_c2_sim.sv
 
 else
 
@@ -34,7 +34,7 @@ VERILOG_SOURCES += $(wildcard $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog
 VERILOG_SOURCES += $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL_PREFIX)_stdcell.v
 
 # this gets copied in by the GDS action workflow
-VERILOG_SOURCES += $(PWD)/gate_level_netlist.v
+VERILOG_SOURCES += $(CURDIR)/gate_level_netlist.v
 
 endif
 
@@ -42,7 +42,7 @@ endif
 COMPILE_ARGS 		+= -I$(SRC_DIR)
 
 # Include the testbench sources:
-VERILOG_SOURCES += $(PWD)/tb.v
+VERILOG_SOURCES += $(CURDIR)/tb.v
 TOPLEVEL = tb
 
 # List test modules to run, separated by commas and without the .py suffix:
@@ -56,7 +56,7 @@ include $(shell cocotb-config --makefiles)/Makefile.sim
 # Each run has its own build directory and results file. The cocotb icarus rule runs check_results
 # on the results file, so a failed test fails make.
 SRAM_TOP = tb_sram_macro
-SRAM_PDK_DIR ?= $(PWD)/../target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog
+SRAM_PDK_DIR ?= $(CURDIR)/../target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog
 SRAM_PDK_FILES := $(wildcard $(SRAM_PDK_DIR)/RM_IHPSG13_1P_64x16_c2.v $(SRAM_PDK_DIR)/RM_IHPSG13_1P_core_behavioral.v)
 
 sram:

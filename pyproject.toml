@@ -13,8 +13,8 @@ max-doc-length = 72
 convention = "pep257"
 
 [tool.ruff.lint.per-file-ignores]
-"test/**" = ["S101", "D", "PLR2004"]
-"scripts/librelane/rotatable/test_validate.py" = ["S101", "D", "PLR2004"]
+"test/**" = ["assert", "D", "magic-value-comparison"]
+"scripts/librelane/rotatable/test_validate.py" = ["assert", "D", "magic-value-comparison"]
 
 [tool.mypy]
 strict = true
