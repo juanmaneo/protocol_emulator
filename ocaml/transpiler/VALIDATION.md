@@ -1,0 +1,462 @@
+# Models/HDL validation and remaining gates
+
+Investigation snapshot: 2026-12-14. Follow the [coding rules](../../coding_rules/README.md).
+This work covers the transpiler, Spade/Veryl, the necessary authored CPU/eTPU/grid RTL and
+`crates/xtask/src/hdl_tests.rs`. FPGA benches and physical-flow files are outside this
+validation. No full Spade CPU/brick translation or physical closure is claimed.
+
+## Execution environment and reproduction
+
+Docker retains `protocol-emulator-dev:latest` (image `c575cd541f3b`); the separate Podman
+store has no containers after restart. Jobs run **detached**, without Docker timeouts, with the
+repository mounted read-only at `/source` and source snapshots copied to private `/work`.
+Tools include Veryl 0.23.0, Spade 0.21, Verilator 5.032 and Yosys 0.52.
+The final public rerun uses `/work/build/canonical-public-root` with
+`CARGO_TARGET_DIR=/work/build/canonical-public-target`, an independent copy of the same
+sources. This avoided contention with the supplementary workspace test's Cargo lock;
+that test builds its separately pinned Verilator 5.054. Both jobs were launched detached,
+without Docker timeouts.
+
+Copy only `veryl/src/`, `Veryl.toml`, `Veryl.lock` and required tests, not stale `.build`,
+`sv/` or file-list metadata. For `sv-check`, also copy the existing functional SRAM models
+under `target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog/`. Omitting these makes
+`sv-check` stop at its prerequisite check, not at an RTL failure.
+
+Commands run from `/work`, except where noted:
+
+```sh
+mkdir -p /work/build
+dune build --root /work/ocaml --build-dir /work/build/dune ./transpiler
+dune runtest --root /work/ocaml --build-dir /work/build/dune --force ./transpiler
+/work/build/dune/default/transpiler/bin/main.exe veryl veryl/src systemverilog/rtl/*.sv
+(cd veryl && veryl fmt && veryl fmt && veryl fmt --check && veryl build)
+scripts/test_spade_alu.sh
+scripts/test_veryl_checks.sh
+cargo xtask test-veryl-brick
+cargo xtask hdl-check
+cargo xtask sv-check 1
+cargo xtask sv-check 200
+cargo test -p xtask
+cargo check -p xtask
+cargo clippy -p xtask --all-targets -- -D warnings
+cargo fmt --check
+```
+
+The public shell scripts dispatch to `cargo xtask test-spade-alu` and
+`cargo xtask test-veryl-checks`, respectively. The latter now reads `systemverilog/rtl/`,
+not the obsolete `rtl/` path. Its new prefix regressions are part of the public command,
+not unused testbenches.
+
+## Prefix and grid root causes
+
+### CPU/eTPU prefix scheduling
+
+Separate partial assignments to different levels of one packed vector or unpacked array
+made Verilator aggregate otherwise feed-forward dependencies. The eTPU reported
+`ALWCOMBORDER`, `MULTIDRIVEN` and `UNOPTFLAT`; the CPU also had an aggregate dependency
+through `cy[0]` and the zero-prefix network. Merely changing each level to a whole-vector
+assignment, or changing the eTPU stages to an unpacked array, did not remove `UNOPTFLAT`.
+
+`systemverilog/rtl/etpu.sv` and `protocol_emulator.sv` now compute all prefix levels in
+one ordered `always_comb` process with blocking assignments and constant-bounded loops.
+The CPU uses a separate `carry_seed`; only the final whole-core zero is needed, so that
+result is the reduction of all nibble-zero outputs. The G/P equations and pass-through
+copies retain four-state logic. Initialization covers every destination; every meaningful
+stage bit is overwritten before it is read. CPU prefix stages are now one flat packed
+vector: unpacked temporaries triggered Yosys's warning-fatal `Replacing memory ... with
+list of registers`, and multidimensional packed indexing hit Icarus's variable-index
+restriction. The flat layout avoids both without changing bit indices or equations.
+No warning suppression or two-state coercion was added.
+
+### Grid response routing
+
+The original grid had separate continuous assignments to indexed slices of `pt_req_ready`,
+`pt_rsp_valid` and `pt_rsp_data`. Veryl lowered these into separate `always_comb` writers,
+causing six fatal `MULTIDRIVEN` diagnostics. `systemverilog/rtl/br_etpu_grid.sv` now routes
+through flat temporaries with one combinational writer, then copies each complete bus to
+its original packed shape. The original bridge/eTPU mapping constants remain the sole
+topology definition; each of the eight eTPU ports receives a direct four-state copy.
+Flat aggregate bridge buses feed the routing process; the original bridge-local wires
+remain connected to their instances and to the CPU response path.
+
+The first single-writer version passed Verilator but failed Icarus: variable indices into
+multidimensional packed arrays are unsupported, and moving the bridge-local wires broke
+existing bench references. The flat temporaries remove the indexing restriction, while
+retaining the original local connections avoids changing that bench. No test-only hook
+or alternate topology was added.
+
+Generated `.veryl` files were regenerated, not hand-patched. Anonymous generate-label
+changes in dependent generated files were also regenerated; the orphan
+`pe_carry_hop.veryl` was preserved.
+
+## Veryl lowering and regression coverage
+
+`lib/emit_veryl.ml` preserves unpacked dimensions on both initialized and uninitialized
+wire declarations. Zero-based descending ranges are supported **only when fully indexed**;
+ascending/nonzero-lower-bound ranges and whole-array reads, writes or initializers are
+explicitly rejected. This preserves element indices without pretending that reversing
+aggregate order is safe. All 25 current RTL inputs now generate successfully.
+
+Continuous four-state expressions, including constant wire initializers, use `tri logic`
+so Veryl emits native SystemVerilog `assign`, not constant or partial procedural writers.
+Ports and instance-connected signals retain their variable declarations and receive a
+single whole-value copy from an internal, same-shaped `continuous_<name>` net. Continuous
+assignments and known child output connections target that net; child inputs still read
+the original variable. This handles buses with both continuous and child-output slice
+drivers without multiple procedural writers. Generated names avoid authored identifiers
+and previously allocated bridges; a regression failed before the latter fix and passes
+afterward. All 25 production outputs are byte-identical before/after that naming-only fix.
+
+This avoids Veryl 0.23's invalid `output var tri logic` and Icarus's inout coercion when
+nets are directly connected to input-variable ports. Expression evaluation stays on the
+native net, preserving constants, X/Z and assignment-context signed widening. Procedural
+destinations, clocks, two-state types, integers, enums and named types are not converted.
+This is not a claim of unrestricted SystemVerilog net, multi-driver or inout support.
+No diagnostic suppression, two-state coercion or generated-SV repair was added.
+
+`ocaml/transpiler/test/check_veryl_prefix.py` uses the real CLI, Veryl and Icarus and rejects
+compiler/simulator warnings, errors, fatal diagnostics and `sorry` notices. It is invoked
+by `cargo xtask test-veryl-checks` and can also be run directly:
+
+```sh
+python3 ocaml/transpiler/test/check_veryl_prefix.py \
+  --transpiler /work/build/dune/default/transpiler/bin/main.exe
+```
+
+Coverage:
+
+- **6,144** indexed-array/packed-prefix cases, including every four-state four-bit input,
+  out-of-range reads and sizes 1, 3 and 5, against RTL and independent expectations.
+  The same sweep checks constant X/Z wire initializers through child ports, parameter
+  constants, signed widening/arithmetic shift, mixed continuous/child-output slices and
+  compiled probes of first, else-if and nested-wrapper generate labels.
+- Production CPU: **128 cases per width**, at 2, 3, 5 and 8 slices, through instruction
+  writes, memory responses and stores. Operands include X/Z; expected addition uses an
+  independent serial bit-carry recurrence, not the production grouped prefix network.
+- Production eTPU: **128 read results per width**, at accumulator widths 8, 17, 24 and 32,
+  through LOAD/STREAM/READ. Expectations use carry-save compression followed by a serial
+  carry recurrence, preserving known bits instead of replacing an uncertain sum with all X.
+- Both production benches run against authored and freshly generated HDL: **1,024 CPU
+  cases plus 1,024 eTPU reads** in total. No hierarchical forcing or production test hooks.
+- Parameter-error checks cover **12 generated plus 12 authored tops** and compiler-failure
+  rejection. The public runner reaches its final cache-hierarchy-guard mutation, observes
+  exactly the expected `tb_hier_bad_order` failure and reports mutation sensitivity verified.
+
+The existing grid bench exercises both ports of all four eTPUs, complementary concurrent
+layouts, CPU contention, result invalidation and refill/write races. Both authored and
+generated grid runs use it unchanged and finish with a standalone `PASS`; no alternate
+topology or replacement testbench was introduced.
+
+The unchanged bench now elaborates against generated grid HDL, including its
+`dut.g_bridge[b].bridge.g_cpu_cache.cpu_cache.pending_addr_q` probe. The emitter preserves
+explicit labels on first, else-if and else branches and does not flatten a named wrapper
+around a nested conditional. Anonymous arms retain generated labels; reserved labels use
+the existing renaming rules. Public-emitter tests and compiled hierarchy probes cover
+these cases. No bench aliases or generated-SV patches were added.
+
+### Fresh evidence and remaining limits
+
+The final generator snapshot is in the detached `models-hdl-generator-20261214` container;
+per-command logs and numeric completion markers are under `/work/logs/`. Earlier flat,
+packed and grid-v2 snapshots retain the failed experiments, not final acceptance evidence.
+The `accepted-*` results below precede canonical formatting; `canonical-*` logs record
+fresh regeneration, formatting and hardware reruns. `isolated-*` logs record final public
+gates against the separate, byte-identical source snapshot.
+
+**Both public wrappers pass after canonical formatting.** `isolated-public-veryl.log`
+completes the strict fixture, source-format/parity gates, all authored/generated CPU/eTPU
+cases, parameter checks, compiler-failure self-test and final guard mutation. The mutation's
+deliberately failing `tb_hier_bad_order` output is expected; the wrapper returns zero only
+after verifying that exact failure. No warning filter was changed.
+`isolated-public-spade.log` checks all 4,096 ALU/prefix combinations.
+
+Warning-fatal Verilator lint and Yosys `synth; check -assert` also pass on both authored
+and generated CPU at `SLICES=3,5` and eTPU at `ACC_W=17`. All 12 commands returned zero.
+The bridge-name collision regression failed before the fix, passed afterward, and a
+second generation reported `25 GENERATED_DIFF []` against the already tested production
+outputs. Those outputs were the pre-format inputs, with the orphan
+`pe_carry_hop.veryl` preserved. The pre-format checkout comparison reports
+`FINAL_SOURCE_SNAPSHOT_DIFF []`, `GENERATED_COUNT 25` and `GENERATED_DIFF []`.
+An earlier audit of 62 source/runner/bench files, including the public wrappers and
+unchanged grid bench, reports `SOURCE_DIFF []` in `accepted-final-review.log`.
+The final post-format audit compares **86 source/runner/bench files** with the isolated
+public snapshot: `SOURCE_DIFF []`. All **26 formatted checked-in Veryl files** also match
+the canonical generation project: `FORMATTED_DIFF []`, including the retained orphan.
+See `canonical-final-source-audit.log`.
+
+The brick baseline trace passes. Its eFPGA mutation initially found zero sites because
+it still searched for `always_comb ext_out = routed[...]`. The mutation now targets the
+unique native `assign continuous_ext_out = routed[...]`; the rerun detects all three
+faults and returns zero. The existing brick diagnostic allowances are unchanged, not
+extended. This is not a claim of globally warning-free arbitrary generated HDL.
+
+Canonical generation now runs the already-required Veryl formatter after the pure OCaml
+emitter: `veryl fmt`, `veryl fmt`, `veryl fmt --check`, then `veryl build`. The two passes
+are necessary for Veryl 0.23.0: the first wraps long grid indices, and the second removes
+four leftover alignment differences. A third pass and check on the probe also passed.
+The public runner applies this bounded pipeline in its scratch project; the prefix
+regression applies it to fixtures and production, checks the entire checked-in project's
+formatting, and byte-compares all 25 current generated sources with the checkout.
+The retained orphan `pe_carry_hop.veryl` is formatted, not silently deleted or replaced.
+No formatter failure is ignored, no unbounded retry or dependency was added, and no
+handwritten emitter snapshots are changed merely to imitate Veryl's formatter.
+Deliberate private mutations verify both new failure gates through
+`scripts/test_veryl_checks.sh`: a formatted-but-stale source is rejected by byte comparison,
+and an unformatted declaration is rejected by `veryl fmt --check`. Both return 1 for the
+expected reason; after restoring the original bytes, the complete public command passes.
+
+The current host uses Ruff **0.17.5**. `ruff check .` reports only four
+`rule-codes-in-selectors` configuration findings in `pyproject.toml:16-17`: `S101` and
+`PLR2004` on each line. It reports **no brick-runner source findings**. Earlier container
+Ruff 0.15.12 source findings are superseded, not current blockers. Configuration was not
+changed. This is not a whole-tree Python lint pass; the remaining four findings are
+configuration diagnostics.
+
+### Latest command results
+
+These results were read from `models-hdl-generator-20261214`. Final public results use
+`isolated-*`; the initial `canonical-public` batch queued behind the optional workspace
+build is not substituted for those completed results. The `accepted-*` reruns use
+the final bridge-name fix and updated brick mutation site. The first `final-public-spade`
+run encountered the deliberately failing naming regression before its fix; the first
+`final-brick` run found the obsolete mutation site. Neither is represented as a passing
+run. The earlier serial pipeline finished, including both `sv-check` commands and its
+Rust checks. Its aggregate marker still contains those two earlier failures; use the
+successful `accepted-*` reruns for the final public-Spade and brick results. A running
+process or a queued command is **not** a passing check.
+
+| Command/check | Observed result | Log under `/work/logs/` |
+| --- | --- | --- |
+| `dune build ... ./transpiler` and `dune runtest ... --force ./transpiler` | PASS; both exit 0, current generator | `canonical-dune-build.log`, `canonical-dune-tests.log` |
+| Transpile all 25 RTL inputs; compare generated files with checkout | PASS; `GENERATED_DIFF []` and `FINAL_SOURCE_SNAPSHOT_DIFF []` | `bridge-final-regenerate.log`, `accepted-source-consistency.log` |
+| `veryl check`; `veryl build` in `/work/veryl` | PASS; both exit 0, no diagnostics | `accepted-veryl-check.log`, `accepted-veryl-build.log` |
+| `cargo xtask hdl-check` | PASS; exit 0, Veryl and Spade compile/lint warning-free after canonical formatting | `isolated-hdl.log` |
+| `cargo xtask sv-check 1`; `cargo xtask sv-check 200` | PASS; both exit 0, warning-free lint/synthesis/simulation, 313 runs each match Rust, including one LD/ST event program | `final-sv-fast.log`, `final-sv-full.log` |
+| CPU `SLICES=3,5`, eTPU `ACC_W=17`: Verilator `-Wall`, Yosys `-e '.*'` synthesis and `check -assert`, authored and generated | PASS; all 12 commands exit 0, no warnings | `final-{rtl,generated}-{cpu-3,cpu-5,etpu-17}-{lint,synth}.log` |
+| Authored and generated grid: unchanged bench, functional PDK models, Icarus `-g2012 -Wall` | PASS compilation; both exit 0, no diagnostics; generated rerun uses canonically formatted sources | `accepted-authored-grid-compile.log`, `canonical-grid-compile.log` |
+| Authored grid: `vvp -N /work/build/authored-grid.vvp` | PASS; exit 0, standalone `PASS`, no diagnostics | `accepted-authored-grid-sim.log` |
+| Generated grid: `vvp -N /work/build/canonical-grid.vvp` | PASS; exit 0, standalone `PASS`, no diagnostics, from canonically formatted sources | `canonical-grid-sim.log` |
+| Generated `br_brick`: Yosys `-e '.*'`, synthesis and `check -assert` | PASS; exit 0, no diagnostics, from canonically formatted sources; SRAM macro uses the existing lint stub | `canonical-brick-synth.log` |
+| `scripts/test_spade_alu.sh` | PASS; exit 0, all 4,096 ALU/prefix cases | `isolated-public-spade.log` |
+| `scripts/test_veryl_checks.sh` | PASS; exit 0, 6,144 fixture cases, 2,048 production checks, 25-file canonical parity, formatting, parameters and final mutation | `isolated-public-veryl.log` |
+| `cargo xtask test-veryl-brick --keep` | PASS; exit 0, 493 cycles × 18 fields, 3/3 mutations detected; existing diagnostic allowances unchanged | `isolated-brick.log` |
+| `cargo test -p xtask`; `cargo check -p xtask` | PASS; both exit 0, with formatter-stage integration | `canonical-rust-{tests,check}.log` |
+| `cargo clippy -p xtask --all-targets -- -D warnings`; `cargo fmt --check` | PASS; both exit 0, with formatter-stage integration | `canonical-rust-{clippy,fmt}.log` |
+| Host Python byte-compilation, `ruff format --check`, `mypy --strict` for both runners | PASS; all exit 0 on current sources | Host terminal (fresh rerun) |
+| Host Ruff 0.17.5: `ruff check ocaml/transpiler/test/check_veryl_prefix.py veryl/test/brick_equivalence.py` | PASS; no source findings | Host terminal (fresh rerun) |
+| Python reproduction snippet: `ruff format --check --stdin-filename validation_snippet.py` | PASS; exit 0 on current Markdown | Host terminal (fresh rerun) |
+| Host Ruff 0.17.5: `ruff check .` | FAIL; four `rule-codes-in-selectors` configuration findings in `pyproject.toml:16-17`, no brick-runner source findings | Host terminal; old `accepted-python-lint.log` is superseded |
+| Veryl 0.23.0 formatter probe: second pass/check and third pass/check | PASS; all exit 0, unlike the first pass/check | `format-probe-second.done` |
+| Canonical regeneration: `veryl fmt` twice, `veryl fmt --check`, `veryl check`, `veryl build` | PASS; all exit 0; all 26 files formatted by Veryl, not hand-edited | `canonical-generation.done`, `canonical-{format-check,veryl-check,veryl-build}.log` |
+| Compiled SV before/after canonical formatting | PASS; all files equal ignoring whitespace | `canonical-sv-comparison.log` |
+| Final checkout/snapshot audit | PASS; 86 source files identical, all 26 formatted Veryl files match canonical project | `canonical-final-source-audit.log` |
+| Public gate with deliberately stale or unformatted checked-in source | Expected rejection; both exit 1 for the matching new gate | `isolated-reject-stale.log`, `isolated-reject-unformatted.log` |
+| `scripts/test_veryl_checks.sh` after restoring original source bytes | PASS; exit 0, complete public command | `isolated-public-restored.log`, `isolated-public-complete.done` |
+
+Both older `cargo test --workspace` jobs (`models-hdl-final-regression-20261214` and
+`models-hdl-packed-regression-20261214`) have finished unsuccessfully. All six
+`hw_marlin/tests/etpu.rs` tests fail to load the Verilator dynamic library with
+`DlOpen { desc: "Dynamic loading not supported" }` under the default
+`x86_64-unknown-linux-musl` target. These use earlier RTL snapshots and do not validate the
+final RTL or identify a new generator error. No whole-workspace pass is claimed.
+At the latest poll on 2026-12-14, the supplementary `cargo test --workspace` attempt in
+`models-hdl-generator-20261214` was still building the separately pinned Verilator 5.054.
+`canonical-workspace-tests.done` was absent; Cargo, the `hw_marlin` build script, `make`
+and compiler/linker processes were active. `canonical-workspace-tests.log` had reached
+compilation of `hw_marlin`, `marlin-verilator` and `marlin`, with no completed test result.
+This is neither a passing test nor an observed RTL failure. The job remains detached
+without a timeout; the scoped public validation completed independently in the isolated
+snapshot.
+
+Representative supplementary commands, after the build above:
+
+```sh
+verilator --lint-only -Wall --top-module protocol_emulator -GSLICES=3 \
+  systemverilog/rtl/pe_pkg.sv systemverilog/rtl/pe_alu_slice.sv \
+  systemverilog/rtl/pe_nibble.sv systemverilog/rtl/pe_instruction_memory_bank.sv \
+  systemverilog/rtl/pe_instruction_memory.sv systemverilog/rtl/protocol_emulator.sv
+yosys -q -e '.*' -p 'chparam -set SLICES 3 protocol_emulator; hierarchy -check -top protocol_emulator; synth -top protocol_emulator; check -assert' \
+  systemverilog/rtl/pe_pkg.sv systemverilog/rtl/pe_alu_slice.sv \
+  systemverilog/rtl/pe_nibble.sv systemverilog/rtl/pe_instruction_memory_bank.sv \
+  systemverilog/rtl/pe_instruction_memory.sv systemverilog/rtl/protocol_emulator.sv
+verilator --lint-only -Wall --top-module etpu -GACC_W=17 systemverilog/rtl/etpu.sv
+yosys -q -e '.*' -p 'chparam -set ACC_W 17 etpu; hierarchy -check -top etpu; synth -top etpu; check -assert' systemverilog/rtl/etpu.sv
+```
+
+CPU `SLICES=5` repeats the first two commands with 5. Generated lint and synthesis use
+the same filenames under `veryl/sv/` instead of `systemverilog/rtl/`.
+The generated brick synthesis uses an SRAM black box, not a physical memory model:
+
+```sh
+yosys -q -e '.*' -p 'hierarchy -check -top br_brick; synth -top br_brick; check -assert' \
+  veryl/sv/pe_pkg.sv veryl/sv/pe_alu_slice.sv veryl/sv/pe_nibble.sv \
+  veryl/sv/pe_instruction_memory_bank.sv veryl/sv/pe_instruction_memory.sv \
+  veryl/sv/protocol_emulator.sv veryl/sv/pe_cpu32.sv \
+  veryl/sv/br_cpu_sram_client.sv veryl/sv/br_efpga.sv \
+  veryl/sv/br_efpga_client.sv veryl/sv/br_sram_arbiter.sv veryl/sv/br_sram_macro.sv \
+  veryl/sv/etpu.sv veryl/sv/etpu_port.sv veryl/sv/etpu_single.sv \
+  veryl/sv/br_brick.sv target/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv
+```
+
+The authored-grid compile and simulation use the existing bench without edits:
+
+```sh
+iverilog -g2012 -Wall -c systemverilog/tools/timescale.f \
+  -s tb_br_etpu_grid -DFUNCTIONAL -o /work/build/authored-grid.vvp \
+  systemverilog/tools/timeunit.sv \
+  systemverilog/rtl/br_efpga.sv systemverilog/rtl/br_efpga_client.sv \
+  systemverilog/rtl/br_sram.sv systemverilog/rtl/br_sram_arbiter.sv \
+  systemverilog/rtl/br_cache.sv systemverilog/rtl/br_sram_macro.sv \
+  systemverilog/rtl/br_bridge.sv systemverilog/rtl/etpu.sv \
+  systemverilog/rtl/etpu_port.sv systemverilog/rtl/etpu_dual.sv \
+  systemverilog/rtl/br_etpu_grid.sv systemverilog/testbench/rtl/tb_br_etpu_grid.sv \
+  target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog/RM_IHPSG13_1P_64x16_c2.v \
+  target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog/RM_IHPSG13_1P_core_behavioral.v
+vvp -N /work/build/authored-grid.vvp
+```
+
+For the generated-grid compile, replace only the eleven `systemverilog/rtl/`
+source paths with `veryl/sv/` and use `/work/build/generated-grid.vvp` as the output.
+The bench, timeunit source and functional PDK models stay unchanged.
+
+## Spade: completed leaf support, not full-CPU support
+
+The public ALU runner now uses the shared `tb_alu.sv` entrypoint, which instantiates
+`spade/test/tb_alu_prefix.sv`. It regenerates and compiles the current `(f, group_g, group_p)`
+interface and checks **4,096** exhaustive function/operand/carry combinations, independent
+expected results and carry reconstruction. See [the leaf tests](../../spade/test/README.md).
+
+All three checked-in leaves compile together and lint warning-free through `hdl-check`.
+Retained memory evidence is **21 seeded runs / 330,000 random cycles**, plus directed
+checks, from `cargo xtask test-spade-memory`; it does not establish CPU integration.
+
+All 25 RTL inputs parse, but fresh target-first Spade probes still fail lowering
+(`accepted-spade-probes.log`):
+
+| Target | First reported lowering blocker |
+| --- | --- |
+| `pe_nibble` | `multi-dimensional packed types are not supported yet` |
+| `pe_instruction_memory` | `this expression is not a constant integer` |
+| `protocol_emulator` | `array regs must be an uninitialised variable` |
+| `pe_cpu32` | `parameter overrides on protocol_emulator are not supported yet` |
+| `br_brick` | `multi-dimensional packed types are not supported yet` |
+
+Reproduce after the Dune build, in the private snapshot:
+
+```python
+import subprocess
+from pathlib import Path
+
+exe = "/work/build/dune/default/transpiler/bin/main.exe"
+files = sorted(Path("systemverilog/rtl").glob("*.sv"))
+subprocess.run([exe, "parse", *map(str, files)], check=True)
+for name in (
+    "pe_nibble",
+    "pe_instruction_memory",
+    "protocol_emulator",
+    "pe_cpu32",
+    "br_brick",
+):
+    target = Path("systemverilog/rtl") / (name + ".sv")
+    output = Path("build/spade-probes") / name
+    output.mkdir(parents=True, exist_ok=True)
+    result = subprocess.run(
+        [
+            exe,
+            "spade",
+            str(output),
+            str(target),
+            *map(str, (path for path in files if path != target)),
+        ],
+        check=False,
+    )
+    assert result.returncode == 1
+```
+
+Removing the first error is insufficient: `lib/elab.ml` also rejects sequential child
+instances, general `always_comb`, part/indexed selects, procedural cases/loops, most
+generate structures and runtime operators beyond its small IR. The existing Spade tests
+cover these semantic boundaries. CPU state, register arrays and prefix networks require
+several together; a brick additionally needs SRAM/eFPGA/eTPU composition. No speculative
+or nominally complete translation was added.
+
+## Arty target-brick synthesis and hardware: retained evidence only
+
+The earlier `cargo xtask fpga-synth` run **failed before synthesis** because Verilator
+5.032 did not recognize `PROCASSINIT` controls in the then-current FPGA sources. That
+historical failure does not establish the current FPGA state; those files were not
+modified or freshly validated here.
+
+The earlier detached `models-hdl-arty-synthesis-20261214` job independently ran both
+unchanged Yosys scripts against the exact `SOURCES` list from `crates/xtask/src/fpga.rs`:
+
+```text
+synth_xilinx -family xc7 -top arty_a7_top; check -assert; tee -o utilization_plain.txt stat
+synth_xilinx -family xc7 -nocarry -top arty_a7_top; splitnets -driver; clean -purge; setundef -zero -params; check -assert; write_verilog -noattr arty_a7_top.v; tee -o utilization.txt stat
+```
+
+Both passed with `yosys -q -e '.*' -p SCRIPT SOURCES...`, including `check -assert`.
+These are historical whole-`arty_a7_top` mapping results, not fresh synthesis results for
+the prefix/grid edits above:
+
+| Mapped primitive count | Plain | `-nocarry` + cleanup |
+| --- | ---: | ---: |
+| Total cells | 13,226 | 12,481 |
+| LUT1 through LUT6, summed | 5,324 | 4,985 |
+| FDRE + FDSE | 4,459 | 4,459 |
+| DSP48E1 | 4 | 4 |
+| CARRY4 | 201 | 0 |
+| RAM64X1S | 16 | 16 |
+
+They do not establish placed-and-routed timing or hardware behavior. The earlier environment
+inspection found no Vivado installation and no Arty/Digilent/FTDI USB device or serial port.
+No fresh board enumeration was performed here. The target is `xc7a35ticsg324-1L` at 100 MHz;
+Vivado implementation/timing, a bitstream and attached-board validation remain external gates.
+Do not infer them from Yosys primitive counts or infer Spade CPU support from leaf tests.
+
+## Inspecting retained jobs
+
+```sh
+docker inspect models-hdl-generator-20261214 \
+  --format '{{.State.Status}} exit={{.State.ExitCode}}'
+# This container stays alive after the detached commands finish; read their markers.
+docker exec models-hdl-generator-20261214 cat /work/logs/isolated-public.done
+docker exec models-hdl-generator-20261214 cat /work/logs/isolated-public-complete.done
+docker exec models-hdl-generator-20261214 cat /work/logs/canonical-generation.done
+docker exec models-hdl-generator-20261214 cat /work/logs/canonical-hardware.done
+docker exec models-hdl-generator-20261214 cat /work/logs/canonical-workspace-tests.done
+docker exec models-hdl-generator-20261214 cat /work/logs/accepted-public-validation.done
+docker exec models-hdl-generator-20261214 cat /work/logs/final-grid-validation.done
+docker exec models-hdl-generator-20261214 cat /work/logs/accepted-authored-grid-validation.done
+docker exec models-hdl-generator-20261214 cat /work/logs/final-sv-fast.done
+docker exec models-hdl-generator-20261214 cat /work/logs/final-sv-full.done
+# Completed containers retain their files; docker exec requires a running container.
+# Copy logs into the permitted Models/HDL subtree:
+docker cp models-hdl-generator-20261214:/work/logs ocaml/transpiler/models-hdl-logs
+```
+
+`canonical-generation.done` records generation, the two formatting passes, format checking,
+Veryl checking and building. `canonical-hardware.done` records the formatted grid's compile
+and simulation and formatted-brick synthesis. The final public command statuses are in
+`isolated-public.done`; the separate `isolated-public-complete.done` is written only after
+restoring the intentionally mutated private source and completing the last public run.
+Nonzero stale-source/format probes in the first marker are expected rejection checks,
+not passing invocations. `canonical-workspace-tests.done`, if present, records the optional
+full-workspace command; absence of that marker does not mean success.
+
+The retained container's `final-supplement-validation.done` records all 12 warning-fatal
+CPU/eTPU lint/synthesis results. Both `final-sv-fast.done` and `final-sv-full.done` are zero;
+these jobs have finished, not merely started. `accepted-source-consistency.log` compares
+the final source snapshot and all 25 generated outputs with the checkout. The `accepted-*`
+logs retain the pre-format public and brick reruns; the final post-format results are in
+`isolated-*`. Earlier `final-*` public/brick failures are explained above, not discarded. A private `grid-progress` probe stopped at 1,000 cycles
+and is explicitly diagnostic-only; it does not replace the unmodified grid bench.
+
+Earlier `models-hdl-prefix-probe2-20261214` and
+`models-hdl-procedural-probe2-20261214` record the unsuccessful vector-stage experiment
+and the successful ordered-prefix experiment. Old flat/grid-v2 supplements retain
+pre-bridge warnings and missing-label failures. None is substituted for the final
+source-snapshot regressions.
+
+Containers/logs are local evidence, not committed reproducibility artifacts. Commands,
+coverage limits, tool versions and explicit remaining gates are the durable record.

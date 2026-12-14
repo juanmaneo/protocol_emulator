@@ -30,25 +30,25 @@
 module etpu #(
     param ACC_W: i32 = 32,
 ) (
-    clk: input clock,
-    rst_n: input logic,
-    op: input logic<(1 + 1)>,
-    op_data: input logic<(15 + 1)>,
-    out_valid: output logic,
-    out_data: output logic<(31 + 1)>,
+    clk      : input  clock          ,
+    rst_n    : input  logic          ,
+    op       : input  logic<(1 + 1)> ,
+    op_data  : input  logic<(15 + 1)>,
+    out_valid: output logic          ,
+    out_data : output logic<(31 + 1)>,
 ) {
-    const OP_NOP: logic<(1 + 1)> = 2'd0;
-    const OP_LOAD: logic<(1 + 1)> = 2'd1;
+    const OP_NOP   : logic<(1 + 1)> = 2'd0;
+    const OP_LOAD  : logic<(1 + 1)> = 2'd1;
     const OP_STREAM: logic<(1 + 1)> = 2'd2;
-    const OP_READ: logic<(1 + 1)> = 2'd3;
-    if ((ACC_W <: 8) || (ACC_W >: 32)) :gen_617 {
+    const OP_READ  : logic<(1 + 1)> = 2'd3;
+    if ((ACC_W <: 8) || (ACC_W >: 32)) :g_acc_w_range {
         embed (inline) sv{{{
             $error("ACC_W must be 8 to 32");
         }}}
     }
     // The input registers start the MAC path. op_data needs no reset: the core reads it only for
     // LOAD and STREAM, and op_reg is reset to NOP.
-    var op_reg: logic<(1 + 1)>;
+    var op_reg     : logic<(1 + 1)> ;
     var op_data_reg: logic<(15 + 1)>;
     always_ff (clk) {
         if !rst_n {
@@ -64,21 +64,21 @@ module etpu #(
     // Their elements are unsigned, so the products cast the weights to signed, and the sums are
     // the same ACC_W-bit two's complement words either way. A row of weights is one op_data word,
     // low byte in weight[r][0]. Rows are selected whole by load_row and read_row.
-    var weight: logic<(1 + 1), (1 + 1), (7 + 1)>;
-    var acc: logic<(1 + 1), ACC_W>;
-    var load_row: logic;
-    var read_row: logic;
-    var act0: signed logic<(7 + 1)>;
-    var act1: signed logic<(7 + 1)>;
+    var weight  : logic           <(1 + 1), (1 + 1), (7 + 1)>;
+    var acc     : logic           <(1 + 1), ACC_W>           ;
+    var load_row: logic                                      ;
+    var read_row: logic                                      ;
+    var act0    : tri signed logic<(7 + 1)>                  ;
+    var act1    : tri signed logic<(7 + 1)>                  ;
     // Stage 1 products, extended to accumulator width, and their registered copy. prod_q holds one
     // clock of MAC work so no clock carries both the multipliers and the accumulator adder.
-    var prod_d: logic<(1 + 1), (1 + 1), ACC_W>;
-    var prod_q: logic<(1 + 1), (1 + 1), ACC_W>;
-    var s1_valid: logic;
-    var acc_next: logic<(1 + 1), ACC_W>;
-    var acc_read: logic<ACC_W>;
-    var read_val: logic<ACC_W>;
-    var relu_out: logic<(31 + 1)>;
+    var prod_d  : tri logic<(1 + 1), (1 + 1), ACC_W>;
+    var prod_q  : logic    <(1 + 1), (1 + 1), ACC_W>;
+    var s1_valid: logic                             ;
+    var acc_next: tri logic<(1 + 1), ACC_W>         ;
+    var acc_read: tri logic<ACC_W>                  ;
+    var read_val: tri logic<ACC_W>                  ;
+    var relu_out: tri logic<(31 + 1)>               ;
     assign act0 = op_data_reg[7:0];
     assign act1 = op_data_reg[15:8];
     // An INT8 x INT8 product lies between -16256 and 16384, so it fits in 16 bits. An accumulator
@@ -86,55 +86,67 @@ module etpu #(
     // 2^ACC_W, so the products are formed at min(ACC_W, 16) bits and every product bit is used. The
     // two products and the accumulator are carry-save compressed before one ACC_W-bit addition. This
     // avoids serial carry-propagate additions and keeps the accumulator modulo 2^ACC_W.
-    const PROD_W: i32 = (if (ACC_W <: 16) ? ACC_W : 16);
-    const ADD_LEVELS: i32 = $clog2(ACC_W);
-    type cast_signed_ACC_W = signed logic<ACC_W>;
+    const PROD_W            : i32                  = (if (ACC_W <: 16) ? ACC_W : 16);
+    const ADD_LEVELS        : i32                  = $clog2(ACC_W);
+    type cast_signed_ACC_W  = signed logic<ACC_W> ;
     type cast_signed_PROD_W = signed logic<PROD_W>;
     for r in 0..2 :g_row {
-        var prod0: signed logic<PROD_W>;
-        var prod1: signed logic<PROD_W>;
-        var csa_sum: logic<ACC_W>;
-        var csa_carry: logic<ACC_W>;
-        var add_p: logic<(ACC_W * ADD_LEVELS)>;
-        var add_g: logic<(ACC_W * (ADD_LEVELS + 1))>;
-        assign prod0 = ((($signed(weight[r][0])) as cast_signed_PROD_W) * (($signed(act0)) as cast_signed_PROD_W));
-        assign prod1 = ((($signed(weight[r][1])) as cast_signed_PROD_W) * (($signed(act1)) as cast_signed_PROD_W));
+        var prod0    : tri signed logic<PROD_W>                    ;
+        var prod1    : tri signed logic<PROD_W>                    ;
+        var csa_sum  : tri logic       <ACC_W>                     ;
+        var csa_carry: tri logic       <ACC_W>                     ;
+        var add_p    : logic           <(ACC_W * ADD_LEVELS)>      ;
+        var add_g    : logic           <(ACC_W * (ADD_LEVELS + 1))>;
+        assign prod0        = ((($signed(weight[r][0])) as cast_signed_PROD_W)
+            * (($signed(act0)) as cast_signed_PROD_W));
+        assign prod1        = ((($signed(weight[r][1])) as cast_signed_PROD_W)
+            * (($signed(act1)) as cast_signed_PROD_W));
         assign prod_d[r][0] = ((prod0) as cast_signed_ACC_W);
         assign prod_d[r][1] = ((prod1) as cast_signed_ACC_W);
         // Stage 2: the carry-save compression reads the registered products, so the clock that adds
         // them into the accumulator carries no multiplier delay.
-        assign csa_sum = ((acc[r] ^ prod_q[r][0]) ^ prod_q[r][1]);
+        assign csa_sum   = ((acc[r] ^ prod_q[r][0]) ^ prod_q[r][1]);
         assign csa_carry = ((((acc[r] & prod_q[r][0]) | (acc[r] & prod_q[r][1])) | (prod_q[r][0] & prod_q[r][1])) << 1);
         // Parallel-prefix carry computation avoids the long carry-propagation chain of a plain '+'
         // across the full accumulator width.
-        assign add_p[0 +: ACC_W] = (csa_sum ^ csa_carry);
-        assign add_g[0 +: ACC_W] = (csa_sum & csa_carry);
-        for level in 0..ADD_LEVELS :g_prefix_level {
-            for bit_index in 0..ACC_W :g_prefix_bit {
-                if (bit_index >= (1 << level)) :gen_659 {
-                    assign add_g[(((level + 1) * ACC_W) + bit_index)] = (add_g[((level * ACC_W) + bit_index)] | (add_p[((level * ACC_W) + bit_index)] & add_g[(((level * ACC_W) + bit_index) - (1 << level))]));
-                    if ((level + 1) <: ADD_LEVELS) :gen_655 {
-                        assign add_p[(((level + 1) * ACC_W) + bit_index)] = (add_p[((level * ACC_W) + bit_index)] & add_p[(((level * ACC_W) + bit_index) - (1 << level))]);
-                    }
-                } else {
-                    assign add_g[(((level + 1) * ACC_W) + bit_index)] = add_g[((level * ACC_W) + bit_index)];
-                    if ((level + 1) <: ADD_LEVELS) :gen_658 {
-                        assign add_p[(((level + 1) * ACC_W) + bit_index)] = add_p[((level * ACC_W) + bit_index)];
+        // One ordered process exposes the feed-forward levels to event-driven tools instead of
+        // making each slice a separate driver of a vector that it also reads. Synthesis unrolls
+        // the constant loops into the same prefix tree; blocking copies retain four-state values.
+        always_comb {
+            add_p           = '0;
+            add_g           = '0;
+            add_p[0+:ACC_W] = (csa_sum ^ csa_carry);
+            add_g[0+:ACC_W] = (csa_sum & csa_carry);
+            for level in 0..ADD_LEVELS {
+                for bit_index in 0..ACC_W {
+                    if (bit_index >= (1 << level)) {
+                        add_g[(((level + 1) * ACC_W) + bit_index)] = (add_g[((level * ACC_W) + bit_index)]
+                            | (add_p[((level * ACC_W) + bit_index)]
+                                & add_g[(((level * ACC_W) + bit_index) - (1 << level))]));
+                        if ((level + 1) <: ADD_LEVELS) {
+                            add_p[(((level + 1) * ACC_W) + bit_index)] = (add_p[((level * ACC_W) + bit_index)]
+                                & add_p[(((level * ACC_W) + bit_index) - (1 << level))]);
+                        }
+                    } else {
+                        add_g[(((level + 1) * ACC_W) + bit_index)] = add_g[((level * ACC_W) + bit_index)];
+                        if ((level + 1) <: ADD_LEVELS) {
+                            add_p[(((level + 1) * ACC_W) + bit_index)] = add_p[((level * ACC_W) + bit_index)];
+                        }
                     }
                 }
             }
         }
         for bit_index in 0..ACC_W :g_sum_bit {
-            if (bit_index == 0) :gen_664 {
+            if (bit_index == 0) :g_lsb {
                 assign acc_next[r][bit_index] = add_p[bit_index];
-            } else {
+            } else :g_upper {
                 assign acc_next[r][bit_index] = (add_p[bit_index] ^ add_g[(((ADD_LEVELS * ACC_W) + bit_index) - 1)]);
             }
         }
     }
     // A READ on the completing clock returns the stage-2 value instead of the old accumulator. The
     // select is registered, so the extra mux adds one level after the adder, not a new path.
-    var read_mac: logic;
+    var read_mac: tri logic;
     assign read_mac = ((op_reg == OP_READ) && s1_valid);
     assign acc_read = acc[read_row];
     assign read_val = (if read_mac ? acc_next[read_row] : acc_read);
@@ -142,14 +154,14 @@ module etpu #(
     assign relu_out = (if read_val[(ACC_W - 1)] ? 32'd0 : ((read_val) as cast_32));
     always_ff (clk) {
         if !rst_n {
-            weight = '0;
-            acc = '0;
-            load_row = 1'b0;
-            read_row = 1'b0;
+            weight    = '0;
+            acc       = '0;
+            load_row  = 1'b0;
+            read_row  = 1'b0;
             out_valid = 1'b0;
-            out_data = '0;
-            s1_valid = 1'b0;
-            prod_q = '0;
+            out_data  = '0;
+            s1_valid  = 1'b0;
+            prod_q    = '0;
         } else {
             out_valid = 1'b0;
             // Stage 2: one clock after the STREAM registered its products, add them into the
@@ -159,21 +171,20 @@ module etpu #(
             }
             if (op_reg == OP_LOAD) {
                 weight[load_row] = op_data_reg;
-                load_row = ~load_row;
+                load_row         = ~load_row;
             } else if (op_reg == OP_READ) {
                 out_valid = 1'b1;
-                out_data = relu_out;
-                read_row = ~read_row;
+                out_data  = relu_out;
+                read_row  = ~read_row;
                 // A third READ one clock after the second would clear over the stage-2 write; the port
                 // never issues one, because it waits for out_valid between READs.
                 if read_row {
                     acc = '0;
                 }
-            } else {
-            }
+            } else {}
             // Stage 1: register the products on the STREAM clock itself.
             if (op_reg == OP_STREAM) {
-                prod_q = prod_d;
+                prod_q   = prod_d;
                 s1_valid = 1'b1;
             } else {
                 s1_valid = 1'b0;

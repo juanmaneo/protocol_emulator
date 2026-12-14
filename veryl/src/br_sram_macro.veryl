@@ -11,12 +11,21 @@
 // cycle. Clock-to-data is 5.05 ns worst case (wc_1d08V_125C), about half a cycle at 96 MHz, so
 // the caller must capture it with its own flop before using it, as br_sram_arbiter does.
 module br_sram_macro (
-    clk: input logic,
-    ce: input logic,
-    we: input logic,
-    addr: input logic<(5 + 1)>,
-    wdata: input logic<(15 + 1)>,
+    clk  : input  logic          ,
+    ce   : input  logic          ,
+    we   : input  logic          ,
+    addr : input  logic<(5 + 1)> ,
+    wdata: input  logic<(15 + 1)>,
     rdata: output logic<(15 + 1)>,
 ) {
-    inst u_macro: $sv::RM_IHPSG13_1P_64x16_c2 (A_CLK: clk, A_MEN: ce, A_WEN: we, A_REN: ce, A_ADDR: addr, A_DIN: wdata, A_DLY: 1'b1, A_DOUT: rdata);
+    inst u_macro: $sv::RM_IHPSG13_1P_64x16_c2 (
+        A_CLK : clk  ,
+        A_MEN : ce   ,
+        A_WEN : we   ,
+        A_REN : ce   ,
+        A_ADDR: addr ,
+        A_DIN : wdata,
+        A_DLY : 1'b1 ,
+        A_DOUT: rdata,
+    );
 }

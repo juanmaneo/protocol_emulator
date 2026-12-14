@@ -36,30 +36,34 @@
 // configuration, so an unloaded fabric drives zero. The loop check is structural: no
 // configuration can create a combinational cycle.
 module br_efpga #(
-    param N_EXT: i32 = 8,
-    param N_LUT: i32 = 4,
-    param N_OUT: i32 = 8,
-    param N_INT_IN: i32 = 2,
+    param N_EXT    : i32 = 8,
+    param N_LUT    : i32 = 4,
+    param N_OUT    : i32 = 8,
+    param N_INT_IN : i32 = 2,
     param N_INT_OUT: i32 = 3,
 ) (
-    clk: input clock,
-    rst_n: input logic,
-    ext_in: input logic<N_EXT>,
-    ext_out: output logic<N_OUT>,
-    int_in: input logic<N_INT_IN>,
-    int_out: output logic<N_INT_OUT>,
-    cfg_shift: input logic,
-    cfg_in: input logic,
-    cfg_update: input logic,
+    clk       : input  clock           ,
+    rst_n     : input  logic           ,
+    ext_in    : input  logic<N_EXT>    ,
+    ext_out   : output logic<N_OUT>    ,
+    int_in    : input  logic<N_INT_IN> ,
+    int_out   : output logic<N_INT_OUT>,
+    cfg_shift : input  logic           ,
+    cfg_in    : input  logic           ,
+    cfg_update: input  logic           ,
 ) {
-    const BUS_LINES: i32 = (((N_EXT + N_LUT) + N_INT_IN) + 1);
-    const SEL: i32 = $clog2(BUS_LINES);
-    const BUS_SLOTS: i32 = (1 << SEL);
-    const LUT_CFG: i32 = ((16 + (4 * SEL)) + 1);
-    const N_ROUTED: i32 = (N_OUT + N_INT_OUT);
-    const CFG_BITS: i32 = ((N_LUT * LUT_CFG) + (N_ROUTED * SEL));
-    var cfg_chain: logic<CFG_BITS>;
-    var cfg: logic<CFG_BITS>;
+    var continuous_ext_out: tri logic<N_OUT>;
+    assign ext_out = continuous_ext_out;
+    var continuous_int_out: tri logic<N_INT_OUT>;
+    assign int_out = continuous_int_out;
+    const BUS_LINES: i32             = (((N_EXT + N_LUT) + N_INT_IN) + 1);
+    const SEL      : i32             = $clog2(BUS_LINES);
+    const BUS_SLOTS: i32             = (1 << SEL);
+    const LUT_CFG  : i32             = ((16 + (4 * SEL)) + 1);
+    const N_ROUTED : i32             = (N_OUT + N_INT_OUT);
+    const CFG_BITS : i32             = ((N_LUT * LUT_CFG) + (N_ROUTED * SEL));
+    var   cfg_chain: logic<CFG_BITS>;
+    var   cfg      : logic<CFG_BITS>;
     always_ff (clk) {
         if cfg_shift {
             cfg_chain = {cfg_chain[(CFG_BITS - 2):0], cfg_in};
@@ -72,22 +76,22 @@ module br_efpga #(
             cfg = cfg_chain;
         }
     }
-    var lut_comb: logic<N_LUT>;
-    var lut_reg: logic<N_LUT>;
-    var lut_out: logic<N_LUT>;
-    var bus: logic<BUS_SLOTS>;
-    var out_bus: logic<BUS_SLOTS>;
-    var routed: logic<N_ROUTED>;
-    type cast_BUS_SLOTS = logic<BUS_SLOTS>;
-    assign bus = (({int_in, lut_reg, ext_in, 1'b0}) as cast_BUS_SLOTS);
+    var lut_comb      : tri logic<N_LUT>    ;
+    var lut_reg       : logic    <N_LUT>    ;
+    var lut_out       : tri logic<N_LUT>    ;
+    var bus           : tri logic<BUS_SLOTS>;
+    var out_bus       : tri logic<BUS_SLOTS>;
+    var routed        : tri logic<N_ROUTED> ;
+    type cast_BUS_SLOTS = logic    <BUS_SLOTS>;
+    assign bus     = (({int_in, lut_reg, ext_in, 1'b0}) as cast_BUS_SLOTS);
     assign out_bus = (({int_in, lut_out, ext_in, 1'b0}) as cast_BUS_SLOTS);
     for i in 0..N_LUT :g_lut {
-        const BASE: i32 = (i * LUT_CFG);
-        var truth: logic<(15 + 1)>;
-        var in_val: logic<(3 + 1)>;
-        assign truth = cfg[BASE +: 16];
+        const BASE  : i32                 = (i * LUT_CFG);
+        var   truth : tri logic<(15 + 1)>;
+        var   in_val: tri logic<(3 + 1)> ;
+        assign truth = cfg[BASE+:16];
         for k in 0..4 :g_in {
-            assign in_val[k] = bus[cfg[((BASE + 16) + (k * SEL)) +: SEL]];
+            assign in_val[k] = bus[cfg[((BASE + 16) + (k * SEL))+:SEL]];
         }
         assign lut_comb[i] = truth[in_val];
         always_ff (clk) {
@@ -101,8 +105,8 @@ module br_efpga #(
     }
     for j in 0..N_ROUTED :g_out {
         const BASE: i32 = ((N_LUT * LUT_CFG) + (j * SEL));
-        assign routed[j] = out_bus[cfg[BASE +: SEL]];
+        assign routed[j] = out_bus[cfg[BASE+:SEL]];
     }
-    assign ext_out = routed[(N_OUT - 1):0];
-    assign int_out = routed[(N_ROUTED - 1):N_OUT];
+    assign continuous_ext_out = routed[(N_OUT - 1):0];
+    assign continuous_int_out = routed[(N_ROUTED - 1):N_OUT];
 }

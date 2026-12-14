@@ -340,7 +340,7 @@ pub(crate) fn veryl_checks(root: &Path) -> Result<()> {
     for name in ["Veryl.toml", "Veryl.lock"] {
         fs::copy(root.join("veryl").join(name), project.join(name))?;
     }
-    let rtl = root.join("rtl");
+    let rtl = root.join("systemverilog/rtl");
     let mut files = fs::read_dir(&rtl)?
         .map(|entry| entry.map(|entry| entry.path()))
         .collect::<io::Result<Vec<_>>>()?;
@@ -360,7 +360,15 @@ pub(crate) fn veryl_checks(root: &Path) -> Result<()> {
             veryl = root.join("target/tools/bin/veryl").into_os_string();
         }
     }
-    run(Command::new(veryl).current_dir(&project).arg("build"))?;
+    // Veryl 0.23 wraps long grid indices on pass one and realigns them on pass two.
+    for arguments in [
+        &["fmt"][..],
+        &["fmt"][..],
+        &["fmt", "--check"][..],
+        &["build"][..],
+    ] {
+        run(Command::new(&veryl).current_dir(&project).args(arguments))?;
+    }
     let generated = project.join("sv");
     for (label, design) in [("generated", &generated), ("rtl", &rtl)] {
         println!("Checking {label}");
@@ -376,6 +384,11 @@ pub(crate) fn veryl_checks(root: &Path) -> Result<()> {
     run(Command::new("python3")
         .current_dir(root)
         .args([CHECKER, "--self-test"]))?;
+    run(Command::new("python3")
+        .current_dir(root)
+        .arg("ocaml/transpiler/test/check_veryl_prefix.py")
+        .arg("--transpiler")
+        .arg(transpiler(&build)))?;
     // The generated tree is already isolated and both baseline checks have completed.
     let path = generated.join("pe_cache_hier.sv");
     fs::write(&path, replace_once(&read(&path)?, HIERARCHY_CLAUSE, "")?)?;

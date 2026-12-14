@@ -340,15 +340,15 @@ def check_mutations(
         (
             "efpga-route",
             "br_efpga.sv",
-            r"(always_comb ext_out\s*=\s*)routed\[\(N_OUT - 1\):0\];",
+            r"(assign continuous_ext_out\s*=\s*)routed\[\(N_OUT - 1\):0\];",
             r"\1(routed[(N_OUT - 1):0] & 8'hfe);",
         ),
         (
             "etpu-mac",
             "etpu.sv",
-            r"always_comb prod_d\[r\]\[1\] = "
+            r"assign prod_d\[r\]\[1\] = "
             r"\(cast_signed_ACC_W'\(\(prod1\)\)\);",
-            r"always_comb prod_d[r][1] = (cast_signed_ACC_W'((prod0)));",
+            r"assign prod_d[r][1] = (cast_signed_ACC_W'((prod0)));",
         ),
     )
     for mutation in mutations:

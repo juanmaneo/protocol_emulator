@@ -3,15 +3,17 @@
 module pe_instruction_memory_bank #(
     param WORDS: i32 = 8,
 ) (
-    clk: input clock,
-    write_enable: input logic,
-    write_address: input logic<$clog2(WORDS)>,
-    write_data: input logic<(15 + 1)>,
-    read_address: input logic<$clog2(WORDS)>,
-    read_data: output logic<(15 + 1)>,
+    clk          : input  clock               ,
+    write_enable : input  logic               ,
+    write_address: input  logic<$clog2(WORDS)>,
+    write_data   : input  logic<(15 + 1)>     ,
+    read_address : input  logic<$clog2(WORDS)>,
+    read_data    : output logic<(15 + 1)>     ,
 ) {
-    var words: logic<WORDS, (15 + 1)>;
-    type cast_signed_clog2_WORDS = signed logic<$clog2(WORDS)>;
+    var continuous_read_data: tri logic<(15 + 1)>;
+    assign read_data = continuous_read_data;
+    var words                  : logic       <WORDS, (15 + 1)>;
+    type cast_signed_clog2_WORDS = signed logic<$clog2(WORDS)>  ;
     for address in 0..WORDS :g_word {
         always_ff (clk) {
             if (write_enable && (write_address == ((address) as cast_signed_clog2_WORDS))) {
@@ -19,5 +21,5 @@ module pe_instruction_memory_bank #(
             }
         }
     }
-    assign read_data = words[read_address];
+    assign continuous_read_data = words[read_address];
 }

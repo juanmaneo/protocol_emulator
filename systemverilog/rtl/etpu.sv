@@ -109,24 +109,31 @@ module etpu #(
 
     // Parallel-prefix carry computation avoids the long carry-propagation chain of a plain '+'
     // across the full accumulator width.
-    assign add_p[0 +: ACC_W] = csa_sum ^ csa_carry;
-    assign add_g[0 +: ACC_W] = csa_sum & csa_carry;
-    for (genvar level = 0; level < ADD_LEVELS; level++) begin : g_prefix_level
-      for (genvar bit_index = 0; bit_index < ACC_W; bit_index++) begin : g_prefix_bit
-        if (bit_index >= (1 << level)) begin : g_combine
-          assign add_g[(level + 1) * ACC_W + bit_index] =
-              add_g[level * ACC_W + bit_index] |
-              (add_p[level * ACC_W + bit_index] &
-               add_g[level * ACC_W + bit_index - (1 << level)]);
-          if (level + 1 < ADD_LEVELS) begin : g_prefix_propagate
-            assign add_p[(level + 1) * ACC_W + bit_index] =
-                add_p[level * ACC_W + bit_index] &
-                add_p[level * ACC_W + bit_index - (1 << level)];
-          end
-        end else begin : g_pass
-          assign add_g[(level + 1) * ACC_W + bit_index] = add_g[level * ACC_W + bit_index];
-          if (level + 1 < ADD_LEVELS) begin : g_prefix_propagate
-            assign add_p[(level + 1) * ACC_W + bit_index] = add_p[level * ACC_W + bit_index];
+    // One ordered process exposes the feed-forward levels to event-driven tools instead of
+    // making each slice a separate driver of a vector that it also reads. Synthesis unrolls
+    // the constant loops into the same prefix tree; blocking copies retain four-state values.
+    always_comb begin
+      add_p = '0;
+      add_g = '0;
+      add_p[0 +: ACC_W] = csa_sum ^ csa_carry;
+      add_g[0 +: ACC_W] = csa_sum & csa_carry;
+      for (int level = 0; level < ADD_LEVELS; level++) begin
+        for (int bit_index = 0; bit_index < ACC_W; bit_index++) begin
+          if (bit_index >= (1 << level)) begin
+            add_g[(level + 1) * ACC_W + bit_index] =
+                add_g[level * ACC_W + bit_index] |
+                (add_p[level * ACC_W + bit_index] &
+                 add_g[level * ACC_W + bit_index - (1 << level)]);
+            if (level + 1 < ADD_LEVELS) begin
+              add_p[(level + 1) * ACC_W + bit_index] =
+                  add_p[level * ACC_W + bit_index] &
+                  add_p[level * ACC_W + bit_index - (1 << level)];
+            end
+          end else begin
+            add_g[(level + 1) * ACC_W + bit_index] = add_g[level * ACC_W + bit_index];
+            if (level + 1 < ADD_LEVELS) begin
+              add_p[(level + 1) * ACC_W + bit_index] = add_p[level * ACC_W + bit_index];
+            end
           end
         end
       end

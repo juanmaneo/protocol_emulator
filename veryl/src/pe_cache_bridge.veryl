@@ -17,41 +17,54 @@
 // write lands before the high read. The result then has the old low half and the new high half
 // (see pe_cache_hier).
 module pe_cache_bridge (
-    clk: input clock,
+    clk  : input clock,
     rst_n: input logic,
     // From the L3 cache.
-    req_valid: input logic,
-    req_write: input logic,
-    req_addr: input logic<(6 + 1)>,
-    req_wdata: input logic<(31 + 1)>,
-    req_ready: output logic,
-    rsp_valid: output logic,
-    rsp_data: output logic<(31 + 1)>,
+    req_valid: input  logic          ,
+    req_write: input  logic          ,
+    req_addr : input  logic<(6 + 1)> ,
+    req_wdata: input  logic<(31 + 1)>,
+    req_ready: output logic          ,
+    rsp_valid: output logic          ,
+    rsp_data : output logic<(31 + 1)>,
     // Client 0 of each bridge.
-    br_req_valid: output logic<(3 + 1)>,
-    br_req_write: output logic<(3 + 1)>,
-    br_req_addr: output logic<(3 + 1), (5 + 1)>,
+    br_req_valid: output logic<(3 + 1)>          ,
+    br_req_write: output logic<(3 + 1)>          ,
+    br_req_addr : output logic<(3 + 1), (5 + 1)> ,
     br_req_wdata: output logic<(3 + 1), (15 + 1)>,
-    br_req_ready: input logic<(3 + 1)>,
-    br_rsp_valid: input logic<(3 + 1)>,
-    br_rsp_data: input logic<(3 + 1), (15 + 1)>,
+    br_req_ready: input  logic<(3 + 1)>          ,
+    br_rsp_valid: input  logic<(3 + 1)>          ,
+    br_rsp_data : input  logic<(3 + 1), (15 + 1)>,
 ) {
+    var continuous_req_ready: tri logic;
+    assign req_ready = continuous_req_ready;
+    var continuous_rsp_valid: tri logic;
+    assign rsp_valid = continuous_rsp_valid;
+    var continuous_rsp_data: tri logic<(31 + 1)>;
+    assign rsp_data = continuous_rsp_data;
+    var continuous_br_req_write: tri logic<(3 + 1)>;
+    assign br_req_write = continuous_br_req_write;
+    var continuous_br_req_addr: tri logic<(3 + 1), (5 + 1)>;
+    assign br_req_addr = continuous_br_req_addr;
+    var continuous_br_req_wdata: tri logic<(3 + 1), (15 + 1)>;
+    assign br_req_wdata = continuous_br_req_wdata;
     enum state_t: logic<(1 + 1)> {
         IDLE,
         WAIT_LO,
         ISSUE_HI,
         WAIT_HI,
     }
-    var state_q: state_t;
-    var low_q: logic<(15 + 1)>;
-    var sel: logic<(1 + 1)>;
-    var hi: logic;
-    var issue: logic;
-    var half_wdata: logic<(15 + 1)>;
+    var state_q   : state_t            ;
+    var low_q     : logic    <(15 + 1)>;
+    var sel       : tri logic<(1 + 1)> ;
+    var hi        : tri logic          ;
+    var issue     : tri logic          ;
+    var half_wdata: tri logic<(15 + 1)>;
     assign sel = req_addr[6:5];
     // Only the high half is ever requested outside IDLE.
-    assign hi = (state_q != state_t::IDLE);
-    assign issue = ((((state_q == state_t::IDLE) && req_valid) || (state_q == state_t::ISSUE_HI)) || ((state_q == state_t::WAIT_LO) && br_rsp_valid[sel]));
+    assign hi         = (state_q != state_t::IDLE);
+    assign issue      = ((((state_q == state_t::IDLE) && req_valid) || (state_q == state_t::ISSUE_HI))
+        || ((state_q == state_t::WAIT_LO) && br_rsp_valid[sel]));
     assign half_wdata = (if hi ? req_wdata[31:16] : req_wdata[15:0]);
     // Only the valid is per bridge; the other request fields are shared.
     always_comb {
@@ -60,12 +73,12 @@ module pe_cache_bridge (
             br_req_valid[sel] = 1'b1;
         }
     }
-    assign br_req_write = {req_write repeat 4};
-    assign br_req_addr = {{req_addr[4:0], hi} repeat 4};
-    assign br_req_wdata = {half_wdata repeat 4};
-    assign req_ready = ((rst_n && (state_q == state_t::IDLE)) && br_req_ready[sel]);
-    assign rsp_valid = ((rst_n && (state_q == state_t::WAIT_HI)) && br_rsp_valid[sel]);
-    assign rsp_data = {br_rsp_data[sel], low_q};
+    assign continuous_br_req_write = {req_write repeat 4};
+    assign continuous_br_req_addr  = {{req_addr[4:0], hi} repeat 4};
+    assign continuous_br_req_wdata = {half_wdata repeat 4};
+    assign continuous_req_ready    = ((rst_n && (state_q == state_t::IDLE)) && br_req_ready[sel]);
+    assign continuous_rsp_valid    = ((rst_n && (state_q == state_t::WAIT_HI)) && br_rsp_valid[sel]);
+    assign continuous_rsp_data     = {br_rsp_data[sel], low_q};
     always_ff (clk) {
         if !rst_n {
             state_q = state_t::IDLE;

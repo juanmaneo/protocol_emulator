@@ -66,6 +66,33 @@ module br_etpu_grid #(
   wire  [3:0][1:0]        pt_req_ready;
   wire  [3:0][1:0]        pt_rsp_valid;
   wire  [3:0][1:0][15:0]  pt_rsp_data;
+  wire  [11:0]           bridge_req_ready;
+  wire  [15:0]           bridge_rsp_valid;
+  wire  [63:0]           bridge_rsp_data = rsp_data;
+  logic [7:0]            routed_req_ready;
+  logic [7:0]            routed_rsp_valid;
+  logic [127:0]          routed_rsp_data;
+
+  // Keep the permutation in one process: lowering separate indexed assigns to always_comb
+  // would give the packed eTPU response buses several procedural drivers. Flat temporaries
+  // avoid Icarus's variable multidimensional-index restriction. The table covers each
+  // (eTPU, port) exactly once; direct copies preserve X/Z on every routed bit.
+  always_comb begin
+    routed_req_ready = '0;
+    routed_rsp_valid = '0;
+    routed_rsp_data = '0;
+    for (int b = 0; b < 4; b++) begin
+      routed_req_ready[2*32'(C1_ETPU[2*b+:2])+32'(C1_PORT[b])] = bridge_req_ready[3*b+1];
+      routed_req_ready[2*32'(C2_ETPU[2*b+:2])+32'(C2_PORT[b])] = bridge_req_ready[3*b+2];
+      routed_rsp_valid[2*32'(C1_ETPU[2*b+:2])+32'(C1_PORT[b])] = bridge_rsp_valid[4*b+1];
+      routed_rsp_valid[2*32'(C2_ETPU[2*b+:2])+32'(C2_PORT[b])] = bridge_rsp_valid[4*b+2];
+      routed_rsp_data[16*(2*32'(C1_ETPU[2*b+:2])+32'(C1_PORT[b]))+:16] = bridge_rsp_data[16*b+:16];
+      routed_rsp_data[16*(2*32'(C2_ETPU[2*b+:2])+32'(C2_PORT[b]))+:16] = bridge_rsp_data[16*b+:16];
+    end
+  end
+  assign pt_req_ready = routed_req_ready;
+  assign pt_rsp_valid = routed_rsp_valid;
+  assign pt_rsp_data = routed_rsp_data;
 
   for (genvar b = 0; b < 4; b++) begin : g_bridge
     localparam logic [1:0] K1 = C1_ETPU[2*b+:2];
@@ -104,14 +131,10 @@ module br_etpu_grid #(
         .snoop_client(snoop_client[b])
     );
 
+    assign bridge_req_ready[3*b+:3] = br_req_ready;
+    assign bridge_rsp_valid[4*b+:4] = br_rsp_valid;
     assign req_ready[b] = br_req_ready[0];
     assign rsp_valid[b] = br_rsp_valid[0];
-    assign pt_req_ready[K1][P1] = br_req_ready[1];
-    assign pt_req_ready[K2][P2] = br_req_ready[2];
-    assign pt_rsp_valid[K1][P1] = br_rsp_valid[1];
-    assign pt_rsp_valid[K2][P2] = br_rsp_valid[2];
-    assign pt_rsp_data[K1][P1] = rsp_data[b];
-    assign pt_rsp_data[K2][P2] = rsp_data[b];
   end
 
   for (genvar k = 0; k < 4; k++) begin : g_etpu

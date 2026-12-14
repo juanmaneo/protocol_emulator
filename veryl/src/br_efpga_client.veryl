@@ -43,44 +43,56 @@
 // request in flight. The edge detector resets to go low, so a go already high when reset ends
 // counts as a rising edge; the fabric drives zero after reset unless configured otherwise.
 module br_efpga_client (
-    clk: input clock,
+    clk  : input clock,
     rst_n: input logic,
     // Fabric side.
-    bit_in: input logic,
-    shift: input logic,
-    go: input logic,
-    busy: output logic,
+    bit_in : input  logic,
+    shift  : input  logic,
+    go     : input  logic,
+    busy   : output logic,
     rsp_bit: output logic,
     // Arbiter side, connected to this client's slot of br_sram_arbiter.
-    req_valid: output logic,
-    req_write: output logic,
-    req_addr: output logic<(5 + 1)>,
+    req_valid: output logic          ,
+    req_write: output logic          ,
+    req_addr : output logic<(5 + 1)> ,
     req_wdata: output logic<(15 + 1)>,
-    req_ready: input logic,
-    rsp_valid: input logic,
-    rsp_data: input logic<(15 + 1)>,
+    req_ready: input  logic          ,
+    rsp_valid: input  logic          ,
+    rsp_data : input  logic<(15 + 1)>,
 ) {
+    var continuous_busy: tri logic;
+    assign busy = continuous_busy;
+    var continuous_rsp_bit: tri logic;
+    assign rsp_bit = continuous_rsp_bit;
+    var continuous_req_valid: tri logic;
+    assign req_valid = continuous_req_valid;
+    var continuous_req_write: tri logic;
+    assign req_write = continuous_req_write;
+    var continuous_req_addr: tri logic<(5 + 1)>;
+    assign req_addr = continuous_req_addr;
+    var continuous_req_wdata: tri logic<(15 + 1)>;
+    assign req_wdata = continuous_req_wdata;
     enum state_t: logic<(1 + 1)> {
         IDLE,
         ISSUE,
         WAIT,
     }
-    var state_q: state_t;
-    var go_q: logic;
-    var cmd_q: logic<(22 + 1)>;
-    var rsp_q: logic<(15 + 1)>;
-    assign busy = (state_q != state_t::IDLE);
-    assign rsp_bit = rsp_q[15];
-    assign req_valid = (rst_n && (state_q == state_t::ISSUE));
-    assign req_write = (req_valid && cmd_q[22]);
-    assign req_addr = cmd_q[21:16];
-    assign req_wdata = cmd_q[15:0];
+    var state_q: state_t          ;
+    var go_q   : logic            ;
+    var cmd_q  : logic  <(22 + 1)>;
+    var rsp_q  : logic  <(15 + 1)>;
+    assign continuous_busy      = (state_q != state_t::IDLE);
+    assign continuous_rsp_bit   = rsp_q[15];
+    assign continuous_req_valid = (rst_n && (state_q == state_t::ISSUE));
+    assign continuous_req_write = (req_valid && cmd_q[22]);
+    assign continuous_req_addr  = cmd_q[21:16];
+    assign continuous_req_wdata = cmd_q[15:0];
     always_ff (clk) {
         if !rst_n {
             state_q = state_t::IDLE;
-            go_q = 1'b0;
-            cmd_q = '0;
-            rsp_q = '0;
+            go_q    = 1'b0;
+            cmd_q   = '0;
+            rsp_q   = '0;
         } else {
             go_q = go;
             if (state_q == state_t::IDLE) {
@@ -97,7 +109,7 @@ module br_efpga_client (
                 }
             } else if (state_q == state_t::WAIT) {
                 if rsp_valid {
-                    rsp_q = rsp_data;
+                    rsp_q   = rsp_data;
                     state_q = state_t::IDLE;
                 }
             } else {

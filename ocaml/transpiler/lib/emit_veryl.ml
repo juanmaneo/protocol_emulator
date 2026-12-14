@@ -9,7 +9,8 @@
      import enum members;
    - a size cast N'(x) goes through a type alias, since "as" takes only named types, and the alias is
      signed when x is, since a size cast keeps the sign of its operand;
-   - "wire x = e" becomes "let x: T = e", and every "assign" stays an assign (Veryl emits always_comb);
+   - continuous four-state drivers use tri logic so Veryl emits native SystemVerilog assign;
+     ports and instance-connected variables keep their types through whole-value net bridges;
    - a name that drives an always_ff clock, or a child's clock port, is typed "clock";
    - a case becomes an if chain, since Veryl's case is SystemVerilog's "case inside", which iverilog
      cannot read;
@@ -94,7 +95,7 @@ type alias = {
 
 (** The units of all the sources. *)
 type project = {
-  modules : (string, unit) Hashtbl.t;  (** Every module of the sources; any other module is external. *)
+  modules : (string, module_def) Hashtbl.t;  (** Authored port directions; any other module is external. *)
   module_clocks : (string, (string, unit) Hashtbl.t) Hashtbl.t;  (** Per module, the names that are clocks. *)
   packages : (string, (string, symbol) Hashtbl.t) Hashtbl.t;  (** Per package, its names. *)
 }
@@ -104,6 +105,11 @@ type scope = {
   symbols : (string, symbol) Hashtbl.t;  (** The names of the unit being printed. *)
   clocks : (string, unit) Hashtbl.t;  (** Names of this module that are typed as clocks. *)
   casts : (string, alias) Hashtbl.t;  (** Cast alias to the width and sign it stands for. *)
+  ranged_arrays : (string, int) Hashtbl.t;  (** Arrays whose direction may only change for element access. *)
+  continuous_drivers : (string, unit) Hashtbl.t;
+  continuous_bridges : (string, string) Hashtbl.t;
+  procedural_drivers : (string, unit) Hashtbl.t;
+  connected_signals : (string, unit) Hashtbl.t;
 }
 
 type context =
@@ -242,11 +248,17 @@ let plain_name (e : expr) =
   | Concat _ | Replicate _ | Cast _ | Call _ ->
       None
 
-let rec expression scope (e : expr) : string =
+let rec expression ?(select_depth = 0) scope (e : expr) : string =
   match e with
   | Number text | String_lit text -> text
-  | Name name -> name_text scope name
-  | Index (base, index) -> Printf.sprintf "%s[%s]" (expression scope base) (expression scope index)
+  | Name name ->
+      (match Hashtbl.find_opt scope.ranged_arrays name with
+      | Some dims when select_depth < dims ->
+          fail "ranged array %s must be fully indexed; whole-array ordering is not supported" name
+      | Some _ | None -> ());
+      name_text scope name
+  | Index (base, index) ->
+      Printf.sprintf "%s[%s]" (expression ~select_depth:(select_depth + 1) scope base) (expression scope index)
   | Part (base, msb, lsb) ->
       Printf.sprintf "%s[%s:%s]" (expression scope base) (expression scope msb) (expression scope lsb)
   | Indexed (base, start, ascending, width) ->
@@ -367,17 +379,70 @@ let value_type scope (dtype : data_type option) =
   | Some data when data.base = Integer && data.packed = [] -> if data.dsigned then "i32" else "u32"
   | Some data -> data_type_text scope data
 
+(* A continuous expression must remain a net driver, including constant expressions and
+   disjoint slices. Never change a procedural destination, clock or two-state type. *)
+let continuous_net scope name dtype =
+  Hashtbl.mem scope.continuous_drivers name
+  && not (Hashtbl.mem scope.procedural_drivers name)
+  && not (Hashtbl.mem scope.clocks name)
+  && match dtype with
+     | None | Some { base = Logic | Implicit; _ } -> true
+     | Some { base = Bit | Integer | Named _ | Enum _; _ } -> false
+
+let continuous_type scope name dtype =
+  (if continuous_net scope name dtype && not (Hashtbl.mem scope.continuous_bridges name)
+   then "tri " else "") ^ type_text scope dtype
+
+(* Veryl emits invalid tri variable ports, and Icarus coerces input-var ports connected to
+   tri nets into inout. Keep these boundaries as variables, fed by one whole-value copy.
+   All expression evaluation and partial drivers stay on the internal four-state net. *)
+let register_bridge scope name dtype =
+  if continuous_net scope name dtype && not (Hashtbl.mem scope.continuous_bridges name) then begin
+    let rec fresh suffix =
+      let candidate = "continuous_" ^ name ^ suffix in
+      if Hashtbl.mem scope.symbols candidate then fresh (suffix ^ "_") else candidate
+    in
+    let bridge = fresh "" in
+    Hashtbl.add scope.symbols bridge (Hashtbl.find scope.symbols name);
+    Hashtbl.add scope.continuous_bridges name bridge
+  end
+
+let continuous_destination scope lhs =
+  let rec redirect = function
+    | Name name as original -> (
+        match Hashtbl.find_opt scope.continuous_bridges name with
+        | Some bridge -> Name bridge
+        | None -> original)
+    | Index (base, index) -> Index (redirect base, index)
+    | Part (base, high, low) -> Part (redirect base, high, low)
+    | Indexed (base, start, ascending, width) -> Indexed (redirect base, start, ascending, width)
+    | Concat items -> Concat (List.map redirect items)
+    | (Number _ | String_lit _ | Unary _ | Binary _ | Conditional _ | Replicate _ | Cast _ | Call _) as other -> other
+  in
+  (* Check ranged-array use against the authored name before redirecting it. *)
+  ignore (expression scope lhs);
+  expression scope (redirect lhs)
+
 let decl_type scope (decl : decl) =
-  if Hashtbl.mem scope.clocks decl.name then "clock" else type_text scope decl.dtype
+  if Hashtbl.mem scope.clocks decl.name then "clock"
+  else continuous_type scope decl.name decl.dtype
 
 let unpacked_text scope (dims : dim list) =
-  String.concat ""
-    (List.map
-       (fun (dim : dim) ->
-         match dim with
-         | Count count -> "[" ^ expression scope count ^ "]"
-         | Range _ -> fail "an unpacked range is not supported")
-       dims)
+  match dims with
+  | [] -> ""
+  | _ :: _ ->
+      "["
+      ^ String.concat ", "
+          (List.map
+             (fun (dim : dim) ->
+               match dim with
+               | Count count -> expression scope count
+               | Range (high, low) ->
+                   if low <> Number "0" || ascending high low then
+                     fail "only zero-based descending unpacked ranges are supported";
+                   packed_width scope dim)
+             dims)
+      ^ "]"
 
 let loop_bound var (condition : expr) =
   let bound =
@@ -509,6 +574,8 @@ and decl_lines scope level (decl : decl) : string list =
   let pad = indentation level in
   let comments = comment_lines level decl.comments in
   let name = rename decl.name in
+  if Hashtbl.mem scope.ranged_arrays decl.name && decl.init <> None then
+    fail "ranged array %s cannot have an initializer; whole-array ordering is not supported" decl.name;
   match decl.kind with
   | Genvar -> comments
   | Var -> (
@@ -518,19 +585,37 @@ and decl_lines scope level (decl : decl) : string list =
       | Some _ ->
           fail "variable %s has an initializer, and Veryl 0.23 has no variable initializers" decl.name
       | None ->
-          comments
-          @ [ pad ^ "var " ^ name ^ ": " ^ decl_type scope decl ^ unpacked_text scope decl.unpacked ^ ";" ])
+          comments @ variable_lines scope level decl)
   | Wire -> (
+      let wire_type = decl_type scope decl ^ unpacked_text scope decl.unpacked in
       match decl.init with
-      | None -> comments @ [ pad ^ "var " ^ name ^ ": " ^ decl_type scope decl ^ ";" ]
-      | Some init ->
-          comments @ [ pad ^ "let " ^ name ^ ": " ^ decl_type scope decl ^ " = " ^ expression scope init ^ ";" ])
+      | None -> comments @ variable_lines scope level decl
+      | Some init -> (
+          match Hashtbl.find_opt scope.continuous_bridges decl.name with
+          | None -> comments @ [ pad ^ "let " ^ name ^ ": " ^ wire_type ^ " = " ^ expression scope init ^ ";" ]
+          | Some bridge ->
+              comments
+              @ [ pad ^ "var " ^ name ^ ": " ^ wire_type ^ ";";
+                  pad ^ "let " ^ bridge ^ ": tri " ^ type_text scope decl.dtype
+                  ^ unpacked_text scope decl.unpacked ^ " = " ^ expression scope init ^ ";";
+                  pad ^ "assign " ^ name ^ " = " ^ bridge ^ ";" ]))
   | Param | Local_param -> (
       match decl.init with
       | None -> fail "parameter %s has no value" decl.name
       | Some init ->
           comments @ [ pad ^ "const " ^ name ^ ": " ^ value_type scope decl.dtype ^ " = " ^ expression scope init ^ ";" ])
   | Typedef -> comments @ typedef_lines scope level decl
+
+and variable_lines scope level (decl : decl) =
+  let pad = indentation level in
+  let declaration = pad ^ "var " ^ rename decl.name ^ ": " ^ decl_type scope decl
+      ^ unpacked_text scope decl.unpacked ^ ";" in
+  match Hashtbl.find_opt scope.continuous_bridges decl.name with
+  | None -> [ declaration ]
+  | Some bridge ->
+      [ declaration;
+        pad ^ "var " ^ bridge ^ ": tri " ^ type_text scope decl.dtype ^ unpacked_text scope decl.unpacked ^ ";";
+        pad ^ "assign " ^ rename decl.name ^ " = " ^ bridge ^ ";" ]
 
 and typedef_lines scope level (decl : decl) =
   let pad = indentation level in
@@ -559,7 +644,7 @@ and item_lines scope level (item : item) : string list =
   match item with
   | Decl_item decl -> decl_lines scope level decl
   | Assign_item { comments; lhs; rhs; _ } ->
-      comment_lines level comments @ [ pad ^ "assign " ^ expression scope lhs ^ " = " ^ expression scope rhs ^ ";" ]
+      comment_lines level comments @ [ pad ^ "assign " ^ continuous_destination scope lhs ^ " = " ^ expression scope rhs ^ ";" ]
   | Always_ff_item { comments; clock; body; _ } ->
       List.concat
         [
@@ -599,7 +684,17 @@ and item_lines scope level (item : item) : string list =
             ^ ")"
       in
       let connection_text (port, value) =
-        rename port ^ ": " ^ (match value with None -> "_" | Some value -> expression scope value)
+        let output =
+          match Hashtbl.find_opt scope.project.modules module_name with
+          | None -> false
+          | Some child ->
+              List.exists (fun (child_port : port) ->
+                child_port.pname = port && child_port.direction = Output) child.mports
+        in
+        rename port ^ ": " ^ (match value with
+          | None -> "_"
+          | Some connection ->
+              if output then continuous_destination scope connection else expression scope connection)
       in
       comment_lines level comments
       @ [
@@ -623,21 +718,25 @@ and item_lines scope level (item : item) : string list =
         ]
   | Generate_if_item { comments; id; condition; then_branch; else_branch; _ } ->
       let arms = generate_arms condition then_branch else_branch in
-      let label = label_text id None in
       List.concat
         [
           comment_lines level comments;
           List.concat
             (List.mapi
-               (fun index (arm_condition, body) ->
+               (fun index (arm_condition, branch) ->
+                 let label =
+                   if index = 0 then " :" ^ label_text id branch.branch_label
+                   else match branch.branch_label with Some name -> " :" ^ rename name | None -> ""
+                 in
                  let header =
                    match arm_condition with
                    | Some (arm_condition : expr) when index = 0 ->
-                       pad ^ "if " ^ expression scope arm_condition ^ " :" ^ label ^ " {"
-                   | Some (arm_condition : expr) -> pad ^ "} else if " ^ expression scope arm_condition ^ " {"
-                   | None -> pad ^ "} else {"
+                       pad ^ "if " ^ expression scope arm_condition ^ label ^ " {"
+                   | Some (arm_condition : expr) ->
+                       pad ^ "} else if " ^ expression scope arm_condition ^ label ^ " {"
+                   | None -> pad ^ "} else" ^ label ^ " {"
                  in
-                 header :: List.concat_map (item_lines scope (level + 1)) body)
+                 header :: List.concat_map (item_lines scope (level + 1)) branch.branch_body)
                arms);
           [ pad ^ "}" ];
         ]
@@ -655,19 +754,20 @@ and item_lines scope level (item : item) : string list =
       @ [ pad ^ "embed (inline) sv{{{"; indentation (level + 1) ^ error_call scope arguments; pad ^ "}}}" ]
 
 and generate_arms (condition : expr) (then_branch : branch) (else_branch : branch option) =
-  let first = (Some condition, then_branch.branch_body) in
+  let first = (Some condition, then_branch) in
   match else_branch with
   | None -> [ first ]
   | Some branch -> (
-      match branch.branch_body with
-      | [ single ] -> (
+      (* A named wrapper is an authored scope, even when it contains only another if. *)
+      match (branch.branch_label, branch.branch_body) with
+      | None, [ single ] -> (
           match single with
           | Generate_if_item { condition = nested; then_branch = nested_then; else_branch = nested_else; _ } ->
               first :: generate_arms nested nested_then nested_else
           | Decl_item _ | Assign_item _ | Always_ff_item _ | Always_comb_item _ | Instance_item _
           | Generate_for_item _ | Generate_block_item _ | System_item _ ->
-              [ first; (None, branch.branch_body) ])
-      | [] | _ :: _ -> [ first; (None, branch.branch_body) ])
+              [ first; (None, branch) ])
+      | Some _, _ | None, ([] | _ :: _) -> [ first; (None, branch) ])
 
 (* Loop variables and genvars are integers, which SystemVerilog makes signed. *)
 let loop_symbol = Known { signed = true; dims = 0; enum_of = None }
@@ -696,6 +796,9 @@ let decl_symbol scope (decl : decl) : symbol =
 
 let collect_decl scope (decl : decl) =
   add_symbol scope.symbols decl.name (decl_symbol scope decl);
+  if decl.kind = Wire && decl.init <> None then Hashtbl.replace scope.continuous_drivers decl.name ();
+  if List.exists (function Range _ -> true | Count _ -> false) decl.unpacked then
+    Hashtbl.replace scope.ranged_arrays decl.name (List.length decl.unpacked);
   match decl.dtype with
   | Some { base = Enum (base, members); _ } when decl.kind = Typedef ->
       let enum = rename decl.name in
@@ -710,9 +813,18 @@ let collect_decl scope (decl : decl) =
 let collect_port scope (port : port) =
   add_symbol scope.symbols port.pname (symbol_of_type scope (Some port.ptype) 0)
 
+let rec destination_names (e : expr) =
+  match e with
+  | Name name -> [ name ]
+  | Index (base, _) | Part (base, _, _) | Indexed (base, _, _, _) -> destination_names base
+  | Concat items -> List.concat_map destination_names items
+  | Number _ | String_lit _ | Unary _ | Binary _ | Conditional _ | Replicate _ | Cast _ | Call _ -> []
+
 let rec collect_stmt scope (s : stmt) =
   match s with
-  | Assign _ | System_stmt _ | Null_stmt | Comment_stmt _ -> ()
+  | Assign { lhs; _ } ->
+      List.iter (fun name -> Hashtbl.replace scope.procedural_drivers name ()) (destination_names lhs)
+  | System_stmt _ | Null_stmt | Comment_stmt _ -> ()
   | If (_, then_body, else_body) -> List.iter (collect_stmt scope) (then_body @ else_body)
   | Case (_, items) -> List.iter (fun (_, body) -> List.iter (collect_stmt scope) body) items
   | For { var; body; _ } ->
@@ -725,7 +837,16 @@ let rec collect_stmt scope (s : stmt) =
 let rec collect_item scope (item : item) =
   match item with
   | Decl_item decl -> collect_decl scope decl
-  | Assign_item _ | Instance_item _ | System_item _ -> ()
+  | Assign_item { lhs; _ } ->
+      List.iter (fun name -> Hashtbl.replace scope.continuous_drivers name ()) (destination_names lhs)
+  | Instance_item { connections; _ } ->
+      List.iter
+        (fun (_, connection) ->
+          Option.iter
+            (fun value -> List.iter (fun name -> Hashtbl.replace scope.connected_signals name ()) (destination_names value))
+            connection)
+        connections
+  | System_item _ -> ()
   | Always_ff_item { body; _ } | Always_comb_item { body; _ } -> List.iter (collect_stmt scope) body
   | Generate_for_item { genvar; body; _ } ->
       add_symbol scope.symbols genvar loop_symbol;
@@ -735,6 +856,19 @@ let rec collect_item scope (item : item) =
       Option.iter (fun (branch : branch) -> List.iter (collect_item scope) branch.branch_body) else_branch
   | Generate_block_item { body; _ } -> List.iter (collect_item scope) body
 
+let rec register_item_bridges scope (item : item) =
+  match item with
+  | Decl_item decl ->
+      if Hashtbl.mem scope.connected_signals decl.name then register_bridge scope decl.name decl.dtype
+  | Generate_for_item { body; _ } | Generate_block_item { body; _ } ->
+      List.iter (register_item_bridges scope) body
+  | Generate_if_item { then_branch; else_branch; _ } ->
+      List.iter (register_item_bridges scope) then_branch.branch_body;
+      Option.iter (fun (branch : branch) -> List.iter (register_item_bridges scope) branch.branch_body) else_branch
+  | Assign_item _ | Instance_item _ | System_item _ | Always_ff_item _ | Always_comb_item _ -> ()
+
+(* Veryl 0.23 always emits variable ports: a tri modifier here would produce invalid
+   "output var tri logic". Continuous port drivers use an internal net bridge instead. *)
 let port_lines scope (port : port) =
   let direction = match port.direction with Input -> "input" | Output -> "output" | Inout -> "inout" in
   let type_name =
@@ -756,11 +890,17 @@ let body_lines scope (items : item list) : string list =
 
 let module_lines project (m : module_def) : string list =
   let scope =
-    { project; symbols = Hashtbl.create 64; clocks = Hashtbl.find project.module_clocks m.mname; casts = Hashtbl.create 8 }
+    { project; symbols = Hashtbl.create 64; clocks = Hashtbl.find project.module_clocks m.mname;
+      casts = Hashtbl.create 8; ranged_arrays = Hashtbl.create 8;
+      continuous_drivers = Hashtbl.create 8; continuous_bridges = Hashtbl.create 8;
+      procedural_drivers = Hashtbl.create 8;
+      connected_signals = Hashtbl.create 8 }
   in
   List.iter (collect_decl scope) m.mparams;
   List.iter (collect_port scope) m.mports;
   List.iter (collect_item scope) m.mitems;
+  List.iter (fun (port : port) -> register_bridge scope port.pname (Some port.ptype)) m.mports;
+  List.iter (register_item_bridges scope) m.mitems;
   let parameter_lines =
     List.concat_map
       (fun (decl : decl) ->
@@ -776,7 +916,15 @@ let module_lines project (m : module_def) : string list =
   let ports = List.concat_map (port_lines scope) m.mports in
   if Hashtbl.length scope.casts > 0 then
     fail "a size cast in a parameter or port is not supported; move it into the body";
-  let body = body_lines scope m.mitems in
+  let port_bridges =
+    List.concat_map (fun (port : port) ->
+      match Hashtbl.find_opt scope.continuous_bridges port.pname with
+      | None -> []
+      | Some bridge ->
+          [ indentation 1 ^ "var " ^ bridge ^ ": tri " ^ data_type_text scope port.ptype ^ ";";
+            indentation 1 ^ "assign " ^ rename port.pname ^ " = " ^ bridge ^ ";" ]) m.mports
+  in
+  let body = port_bridges @ body_lines scope m.mitems in
   let header =
     match parameter_lines with
     | [] -> [ "module " ^ m.mname ^ " (" ]
@@ -794,7 +942,11 @@ let module_lines project (m : module_def) : string list =
 
 let package_lines project (p : package_def) : string list =
   let scope =
-    { project; symbols = Hashtbl.find project.packages p.pname_; clocks = Hashtbl.create 1; casts = Hashtbl.create 8 }
+    { project; symbols = Hashtbl.find project.packages p.pname_; clocks = Hashtbl.create 1;
+      casts = Hashtbl.create 8; ranged_arrays = Hashtbl.create 8;
+      continuous_drivers = Hashtbl.create 8; continuous_bridges = Hashtbl.create 8;
+      procedural_drivers = Hashtbl.create 8;
+      connected_signals = Hashtbl.create 8 }
   in
   let body = body_lines scope p.pitems in
   List.concat [ comment_lines 0 p.pcomments; [ "package " ^ p.pname_ ^ " {" ]; body; [ "}" ] ]
@@ -866,7 +1018,7 @@ let project (units : unit_def list) : project =
       units
   in
   let modules = Hashtbl.create 32 in
-  List.iter (fun (m : module_def) -> Hashtbl.replace modules m.mname ()) module_defs;
+  List.iter (fun (m : module_def) -> Hashtbl.replace modules m.mname m) module_defs;
   let packages = Hashtbl.create 8 in
   let projected = { modules; module_clocks = infer_clocks module_defs; packages } in
   List.iter
@@ -876,7 +1028,12 @@ let project (units : unit_def list) : project =
       | Package p ->
           let symbols = Hashtbl.create 16 in
           Hashtbl.replace packages p.pname_ symbols;
-          let scope = { project = projected; symbols; clocks = Hashtbl.create 1; casts = Hashtbl.create 1 } in
+          let scope =
+            { project = projected; symbols; clocks = Hashtbl.create 1; casts = Hashtbl.create 1;
+              ranged_arrays = Hashtbl.create 1; continuous_drivers = Hashtbl.create 1;
+                            continuous_bridges = Hashtbl.create 1;
+              procedural_drivers = Hashtbl.create 1; connected_signals = Hashtbl.create 1 }
+          in
           List.iter (collect_item scope) p.pitems)
     units;
   projected

@@ -4,23 +4,37 @@
 // CPU addresses 0..31 map to two consecutive SRAM halfwords, low half first. Addresses 32..127
 // return zero for reads and discard writes without issuing an SRAM request.
 module br_cpu_sram_client (
-    clk: input clock,
-    rst_n: input logic,
-    cpu_req_valid: input logic,
-    cpu_req_write: input logic,
-    cpu_req_addr: input logic<(6 + 1)>,
-    cpu_req_wdata: input logic<(31 + 1)>,
-    cpu_req_ready: output logic,
-    cpu_rsp_valid: output logic,
-    cpu_rsp_data: output logic<(31 + 1)>,
-    sram_req_valid: output logic,
-    sram_req_write: output logic,
-    sram_req_addr: output logic<(5 + 1)>,
+    clk           : input  clock          ,
+    rst_n         : input  logic          ,
+    cpu_req_valid : input  logic          ,
+    cpu_req_write : input  logic          ,
+    cpu_req_addr  : input  logic<(6 + 1)> ,
+    cpu_req_wdata : input  logic<(31 + 1)>,
+    cpu_req_ready : output logic          ,
+    cpu_rsp_valid : output logic          ,
+    cpu_rsp_data  : output logic<(31 + 1)>,
+    sram_req_valid: output logic          ,
+    sram_req_write: output logic          ,
+    sram_req_addr : output logic<(5 + 1)> ,
     sram_req_wdata: output logic<(15 + 1)>,
-    sram_req_ready: input logic,
-    sram_rsp_valid: input logic,
-    sram_rsp_data: input logic<(15 + 1)>,
+    sram_req_ready: input  logic          ,
+    sram_rsp_valid: input  logic          ,
+    sram_rsp_data : input  logic<(15 + 1)>,
 ) {
+    var continuous_cpu_req_ready: tri logic;
+    assign cpu_req_ready = continuous_cpu_req_ready;
+    var continuous_cpu_rsp_valid: tri logic;
+    assign cpu_rsp_valid = continuous_cpu_rsp_valid;
+    var continuous_cpu_rsp_data: tri logic<(31 + 1)>;
+    assign cpu_rsp_data = continuous_cpu_rsp_data;
+    var continuous_sram_req_valid: tri logic;
+    assign sram_req_valid = continuous_sram_req_valid;
+    var continuous_sram_req_write: tri logic;
+    assign sram_req_write = continuous_sram_req_write;
+    var continuous_sram_req_addr: tri logic<(5 + 1)>;
+    assign sram_req_addr = continuous_sram_req_addr;
+    var continuous_sram_req_wdata: tri logic<(15 + 1)>;
+    assign sram_req_wdata = continuous_sram_req_wdata;
     enum state_t: logic<(2 + 1)> {
         IDLE,
         ISSUE_LO,
@@ -29,32 +43,33 @@ module br_cpu_sram_client (
         WAIT_HI,
         RESP_OUT_OF_RANGE,
     }
-    var state_q: state_t;
-    var addr_q: logic<(4 + 1)>;
-    var write_q: logic;
-    var wdata_q: logic<(31 + 1)>;
-    var low_q: logic<(15 + 1)>;
-    assign cpu_req_ready = (rst_n && (state_q == state_t::IDLE));
-    assign cpu_rsp_valid = (rst_n && ((state_q == state_t::RESP_OUT_OF_RANGE) || ((state_q == state_t::WAIT_HI) && sram_rsp_valid)));
-    assign cpu_rsp_data = (if (state_q == state_t::RESP_OUT_OF_RANGE) ? 32'd0 : {sram_rsp_data, low_q});
-    assign sram_req_valid = (rst_n && ((state_q == state_t::ISSUE_LO) || (state_q == state_t::ISSUE_HI)));
-    assign sram_req_write = write_q;
-    assign sram_req_addr = {addr_q, (state_q == state_t::ISSUE_HI)};
-    assign sram_req_wdata = (if (state_q == state_t::ISSUE_HI) ? wdata_q[31:16] : wdata_q[15:0]);
+    var state_q: state_t          ;
+    var addr_q : logic  <(4 + 1)> ;
+    var write_q: logic            ;
+    var wdata_q: logic  <(31 + 1)>;
+    var low_q  : logic  <(15 + 1)>;
+    assign continuous_cpu_req_ready  = (rst_n && (state_q == state_t::IDLE));
+    assign continuous_cpu_rsp_valid  = (rst_n
+        && ((state_q == state_t::RESP_OUT_OF_RANGE) || ((state_q == state_t::WAIT_HI) && sram_rsp_valid)));
+    assign continuous_cpu_rsp_data   = (if (state_q == state_t::RESP_OUT_OF_RANGE) ? 32'd0 : {sram_rsp_data, low_q});
+    assign continuous_sram_req_valid = (rst_n && ((state_q == state_t::ISSUE_LO) || (state_q == state_t::ISSUE_HI)));
+    assign continuous_sram_req_write = write_q;
+    assign continuous_sram_req_addr  = {addr_q, (state_q == state_t::ISSUE_HI)};
+    assign continuous_sram_req_wdata = (if (state_q == state_t::ISSUE_HI) ? wdata_q[31:16] : wdata_q[15:0]);
     always_ff (clk) {
         if !rst_n {
             state_q = state_t::IDLE;
-            addr_q = '0;
+            addr_q  = '0;
             write_q = 1'b0;
             wdata_q = '0;
-            low_q = '0;
+            low_q   = '0;
         } else {
             if (state_q == state_t::IDLE) {
                 if cpu_req_valid {
                     if (cpu_req_addr[6:5] != 2'b00) {
                         state_q = state_t::RESP_OUT_OF_RANGE;
                     } else {
-                        addr_q = cpu_req_addr[4:0];
+                        addr_q  = cpu_req_addr[4:0];
                         write_q = cpu_req_write;
                         wdata_q = cpu_req_wdata;
                         if cpu_req_write {

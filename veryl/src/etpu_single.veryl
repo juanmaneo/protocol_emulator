@@ -4,27 +4,57 @@
 module etpu_single #(
     param ACC_W: i32 = 32,
 ) (
-    clk: input clock,
-    rst_n: input logic,
-    start: input logic,
-    base_addr: input logic<(5 + 1)>,
-    stream_addr: input logic<(5 + 1)>,
-    stream_count: input logic<(5 + 1)>,
-    result_addr: input logic<(5 + 1)>,
-    busy: output logic,
-    done: output logic,
-    req_valid: output logic,
-    req_write: output logic,
-    req_addr: output logic<(5 + 1)>,
-    req_wdata: output logic<(15 + 1)>,
-    req_ready: input logic,
-    rsp_valid: input logic,
-    rsp_data: input logic<(15 + 1)>,
+    clk         : input  clock          ,
+    rst_n       : input  logic          ,
+    start       : input  logic          ,
+    base_addr   : input  logic<(5 + 1)> ,
+    stream_addr : input  logic<(5 + 1)> ,
+    stream_count: input  logic<(5 + 1)> ,
+    result_addr : input  logic<(5 + 1)> ,
+    busy        : output logic          ,
+    done        : output logic          ,
+    req_valid   : output logic          ,
+    req_write   : output logic          ,
+    req_addr    : output logic<(5 + 1)> ,
+    req_wdata   : output logic<(15 + 1)>,
+    req_ready   : input  logic          ,
+    rsp_valid   : input  logic          ,
+    rsp_data    : input  logic<(15 + 1)>,
 ) {
-    var op: logic<(1 + 1)>;
-    var op_data: logic<(15 + 1)>;
-    var out_valid: logic;
-    var out_data: logic<(31 + 1)>;
-    inst port: etpu_port (clk: clk, rst_n: rst_n, start: start, base_addr: base_addr, stream_addr: stream_addr, stream_count: stream_count, result_addr: result_addr, busy: busy, done: done, req_valid: req_valid, req_write: req_write, req_addr: req_addr, req_wdata: req_wdata, req_ready: req_ready, rsp_valid: rsp_valid, rsp_data: rsp_data, op: op, op_data: op_data, out_valid: out_valid, out_data: out_data);
-    inst matrix: etpu #(ACC_W: ACC_W) (clk: clk, rst_n: rst_n, op: op, op_data: op_data, out_valid: out_valid, out_data: out_data);
+    var op       : logic<(1 + 1)> ;
+    var op_data  : logic<(15 + 1)>;
+    var out_valid: logic          ;
+    var out_data : logic<(31 + 1)>;
+    inst port: etpu_port (
+        clk         : clk         ,
+        rst_n       : rst_n       ,
+        start       : start       ,
+        base_addr   : base_addr   ,
+        stream_addr : stream_addr ,
+        stream_count: stream_count,
+        result_addr : result_addr ,
+        busy        : busy        ,
+        done        : done        ,
+        req_valid   : req_valid   ,
+        req_write   : req_write   ,
+        req_addr    : req_addr    ,
+        req_wdata   : req_wdata   ,
+        req_ready   : req_ready   ,
+        rsp_valid   : rsp_valid   ,
+        rsp_data    : rsp_data    ,
+        op          : op          ,
+        op_data     : op_data     ,
+        out_valid   : out_valid   ,
+        out_data    : out_data    ,
+    );
+    inst matrix: etpu #(
+        ACC_W: ACC_W,
+    ) (
+        clk      : clk      ,
+        rst_n    : rst_n    ,
+        op       : op       ,
+        op_data  : op_data  ,
+        out_valid: out_valid,
+        out_data : out_data ,
+    );
 }

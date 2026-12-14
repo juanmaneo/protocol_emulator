@@ -51,34 +51,34 @@
 // Snoops from CLIENT_ID are this cache's own write. They are ignored here because the cache
 // updates its own write-hit line when the arbiter grants that write.
 module br_cache #(
-    param LINES: i32 = 4,
+    param LINES    : i32            = 4   ,
     param CLIENT_ID: logic<(1 + 1)> = 2'd0,
 ) (
-    clk: input clock,
+    clk  : input clock,
     rst_n: input logic,
     // Client side, same shape as one br_sram_arbiter client.
-    req_valid: input logic,
-    req_write: input logic,
-    req_addr: input logic<(5 + 1)>,
-    req_wdata: input logic<(15 + 1)>,
-    req_ready: output logic,
-    rsp_valid: output logic,
-    rsp_data: output logic<(15 + 1)>,
+    req_valid: input  logic          ,
+    req_write: input  logic          ,
+    req_addr : input  logic<(5 + 1)> ,
+    req_wdata: input  logic<(15 + 1)>,
+    req_ready: output logic          ,
+    rsp_valid: output logic          ,
+    rsp_data : output logic<(15 + 1)>,
     // Arbiter side, connected to this client's slot of br_sram_arbiter.
-    arb_req_valid: output logic,
-    arb_req_write: output logic,
-    arb_req_addr: output logic<(5 + 1)>,
+    arb_req_valid: output logic          ,
+    arb_req_write: output logic          ,
+    arb_req_addr : output logic<(5 + 1)> ,
     arb_req_wdata: output logic<(15 + 1)>,
-    arb_req_ready: input logic,
-    arb_rsp_valid: input logic,
-    arb_rsp_data: input logic<(15 + 1)>,
+    arb_req_ready: input  logic          ,
+    arb_rsp_valid: input  logic          ,
+    arb_rsp_data : input  logic<(15 + 1)>,
     // Arbiter write broadcast.
-    snoop_valid: input logic,
-    snoop_addr: input logic<(5 + 1)>,
+    snoop_valid : input logic         ,
+    snoop_addr  : input logic<(5 + 1)>,
     snoop_client: input logic<(1 + 1)>,
 ) {
     const INDEX_WIDTH: i32 = (if (LINES >: 1) ? $clog2(LINES) : 1);
-    if (((LINES <: 1) || (LINES >: 64)) || ((LINES & (LINES - 1)) != 0)) :gen_210 {
+    if (((LINES <: 1) || (LINES >: 64)) || ((LINES & (LINES - 1)) != 0)) :g_bad_lines {
         embed (inline) sv{{{
             $error("br_cache LINES must be a power of two from 1 to 64");
         }}}
@@ -90,83 +90,83 @@ module br_cache #(
         ISSUE_WRITE,
         WAIT_WRITE,
     }
-    var state_q: state_t;
-    var line_valid_q: logic<LINES>;
-    var line_addr_q: logic<(5 + 1)>[LINES];
-    var line_data_q: logic<(15 + 1)>[LINES];
-    var pending_addr_q: logic<(5 + 1)>;
-    var pending_wdata_q: logic<(15 + 1)>;
-    var poison_q: logic;
-    var hit_wait_q: logic;
-    var hit_rsp_valid_q: logic;
-    var hit_rsp_data_q: logic<(15 + 1)>;
-    var req_index: logic<INDEX_WIDTH>;
-    var pending_index: logic<INDEX_WIDTH>;
-    var snoop_index: logic<INDEX_WIDTH>;
-    var req_hit: logic;
-    var pending_hit: logic;
-    var foreign_snoop: logic;
-    var pending_snoop: logic;
-    var snoop_hit: logic;
-    if (LINES == 1) :gen_236 {
-        assign req_index = '0;
+    var state_q        : state_t                       ;
+    var line_valid_q   : logic    <LINES>              ;
+    var line_addr_q    : logic    <(5 + 1)>     [LINES];
+    var line_data_q    : logic    <(15 + 1)>    [LINES];
+    var pending_addr_q : logic    <(5 + 1)>            ;
+    var pending_wdata_q: logic    <(15 + 1)>           ;
+    var poison_q       : logic                         ;
+    var hit_wait_q     : logic                         ;
+    var hit_rsp_valid_q: logic                         ;
+    var hit_rsp_data_q : logic    <(15 + 1)>           ;
+    var req_index      : tri logic<INDEX_WIDTH>        ;
+    var pending_index  : tri logic<INDEX_WIDTH>        ;
+    var snoop_index    : tri logic<INDEX_WIDTH>        ;
+    var req_hit        : logic                         ;
+    var pending_hit    : logic                         ;
+    var foreign_snoop  : logic                         ;
+    var pending_snoop  : logic                         ;
+    var snoop_hit      : logic                         ;
+    if (LINES == 1) :g_single_line {
+        assign req_index     = '0;
         assign pending_index = '0;
-        assign snoop_index = '0;
-    } else {
-        assign req_index = req_addr[(INDEX_WIDTH - 1):0];
+        assign snoop_index   = '0;
+    } else :g_indexed {
+        assign req_index     = req_addr[(INDEX_WIDTH - 1):0];
         assign pending_index = pending_addr_q[(INDEX_WIDTH - 1):0];
-        assign snoop_index = snoop_addr[(INDEX_WIDTH - 1):0];
+        assign snoop_index   = snoop_addr[(INDEX_WIDTH - 1):0];
     }
     always_comb {
-        req_hit = (line_valid_q[req_index] && (line_addr_q[req_index] == req_addr));
-        pending_hit = (line_valid_q[pending_index] && (line_addr_q[pending_index] == pending_addr_q));
+        req_hit       = (line_valid_q[req_index] && (line_addr_q[req_index] == req_addr));
+        pending_hit   = (line_valid_q[pending_index] && (line_addr_q[pending_index] == pending_addr_q));
         foreign_snoop = (snoop_valid && (snoop_client != CLIENT_ID));
         pending_snoop = (foreign_snoop && (snoop_addr == pending_addr_q));
-        snoop_hit = ((foreign_snoop && line_valid_q[snoop_index]) && (line_addr_q[snoop_index] == snoop_addr));
+        snoop_hit     = ((foreign_snoop && line_valid_q[snoop_index]) && (line_addr_q[snoop_index] == snoop_addr));
     }
     always_comb {
-        req_ready = (rst_n && (state_q == state_t::IDLE));
+        req_ready     = (rst_n && (state_q == state_t::IDLE));
         arb_req_valid = (rst_n && ((state_q == state_t::ISSUE_READ) || (state_q == state_t::ISSUE_WRITE)));
         arb_req_write = (rst_n && (state_q == state_t::ISSUE_WRITE));
-        arb_req_addr = pending_addr_q;
+        arb_req_addr  = pending_addr_q;
         arb_req_wdata = (if (state_q == state_t::ISSUE_WRITE) ? pending_wdata_q : 16'b0);
-        rsp_valid = 1'b0;
-        rsp_data = 16'b0;
+        rsp_valid     = 1'b0;
+        rsp_data      = 16'b0;
         if rst_n {
             if hit_rsp_valid_q {
                 rsp_valid = 1'b1;
-                rsp_data = hit_rsp_data_q;
+                rsp_data  = hit_rsp_data_q;
             } else if (((state_q == state_t::WAIT_READ) || (state_q == state_t::WAIT_WRITE)) && arb_rsp_valid) {
                 rsp_valid = 1'b1;
-                rsp_data = arb_rsp_data;
+                rsp_data  = arb_rsp_data;
             }
         }
     }
     always_ff (clk) {
         if !rst_n {
-            state_q = state_t::IDLE;
-            line_valid_q = '0;
-            pending_addr_q = '0;
+            state_q         = state_t::IDLE;
+            line_valid_q    = '0;
+            pending_addr_q  = '0;
             pending_wdata_q = '0;
-            poison_q = 1'b0;
-            hit_wait_q = 1'b0;
+            poison_q        = 1'b0;
+            hit_wait_q      = 1'b0;
             hit_rsp_valid_q = 1'b0;
-            hit_rsp_data_q = '0;
+            hit_rsp_data_q  = '0;
             for line in 0..LINES {
                 line_addr_q[line] = '0;
                 line_data_q[line] = '0;
             }
         } else {
-            hit_wait_q = 1'b0;
+            hit_wait_q      = 1'b0;
             hit_rsp_valid_q = hit_wait_q;
             if hit_wait_q {
                 hit_rsp_data_q = line_data_q[pending_index];
             }
             if (state_q == state_t::IDLE) {
                 if req_valid {
-                    pending_addr_q = req_addr;
+                    pending_addr_q  = req_addr;
                     pending_wdata_q = req_wdata;
-                    poison_q = 1'b0;
+                    poison_q        = 1'b0;
                     if req_write {
                         state_q = state_t::ISSUE_WRITE;
                     } else if req_hit {
@@ -189,8 +189,8 @@ module br_cache #(
                     state_q = state_t::IDLE;
                     if (!poison_q && !pending_snoop) {
                         line_valid_q[pending_index] = 1'b1;
-                        line_addr_q[pending_index] = pending_addr_q;
-                        line_data_q[pending_index] = arb_rsp_data;
+                        line_addr_q[pending_index]  = pending_addr_q;
+                        line_data_q[pending_index]  = arb_rsp_data;
                     }
                 }
             } else if (state_q == state_t::ISSUE_WRITE) {

@@ -68,10 +68,14 @@ let casts_expected =
     y: output logic<(15 + 1)>,
     z: output logic<(7 + 1)>,
 ) {
+    var continuous_y: tri logic<(15 + 1)>;
+    assign y = continuous_y;
+    var continuous_z: tri logic<(7 + 1)>;
+    assign z = continuous_z;
     type cast_16 = logic<16>;
     type cast_8 = logic<8>;
-    assign y = (((a) as cast_16) + ((b) as cast_8));
-    assign z = ((b) as cast_8);
+    assign continuous_y = (((a) as cast_16) + ((b) as cast_8));
+    assign continuous_z = ((b) as cast_8);
 }
 |}
 
@@ -102,13 +106,17 @@ let order_expected =
     y: output logic<(7 + 1)>,
     z: output logic<(3 + 1)>,
 ) {
-    var t: logic<(7 + 1)>;
+    var continuous_y: tri logic<(7 + 1)>;
+    assign y = continuous_y;
+    var continuous_z: tri logic<(3 + 1)>;
+    assign z = continuous_z;
+    var t: tri logic<(7 + 1)>;
     type cast_8 = logic<8>;
     assign t = ((a) as cast_8);
     const K: i32 = 3;
-    assign y = (t + K);
+    assign continuous_y = (t + K);
     const L: logic<(3 + 1)> = 4'd5;
-    assign z = L;
+    assign continuous_z = L;
 }
 |}
 
@@ -127,14 +135,16 @@ let typedef_const_expected =
     a: input logic,
     y: output logic,
 ) {
+    var continuous_y: tri logic;
+    assign y = continuous_y;
     enum t_e: logic<(1 + 1)> {
         P,
         Q,
     }
     const C: t_e = t_e::Q;
-    var r: logic<(1 + 1)>;
+    var r: tri logic<(1 + 1)>;
     assign r = {1'b0, a};
-    assign y = (r == C);
+    assign continuous_y = (r == C);
 }
 |}
 
@@ -179,8 +189,10 @@ let wire_expected =
     a: input logic<(3 + 1)>,
     y: output logic<(3 + 1)>,
 ) {
-    let t: logic<(3 + 1)> = (a + 4'd1);
-    assign y = t;
+    var continuous_y: tri logic<(3 + 1)>;
+    assign y = continuous_y;
+    let t: tri logic<(3 + 1)> = (a + 4'd1);
+    assign continuous_y = t;
 }
 |}
 
@@ -198,6 +210,8 @@ let enum_expected =
     clk: input clock,
     q: output logic<(1 + 1)>,
 ) {
+    var continuous_q: tri logic<(1 + 1)>;
+    assign q = continuous_q;
     enum t_st: logic<(1 + 1)> {
         IDLE,
         RUN,
@@ -206,7 +220,7 @@ let enum_expected =
     always_ff (clk) {
         st = t_st::RUN;
     }
-    assign q = st;
+    assign continuous_q = st;
 }
 |}
 
@@ -240,8 +254,10 @@ let words_expected =
     step_v: input logic,
     clock_v: output logic,
 ) {
-    let inst_v: logic = (step_v & reset_v);
-    assign clock_v = inst_v;
+    var continuous_clock: tri logic;
+    assign clock_v = continuous_clock;
+    let inst_v: tri logic = (step_v & reset_v);
+    assign continuous_clock = inst_v;
 }
 |}
 
@@ -278,10 +294,12 @@ let error_module_expected =
     a: input logic,
     y: output logic,
 ) {
+    var continuous_y: tri logic;
+    assign y = continuous_y;
     embed (inline) sv{{{
         $error("the check is at module level");
     }}}
-    assign y = a;
+    assign continuous_y = a;
 }
 |}
 
@@ -298,8 +316,10 @@ let reserved_expected =
     u32_v: input logic,
     y: output logic,
 ) {
-    let unsafe_v: logic = (as_v & u32_v);
-    assign y = unsafe_v;
+    var continuous_y: tri logic;
+    assign y = continuous_y;
+    let unsafe_v: tri logic = (as_v & u32_v);
+    assign continuous_y = unsafe_v;
 }
 |}
 
@@ -315,8 +335,10 @@ let svkw_expected =
     event_v: input logic,
     y: output logic,
 ) {
-    let cross_v: logic = event_v;
-    assign y = cross_v;
+    var continuous_y: tri logic;
+    assign y = continuous_y;
+    let cross_v: tri logic = event_v;
+    assign continuous_y = cross_v;
 }
 |}
 
@@ -331,8 +353,10 @@ let shift_expected =
     s: input signed logic<(7 + 1)>,
     y: output signed logic<(7 + 1)>,
 ) {
+    var continuous_y: tri signed logic<(7 + 1)>;
+    assign y = continuous_y;
     type cast_signed_8 = signed logic<8>;
-    assign y = (((s) as cast_signed_8) >>> 2);
+    assign continuous_y = (((s) as cast_signed_8) >>> 2);
 }
 |}
 
@@ -416,8 +440,10 @@ let sign_expected =
     s: input signed logic<(7 + 1)>,
     lt: output logic,
 ) {
+    var continuous_lt: tri logic;
+    assign lt = continuous_lt;
     type cast_signed_32 = signed logic<32>;
-    assign lt = (((s) as cast_signed_32) <: 32'sd0);
+    assign continuous_lt = (((s) as cast_signed_32) <: 32'sd0);
 }
 |}
 
@@ -432,8 +458,10 @@ let unsigned_expected =
     u: input logic<(7 + 1)>,
     lt: output logic,
 ) {
+    var continuous_lt: tri logic;
+    assign lt = continuous_lt;
     type cast_32 = logic<32>;
-    assign lt = (((u) as cast_32) <: 32'd0);
+    assign continuous_lt = (((u) as cast_32) <: 32'd0);
 }
 |}
 
@@ -449,8 +477,10 @@ let mixed_expected =
     s: input signed logic<(7 + 1)>,
     lt: output logic,
 ) {
+    var continuous_lt: tri logic;
+    assign lt = continuous_lt;
     type cast_32 = logic<32>;
-    assign lt = ((((a + s)) as cast_32) <: 32'sd0);
+    assign continuous_lt = ((((a + s)) as cast_32) <: 32'sd0);
 }
 |}
 
@@ -466,9 +496,11 @@ let genvar_expected =
   {|module m_gv (
     y: output logic<(2 + 1)>,
 ) {
+    var continuous_y: tri logic<(2 + 1)>;
+    assign y = continuous_y;
     type cast_signed_3 = signed logic<3>;
     for i in 0..3 :g_i {
-        assign y[i] = (((i) as cast_signed_3) <: 3'd2);
+        assign continuous_y[i] = (((i) as cast_signed_3) <: 3'd2);
     }
 }
 |}
@@ -489,8 +521,10 @@ let package_constant_expected =
   {|module m_pk (
     lt: output logic,
 ) {
+    var continuous_lt: tri logic;
+    assign lt = continuous_lt;
     type cast_signed_8 = signed logic<8>;
-    assign lt = (((p_k::K) as cast_signed_8) <: 8'd9);
+    assign continuous_lt = (((p_k::K) as cast_signed_8) <: 8'd9);
 }
 |}
 
@@ -511,8 +545,10 @@ let typedef_expected =
     s: input p_t::t_s,
     lt: output logic,
 ) {
+    var continuous_lt: tri logic;
+    assign lt = continuous_lt;
     type cast_signed_32 = signed logic<32>;
-    assign lt = (((s) as cast_signed_32) <: 32'sd0);
+    assign continuous_lt = (((s) as cast_signed_32) <: 32'sd0);
 }
 |}
 
@@ -527,8 +563,10 @@ let bit_expected =
     s: input signed logic<(7 + 1)>,
     lt: output logic,
 ) {
+    var continuous_lt: tri logic;
+    assign lt = continuous_lt;
     type cast_32 = logic<32>;
-    assign lt = (((s[3]) as cast_32) <: 32'd0);
+    assign continuous_lt = (((s[3]) as cast_32) <: 32'd0);
 }
 |}
 
@@ -543,9 +581,11 @@ let array_expected =
   {|module m_arr (
     lt: output logic,
 ) {
+    var continuous_lt: tri logic;
+    assign lt = continuous_lt;
     var arr: signed logic<(7 + 1)>[4];
     type cast_signed_32 = signed logic<32>;
-    assign lt = (((arr[1]) as cast_signed_32) <: 32'sd0);
+    assign continuous_lt = (((arr[1]) as cast_signed_32) <: 32'sd0);
 }
 |}
 
@@ -559,8 +599,10 @@ let clog2_expected =
   {|module m_clog (
     lt: output logic,
 ) {
+    var continuous_lt: tri logic;
+    assign lt = continuous_lt;
     type cast_signed_8 = signed logic<8>;
-    assign lt = ((($clog2(4)) as cast_signed_8) <: 8'd1);
+    assign continuous_lt = ((($clog2(4)) as cast_signed_8) <: 8'd1);
 }
 |}
 
@@ -578,10 +620,14 @@ let both_expected =
     lt1: output logic,
     lt2: output logic,
 ) {
+    var continuous_lt1: tri logic;
+    assign lt1 = continuous_lt1;
+    var continuous_lt2: tri logic;
+    assign lt2 = continuous_lt2;
     type cast_8 = logic<8>;
-    assign lt1 = (((u) as cast_8) <: 8'd1);
+    assign continuous_lt1 = (((u) as cast_8) <: 8'd1);
     type cast_signed_8 = signed logic<8>;
-    assign lt2 = (((s) as cast_signed_8) <: 8'sd1);
+    assign continuous_lt2 = (((s) as cast_signed_8) <: 8'sd1);
 }
 |}
 
@@ -635,8 +681,33 @@ let emitter_checks () =
   check_equal "reserved words get a _v suffix" words_expected (unit_text_of words_source);
   let gen = unit_text_of gen_source in
   check "generate for keeps its label" (has_line gen "    for i in 0..N :g_bits {");
-  check "generate if: the first arm gets a generated label" (has_line_starting gen "    if (N == 4) :gen_");
-  check "generate if: the else arm is unlabelled" (has_line gen "    } else {");
+  check "generate if keeps the first authored label" (has_line gen "    if (N == 4) :g_four {");
+  check "generate if keeps the else label" (has_line gen "    } else :g_other {");
+  let labelled_chain = unit_text_of {|module labelled_chain #(parameter int N = 1)
+      (input logic a, output logic y);
+      if (N == 1) begin : g_one
+        assign y = a;
+      end else if (N == 2) begin : g_two
+        assign y = ~a;
+      end else begin : g_wrapper
+        if (N == 3) begin : g_three
+          assign y = a;
+        end else begin : step
+          assign y = ~a;
+        end
+      end
+    endmodule|} in
+  check "generate else-if keeps its authored label"
+    (has_line labelled_chain "    } else if (N == 2) :g_two {");
+  check "generate else retains a named wrapper around a nested conditional"
+    (has_line labelled_chain "    } else :g_wrapper {"
+    && has_line labelled_chain "        if (N == 3) :g_three {");
+  check "reserved generate labels are renamed consistently"
+    (has_line labelled_chain "        } else :step_v {");
+  check "anonymous conditional generates still receive a stable label"
+    (has_line_starting (unit_text_of {|module anonymous(input logic a, output logic y);
+      if (1) assign y = a;
+    endmodule|}) "    if 1 :gen_");
   let gen_error = unit_text_of gen_error_source in
   check "$error in a generate block is embedded as SystemVerilog"
     (has_line gen_error "        embed (inline) sv{{{"
@@ -648,7 +719,7 @@ let emitter_checks () =
   check_equal "SystemVerilog keywords that Veryl also rejects get a _v suffix" svkw_expected
     (unit_text_of svkw_source);
   check_equal "Veryl keywords such as with and gen get a _v suffix"
-    "module m_words3 (\n    gen_v: input logic,\n    with_v: input logic,\n    y: output logic,\n) {\n    let union_v: logic = (gen_v | with_v);\n    assign y = union_v;\n}\n"
+    "module m_words3 (\n    gen_v: input logic,\n    with_v: input logic,\n    y: output logic,\n) {\n    var continuous_y: tri logic;\n    assign y = continuous_y;\n    let union_v: tri logic = (gen_v | with_v);\n    assign continuous_y = union_v;\n}\n"
     (unit_text_of
        {|module m_words3 (input logic gen, input logic with, output logic y);
   wire union = gen | with;
@@ -679,13 +750,114 @@ endmodule
     (file_text (emit [ ("a", typedef_source); ("b", typedef_user) ]) "m_td.veryl");
   check_equal "a bit-select of a signed vector is unsigned" bit_expected (unit_text_of bit_source);
   check_equal "an element of a signed unpacked array is signed" array_expected (unit_text_of array_source);
+  check_equal "wire arrays keep their unpacked dimensions, including initialized aliases"
+    "module wire_arrays (\n    d: input logic<(3 + 1)>,\n    y: output logic<(3 + 1)>,\n) {\n    var continuous_y: tri logic<(3 + 1)>;\n    assign y = continuous_y;\n    var elements: tri logic<(3 + 1)>[2];\n    assign elements[0] = d;\n    assign elements[1] = ~d;\n    let copied: tri logic<(3 + 1)>[2] = elements;\n    assign continuous_y = copied[1];\n}\n"
+    (unit_text_of {|module wire_arrays(input logic [3:0] d, output logic [3:0] y);
+      wire [3:0] elements [2];
+      assign elements[0] = d;
+      assign elements[1] = ~d;
+      wire [3:0] copied [2] = elements;
+      assign y = copied[1];
+    endmodule|});
+  let prefix_array = unit_text_of {|module prefix_array #(parameter int N = 3)
+      (input logic [3:0] d, input logic [1:0] index, output logic [3:0] y);
+      wire [3:0] prefix [N:0];
+      for (genvar i = 0; i <= N; i++) begin : g_row
+        assign prefix[i] = d ^ 4'(i);
+      end
+      assign y = prefix[index];
+    endmodule|} in
+  let multidimensional = unit_text_of {|module multidimensional(input logic d, output logic y);
+      wire rows [3:0][2];
+      assign rows[0][1] = d;
+      assign y = rows[0][1];
+    endmodule|} in
+  check "multidimensional arrays use a single Veryl dimension list"
+    (has_line multidimensional "    var rows: tri logic[(3 + 1), 2];");
+  check "descending zero-based ranges retain size and numeric element indices"
+    (has_line prefix_array "    var prefix: tri logic<(3 + 1)>[(N + 1)];"
+    && has_line prefix_array "        assign prefix[i] = (d ^ ((i) as cast_signed_4));"
+    && has_line prefix_array "    assign continuous_y = prefix[index];");
+  List.iter
+    (fun declaration ->
+      check_equal "ascending and nonzero-based ranges remain rejected"
+        "module prefix_array: only zero-based descending unpacked ranges are supported"
+        (error_of [("prefix_array", "module prefix_array(output logic y); "
+          ^ declaration ^ " assign y = 1'b0; endmodule")]))
+    [ "wire [3:0] prefix [0:3];";
+      "wire [3:0] prefix [1:3];";
+      "wire [3:0] prefix [3:1];" ];
+  List.iter
+    (fun use ->
+      check_equal "whole-array uses cannot silently reverse ranged array ordering"
+        "module prefix_array: ranged array prefix must be fully indexed; whole-array ordering is not supported"
+        (error_of [("prefix_array", "module prefix_array(output logic [3:0] y); "
+          ^ "wire [3:0] prefix [3:0]; wire [3:0] copied [4]; " ^ use ^ " endmodule")]))
+    [ "assign copied = prefix;"; "assign prefix = copied;";
+      "assign y = $bits(prefix);"; "unknown_child u (.data(prefix));" ];
+  check_equal "ranged initializers cannot silently reverse aggregate ordering"
+    "module prefix_array: ranged array prefix cannot have an initializer; whole-array ordering is not supported"
+    (error_of [("prefix_array", {|module prefix_array;
+      wire [3:0] other [4]; wire [3:0] prefix [3:0] = other;
+    endmodule|})]);
+  check_equal "selecting only part of a multidimensional ranged array is rejected"
+    "module prefix_array: ranged array prefix must be fully indexed; whole-array ordering is not supported"
+    (error_of [("prefix_array", {|module prefix_array;
+      wire [3:0] prefix [3:0][2]; wire [3:0] copied [2];
+      assign copied = prefix[0];
+    endmodule|})]);
+  let drivers = unit_text_of {|module drivers(input logic a, output logic [1:0] y);
+      logic [1:0] p;
+      logic [1:0] mixed;
+      bit [1:0] two_state;
+      assign p[0] = a;
+      assign p[1] = p[0];
+      assign mixed[0] = a;
+      always_comb mixed[1] = a;
+      assign two_state[0] = a;
+      assign two_state[1] = a;
+      assign y = p ^ mixed ^ two_state;
+    endmodule|} in
+  check "partial continuous assignments retain native net semantics"
+    (has_line drivers "    var p: tri logic<(1 + 1)>;");
+  check "procedural destinations are not converted to nets"
+    (has_line drivers "    var mixed: logic<(1 + 1)>;");
+  check "two-state bit declarations are not widened to four-state nets"
+    (has_line drivers "    var two_state: bit<(1 + 1)>;");
+  check "instance connections keep variable semantics for Veryl input-var ports"
+    (has_line (unit_text_of {|module connected(input logic a, output logic y);
+      wire [1:0] link;
+      assign link[0] = a; assign link[1] = ~a;
+      unknown_child u (.data(link[0]), .result(y));
+    endmodule|}) "    var link: logic<(1 + 1)>;");
+  check "partial output drivers do not produce invalid variable tri ports"
+    (has_line (unit_text_of {|module partial_port(input logic a, output logic [1:0] y);
+      assign y[0] = a; assign y[1] = ~a;
+    endmodule|}) "    y: output logic<(1 + 1)>,");
+  let bridged = unit_text_of {|module bridged(input logic [3:0] d, output logic [3:0] y,
+      output logic [3:0] y_);
+      wire continuous_y = d[0];
+      assign y[1:0] = d[1:0];
+      assign y[3:2] = {continuous_y, 1'bz};
+      assign y_ = ~d;
+    endmodule|} in
+  check "continuous bridge names avoid authored declarations"
+    (has_line bridged "    var continuous_y_: tri logic<(3 + 1)>;");
+  check "continuous bridge names avoid previously allocated bridges"
+    (has_line bridged "    var continuous_y__: tri logic<(3 + 1)>;"
+    && has_line bridged "    assign y_ = continuous_y__;"
+    && has_line bridged "    assign continuous_y__ = ~d;");
+  check "partial output drivers share one whole-variable bridge"
+    (has_line bridged "    assign y = continuous_y_;"
+    && has_line bridged "    assign continuous_y_[1:0] = d[1:0];"
+    && has_line bridged "    assign continuous_y_[3:2] = {continuous_y, 1'bz};");
   check_equal "$clog2 is signed" clog2_expected (unit_text_of clog2_source);
   check_equal "signed and unsigned aliases of one width are both declared, each before its first use" both_expected
     (unit_text_of both_source);
   let c7 = emit [ ("a", package_enum_source); ("b", package_enum_user) ] in
   check "an enum member of a package is qualified with its enum"
-    (has_line (file_text c7 "m_c7.veryl") "    assign y = c7_pkg::t_mode::BETA;"
-    && has_line (file_text c7 "m_c7.veryl") "    assign n = c7_pkg::NUM;");
+    (has_line (file_text c7 "m_c7.veryl") "    assign continuous_y = c7_pkg::t_mode::BETA;"
+    && has_line (file_text c7 "m_c7.veryl") "    assign continuous_n = c7_pkg::NUM;");
   check_equal "a $error argument that is a name is embedded as written" error_arg_expected
     (unit_text_of error_arg_source);
   let units =
@@ -730,7 +902,7 @@ endmodule
   logic a [0:3];
 endmodule
 |},
-        "module e5_m: an unpacked range is not supported" );
+        "module e5_m: only zero-based descending unpacked ranges are supported" );
       ( "a nonblocking assignment in always_comb is an error",
         {|module e6_m (input logic a, output logic y);
   always_comb y <= a;

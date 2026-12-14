@@ -10,54 +10,66 @@
 module etpu_dual #(
     param ACC_W: i32 = 32,
 ) (
-    clk: input clock,
-    rst_n: input logic,
-    start: input logic,
-    sel: input logic,
-    base_addr: input logic<(5 + 1)>,
-    stream_addr: input logic<(5 + 1)>,
-    stream_count: input logic<(5 + 1)>,
-    result_addr: input logic<(5 + 1)>,
-    busy: output logic,
-    done: output logic,
-    a_req_valid: output logic,
-    a_req_write: output logic,
-    a_req_addr: output logic<(5 + 1)>,
-    a_req_wdata: output logic<(15 + 1)>,
-    a_req_ready: input logic,
-    a_rsp_valid: input logic,
-    a_rsp_data: input logic<(15 + 1)>,
-    b_req_valid: output logic,
-    b_req_write: output logic,
-    b_req_addr: output logic<(5 + 1)>,
-    b_req_wdata: output logic<(15 + 1)>,
-    b_req_ready: input logic,
-    b_rsp_valid: input logic,
-    b_rsp_data: input logic<(15 + 1)>,
+    clk         : input  clock          ,
+    rst_n       : input  logic          ,
+    start       : input  logic          ,
+    sel         : input  logic          ,
+    base_addr   : input  logic<(5 + 1)> ,
+    stream_addr : input  logic<(5 + 1)> ,
+    stream_count: input  logic<(5 + 1)> ,
+    result_addr : input  logic<(5 + 1)> ,
+    busy        : output logic          ,
+    done        : output logic          ,
+    a_req_valid : output logic          ,
+    a_req_write : output logic          ,
+    a_req_addr  : output logic<(5 + 1)> ,
+    a_req_wdata : output logic<(15 + 1)>,
+    a_req_ready : input  logic          ,
+    a_rsp_valid : input  logic          ,
+    a_rsp_data  : input  logic<(15 + 1)>,
+    b_req_valid : output logic          ,
+    b_req_write : output logic          ,
+    b_req_addr  : output logic<(5 + 1)> ,
+    b_req_wdata : output logic<(15 + 1)>,
+    b_req_ready : input  logic          ,
+    b_rsp_valid : input  logic          ,
+    b_rsp_data  : input  logic<(15 + 1)>,
 ) {
-    var start_q: logic;
-    var accept: logic;
-    var a_start: logic;
-    var b_start: logic;
-    var a_busy: logic;
-    var b_busy: logic;
-    var a_done: logic;
-    var b_done: logic;
-    var a_op: logic<(1 + 1)>;
-    var b_op: logic<(1 + 1)>;
-    var a_op_data: logic<(15 + 1)>;
-    var b_op_data: logic<(15 + 1)>;
-    var op: logic<(1 + 1)>;
-    var op_data: logic<(15 + 1)>;
-    var out_valid: logic;
-    var out_data: logic<(31 + 1)>;
-    assign accept = (((start & ~start_q) & ~a_busy) & ~b_busy);
-    assign a_start = (accept & ~sel);
-    assign b_start = (accept & sel);
-    assign busy = (a_busy | b_busy);
-    assign done = (a_done | b_done);
-    assign op = (a_op | b_op);
-    assign op_data = (a_op_data | b_op_data);
+    var continuous_busy: tri logic;
+    assign busy = continuous_busy;
+    var continuous_done: tri logic;
+    assign done = continuous_done;
+    var start_q           : logic    ;
+    var accept            : tri logic;
+    var a_start           : logic    ;
+    var continuous_a_start: tri logic;
+    assign a_start = continuous_a_start;
+    var b_start           : logic    ;
+    var continuous_b_start: tri logic;
+    assign b_start = continuous_b_start;
+    var a_busy       : logic              ;
+    var b_busy       : logic              ;
+    var a_done       : logic              ;
+    var b_done       : logic              ;
+    var a_op         : logic    <(1 + 1)> ;
+    var b_op         : logic    <(1 + 1)> ;
+    var a_op_data    : logic    <(15 + 1)>;
+    var b_op_data    : logic    <(15 + 1)>;
+    var op           : logic    <(1 + 1)> ;
+    var continuous_op: tri logic<(1 + 1)> ;
+    assign op = continuous_op;
+    var op_data           : logic    <(15 + 1)>;
+    var continuous_op_data: tri logic<(15 + 1)>;
+    assign op_data = continuous_op_data;
+    var out_valid: logic          ;
+    var out_data : logic<(31 + 1)>;
+    assign accept             = (((start & ~start_q) & ~a_busy) & ~b_busy);
+    assign continuous_a_start = (accept & ~sel);
+    assign continuous_b_start = (accept & sel);
+    assign continuous_busy    = (a_busy | b_busy);
+    assign continuous_done    = (a_done | b_done);
+    assign continuous_op      = (a_op | b_op);
+    assign continuous_op_data = (a_op_data | b_op_data);
     always_ff (clk) {
         if !rst_n {
             start_q = 1'b0;
@@ -65,7 +77,58 @@ module etpu_dual #(
             start_q = start;
         }
     }
-    inst port_a: etpu_port (clk: clk, rst_n: rst_n, start: a_start, base_addr: base_addr, stream_addr: stream_addr, stream_count: stream_count, result_addr: result_addr, busy: a_busy, done: a_done, req_valid: a_req_valid, req_write: a_req_write, req_addr: a_req_addr, req_wdata: a_req_wdata, req_ready: a_req_ready, rsp_valid: a_rsp_valid, rsp_data: a_rsp_data, op: a_op, op_data: a_op_data, out_valid: out_valid, out_data: out_data);
-    inst port_b: etpu_port (clk: clk, rst_n: rst_n, start: b_start, base_addr: base_addr, stream_addr: stream_addr, stream_count: stream_count, result_addr: result_addr, busy: b_busy, done: b_done, req_valid: b_req_valid, req_write: b_req_write, req_addr: b_req_addr, req_wdata: b_req_wdata, req_ready: b_req_ready, rsp_valid: b_rsp_valid, rsp_data: b_rsp_data, op: b_op, op_data: b_op_data, out_valid: out_valid, out_data: out_data);
-    inst tpu: etpu #(ACC_W: ACC_W) (clk: clk, rst_n: rst_n, op: op, op_data: op_data, out_valid: out_valid, out_data: out_data);
+    inst port_a: etpu_port (
+        clk         : clk         ,
+        rst_n       : rst_n       ,
+        start       : a_start     ,
+        base_addr   : base_addr   ,
+        stream_addr : stream_addr ,
+        stream_count: stream_count,
+        result_addr : result_addr ,
+        busy        : a_busy      ,
+        done        : a_done      ,
+        req_valid   : a_req_valid ,
+        req_write   : a_req_write ,
+        req_addr    : a_req_addr  ,
+        req_wdata   : a_req_wdata ,
+        req_ready   : a_req_ready ,
+        rsp_valid   : a_rsp_valid ,
+        rsp_data    : a_rsp_data  ,
+        op          : a_op        ,
+        op_data     : a_op_data   ,
+        out_valid   : out_valid   ,
+        out_data    : out_data    ,
+    );
+    inst port_b: etpu_port (
+        clk         : clk         ,
+        rst_n       : rst_n       ,
+        start       : b_start     ,
+        base_addr   : base_addr   ,
+        stream_addr : stream_addr ,
+        stream_count: stream_count,
+        result_addr : result_addr ,
+        busy        : b_busy      ,
+        done        : b_done      ,
+        req_valid   : b_req_valid ,
+        req_write   : b_req_write ,
+        req_addr    : b_req_addr  ,
+        req_wdata   : b_req_wdata ,
+        req_ready   : b_req_ready ,
+        rsp_valid   : b_rsp_valid ,
+        rsp_data    : b_rsp_data  ,
+        op          : b_op        ,
+        op_data     : b_op_data   ,
+        out_valid   : out_valid   ,
+        out_data    : out_data    ,
+    );
+    inst tpu: etpu #(
+        ACC_W: ACC_W,
+    ) (
+        clk      : clk      ,
+        rst_n    : rst_n    ,
+        op       : op       ,
+        op_data  : op_data  ,
+        out_valid: out_valid,
+        out_data : out_data ,
+    );
 }

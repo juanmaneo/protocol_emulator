@@ -1,47 +1,74 @@
-# Spade memory co-simulation
+# Spade leaf co-simulation
 
-Runs the Spade leaf memories next to their SystemVerilog originals in Icarus Verilog and
-checks that every output matches.
+These checks compare supported Spade leaves with authored SystemVerilog, not a translated
+CPU or brick. Follow the [coding rules](../../coding_rules/README.md).
 
-## Run it
+## Prefix-output ALU
 
-From the repository root, with Spade 0.21, Icarus Verilog (`iverilog`, `vvp`) and OCaml/Dune:
+The current ALU exports `(f, group_g, group_p)`, not `(f, cout)`.
+`tb_alu_prefix.sv` checks all **4,096** function/operand/carry combinations against both
+production RTL and independent arithmetic/logic expectations. It also reconstructs the carry
+as `group_g | (group_p & cin)`. The Spade tuple is packed as `{f, group_g, group_p}`.
+
+With Spade 0.21, Icarus, Rust and OCaml/Dune installed, the public runner regenerates the
+ALU and executes this bench:
 
 ```sh
-scripts/test_spade_memory.sh
+scripts/test_spade_alu.sh
+# Equivalent:
+cargo xtask test-spade-alu
 ```
 
-To use a locally installed compiler, point `SPADE` at its executable:
+To compile the already-generated leaf directly, run in a disposable copy:
 
 ```sh
-SPADE=target/tools/bin/spade scripts/test_spade_memory.sh
+mkdir -p target/spade-prefix
+spade -o target/spade-prefix/pe_alu_slice.v spade/src/pe_alu_slice.spade
+sed 's/module pe_alu_slice (/module sv_pe_alu_slice (/' \
+  systemverilog/rtl/pe_alu_slice.sv > target/spade-prefix/pe_alu_slice_original.sv
+iverilog -g2012 -s tb_alu_prefix -o target/spade-prefix/alu.vvp \
+  systemverilog/tools/timeunit.sv systemverilog/rtl/pe_pkg.sv \
+  target/spade-prefix/pe_alu_slice_original.sv target/spade-prefix/pe_alu_slice.v \
+  spade/test/tb_alu_prefix.sv
+vvp target/spade-prefix/alu.vvp
 ```
 
-The script regenerates `spade/src/br_sram.spade` and
-`spade/src/pe_instruction_memory_bank.spade` from `systemverilog/rtl/` on every run. Edit the
-SystemVerilog, not those files. Generated Verilog, simulation binaries and logs go under
-`target/spade-memory/`.
+The run must exit zero, print standalone `PASS`, and contain no warnings/errors. The checked-in
+Spade source was regenerated from production RTL, not hand-edited. To regenerate it again,
+build the [transpiler](../../ocaml/transpiler/README.md) and pass `pe_pkg.sv` and
+`pe_alu_slice.sv` to its `spade` command.
 
-## What it checks
+`tb_alu.sv` is a symlink into `systemverilog/testbench/spade/`. That shared entrypoint now
+instantiates `tb_alu_prefix.sv`, so the public runner exercises the same exhaustive checks
+rather than an obsolete `cout` interface. The ALU and memory shell wrappers dispatch to
+their matching xtask commands.
 
-- **SRAM** (`tb_sram.sv`): random reads and writes, plus directed checks for reset values,
-  disabled writes, output hold and write-through.
-- **Instruction memory bank** (`tb_instruction_memory_bank.sv`): random accesses, plus directed
-  checks for unwritten words, same-address read and write, and asynchronous address changes.
+## Leaf memories
 
-Each bench runs at several memory sizes and with several random seeds. The sizes are built by
-changing only the parameter defaults of a copy of the RTL, so the same design logic is tested
-at each size.
+With Spade 0.21, Icarus (`iverilog`, `vvp`), Rust and OCaml/Dune installed:
 
-A run passes only when every simulation exits cleanly and prints its `PASS:` line. Any
-warning, error or failed assertion stops the run. The script prints
-`PASS: Spade memory suite` at the end.
+```sh
+cargo xtask test-spade-memory
+```
+
+Set `SPADE` to select a different compiler executable. The command regenerates
+`spade/src/br_sram.spade` and `spade/src/pe_instruction_memory_bank.spade` from
+`systemverilog/rtl/`; edit the SystemVerilog rather than generated files. It uses private
+scratch beneath `target/tmp/` for compiler and simulation artifacts.
+
+- **SRAM** (`tb_sram.sv`): random reads/writes, reset values, disabled writes, output hold
+  and write-through.
+- **Instruction bank** (`tb_instruction_memory_bank.sv`): random accesses, unwritten words,
+  same-address read/write and asynchronous address changes.
+
+The measured suite passes **21 seeded runs, 330,000 random cycles**, plus directed checks.
+Sizes are varied by changing parameter defaults in private RTL copies. Every simulation
+must exit cleanly and print its `PASS:` line; the suite ends with `PASS: Spade memory suite`.
 
 ## Limits
 
-- These are leaf memories. The Spade ALU is tested separately (`scripts/test_spade_alu.sh`).
-- The checks do not cover the CPU, the brick or the full hierarchy.
-- Control and address inputs are driven with known values only. Unknown (`X`/`Z`) controls
-  or addresses are not checked for equivalence.
-- The Spade transpiler supports a bounded subset of SystemVerilog. A construct outside it
-  fails during generation with an explicit error, not silently.
+These benches do not cover a Spade CPU, the instruction-memory hierarchy or the brick.
+Memory controls/addresses are known-valued; X/Z control equivalence is not established.
+The backend rejects unsupported constructs rather than approximating their semantics.
+See [the validation report](../../ocaml/transpiler/VALIDATION.md) for the full-CPU/full-brick
+translation probes and their concrete blockers.

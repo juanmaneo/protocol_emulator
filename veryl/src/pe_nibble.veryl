@@ -21,21 +21,21 @@ module pe_nibble #(
     param HAS_IMM: bit = 1'b1,
     param HAS_OPC: bit = 1'b1,
 ) (
-    clk: input clock,
+    clk  : input clock,
     rst_n: input logic,
-    run: input logic,
+    run  : input logic,
     // the core has not trapped
-    fn: input logic<(2 + 1)>,
-    src: input logic<(2 + 1)>,
-    reg_a: input logic<(2 + 1)>,
-    reg_b: input logic<(2 + 1)>,
-    ctl_reg: input logic<(2 + 1)>,
-    mem_rn: input logic<(2 + 1)>,
-    exmem_wb_v: input logic,
+    fn          : input logic<(2 + 1)>,
+    src         : input logic<(2 + 1)>,
+    reg_a       : input logic<(2 + 1)>,
+    reg_b       : input logic<(2 + 1)>,
+    ctl_reg     : input logic<(2 + 1)>,
+    mem_rn      : input logic<(2 + 1)>,
+    exmem_wb_v  : input logic         ,
     exmem_wb_reg: input logic<(2 + 1)>,
-    memwb_v: input logic,
-    memwb_reg: input logic<(2 + 1)>,
-    wb_sel: input logic<(2 + 1)>,
+    memwb_v     : input logic         ,
+    memwb_reg   : input logic<(2 + 1)>,
+    wb_sel      : input logic<(2 + 1)>,
     // pe_pkg::WB_*
     q_sel: input logic<(1 + 1)>,
     // pe_pkg::Q_*
@@ -43,43 +43,61 @@ module pe_nibble #(
     // this nibble's bits of the IN or LDI value
     mem_rsp: input logic<(3 + 1)>,
     // this nibble's bits of the load data
-    carry_in: input logic,
-    carry_out: output logic,
-    zero_in: input logic,
-    zero_out: output logic,
-    shl_in_f: input logic,
-    shl_in_q: input logic,
-    shl_out_f: output logic,
-    shl_out_q: output logic,
-    shr_in_f: input logic,
-    shr_in_q: input logic,
-    shr_out_f: output logic,
-    shr_out_q: output logic,
-    op_c: output logic<(3 + 1)>,
+    carry_in     : input  logic         ,
+    carry_group_g: output logic         ,
+    carry_group_p: output logic         ,
+    result_zero  : output logic         ,
+    shl_in_f     : input  logic         ,
+    shl_in_q     : input  logic         ,
+    shl_out_f    : output logic         ,
+    shl_out_q    : output logic         ,
+    shr_in_f     : input  logic         ,
+    shr_in_q     : input  logic         ,
+    shr_out_f    : output logic         ,
+    shr_out_q    : output logic         ,
+    op_c         : output logic<(3 + 1)>,
     // OUT register bits, forwarded
     op_m: output logic<(3 + 1)>,
     // store data bits (Rn), forwarded
     reg_view: output logic<pe_pkg::NUM_REGS, (3 + 1)>,
-    q_view: output logic<(3 + 1)>,
+    q_view  : output logic<(3 + 1)>                  ,
 ) {
-    var regs: logic<pe_pkg::NUM_REGS, (3 + 1)>;
-    var rf_wb: logic<pe_pkg::NUM_REGS, (3 + 1)>;
-    var q: logic<(3 + 1)>;
-    var q_next: logic<(3 + 1)>;
-    var exmem_wb_val: logic<(3 + 1)>;
-    var memwb_val: logic<(3 + 1)>;
-    var op_a: logic<(3 + 1)>;
-    var op_b: logic<(3 + 1)>;
-    var alu_r: logic<(3 + 1)>;
-    var alu_s: logic<(3 + 1)>;
-    var alu_f: logic<(3 + 1)>;
-    var wb_val: logic<(3 + 1)>;
+    var continuous_result_zero: tri logic;
+    assign result_zero = continuous_result_zero;
+    var continuous_shl_out_f: tri logic;
+    assign shl_out_f = continuous_shl_out_f;
+    var continuous_shl_out_q: tri logic;
+    assign shl_out_q = continuous_shl_out_q;
+    var continuous_shr_out_f: tri logic;
+    assign shr_out_f = continuous_shr_out_f;
+    var continuous_shr_out_q: tri logic;
+    assign shr_out_q = continuous_shr_out_q;
+    var continuous_op_c: tri logic<(3 + 1)>;
+    assign op_c = continuous_op_c;
+    var continuous_op_m: tri logic<(3 + 1)>;
+    assign op_m = continuous_op_m;
+    var continuous_reg_view: tri logic<pe_pkg::NUM_REGS, (3 + 1)>;
+    assign reg_view = continuous_reg_view;
+    var continuous_q_view: tri logic<(3 + 1)>;
+    assign q_view = continuous_q_view;
+    var regs        : logic    <pe_pkg::NUM_REGS, (3 + 1)>;
+    var rf_wb       : tri logic<pe_pkg::NUM_REGS, (3 + 1)>;
+    var q           : logic    <(3 + 1)>                  ;
+    var q_next      : logic    <(3 + 1)>                  ;
+    var exmem_wb_val: logic    <(3 + 1)>                  ;
+    var memwb_val   : logic    <(3 + 1)>                  ;
+    var op_a        : tri logic<(3 + 1)>                  ;
+    var op_b        : tri logic<(3 + 1)>                  ;
+    var alu_r       : logic    <(3 + 1)>                  ;
+    var alu_s       : logic    <(3 + 1)>                  ;
+    var alu_f       : logic    <(3 + 1)>                  ;
+    var wb_val      : logic    <(3 + 1)>                  ;
     // Shifted copies of the results, as whole vectors for the write-back and Q selects.
-    let wb_shr: logic<(3 + 1)> = {shr_in_f, alu_f[3:1]};
-    let wb_shl: logic<(3 + 1)> = {alu_f[2:0], shl_in_f};
-    let q_shr: logic<(3 + 1)> = {shr_in_q, q[3:1]};
-    let q_shl: logic<(3 + 1)> = {q[2:0], shl_in_q};
-    type cast_signed_3 = signed logic<3>;
+    let wb_shr       : tri logic   <(3 + 1)> = {shr_in_f, alu_f[3:1]};
+    let wb_shl       : tri logic   <(3 + 1)> = {alu_f[2:0], shl_in_f};
+    let q_shr        : tri logic   <(3 + 1)> = {shr_in_q, q[3:1]};
+    let q_shl        : tri logic   <(3 + 1)> = {q[2:0], shl_in_q};
+    type cast_signed_3 = signed logic<3>      ;
     // Constant register indices keep each register's write a plain enable.
     for r in 0..pe_pkg::NUM_REGS :g_reg {
         always_ff (clk) {
@@ -94,17 +112,17 @@ module pe_nibble #(
     for r in 0..pe_pkg::NUM_REGS :g_rf {
         assign rf_wb[r] = (if (memwb_v && (memwb_reg == ((r) as cast_signed_3))) ? memwb_val : regs[r]);
     }
-    assign op_a = (if (exmem_wb_v && (exmem_wb_reg == reg_a)) ? exmem_wb_val : rf_wb[reg_a]);
-    assign op_b = (if (exmem_wb_v && (exmem_wb_reg == reg_b)) ? exmem_wb_val : rf_wb[reg_b]);
-    assign op_m = (if (exmem_wb_v && (exmem_wb_reg == mem_rn)) ? exmem_wb_val : rf_wb[mem_rn]);
-    if HAS_OPC :gen_866 {
-        assign op_c = (if (exmem_wb_v && (exmem_wb_reg == ctl_reg)) ? exmem_wb_val : rf_wb[ctl_reg]);
-    } else {
-        let _unused: logic = &{1'b0, ctl_reg};
-        assign op_c = '0;
+    assign op_a            = (if (exmem_wb_v && (exmem_wb_reg == reg_a)) ? exmem_wb_val : rf_wb[reg_a]);
+    assign op_b            = (if (exmem_wb_v && (exmem_wb_reg == reg_b)) ? exmem_wb_val : rf_wb[reg_b]);
+    assign continuous_op_m = (if (exmem_wb_v && (exmem_wb_reg == mem_rn)) ? exmem_wb_val : rf_wb[mem_rn]);
+    if HAS_OPC :g_opc {
+        assign continuous_op_c = (if (exmem_wb_v && (exmem_wb_reg == ctl_reg)) ? exmem_wb_val : rf_wb[ctl_reg]);
+    } else :g_no_opc {
+        let _unused: tri logic = &{1'b0, ctl_reg};
+        assign continuous_op_c = '0;
     }
-    if !HAS_IMM :gen_868 {
-        let _unused: logic = &{1'b0, imm};
+    if !HAS_IMM :g_no_imm {
+        let _unused: tri logic = &{1'b0, imm};
     }
     always_comb {
         if (src == pe_pkg::SRC_AQ) {
@@ -124,12 +142,20 @@ module pe_nibble #(
             alu_s = op_a;
         }
     }
-    inst u_alu: pe_alu_slice (fn: fn, r: alu_r, s: alu_s, cin: carry_in, f: alu_f, cout: carry_out);
-    assign zero_out = (zero_in && (alu_f == '0));
-    assign shl_out_f = alu_f[3];
-    assign shl_out_q = q[3];
-    assign shr_out_f = alu_f[0];
-    assign shr_out_q = q[0];
+    inst u_alu: pe_alu_slice (
+        fn     : fn           ,
+        r      : alu_r        ,
+        s      : alu_s        ,
+        cin    : carry_in     ,
+        f      : alu_f        ,
+        group_g: carry_group_g,
+        group_p: carry_group_p,
+    );
+    assign continuous_result_zero = (alu_f == '0);
+    assign continuous_shl_out_f   = alu_f[3];
+    assign continuous_shl_out_q   = q[3];
+    assign continuous_shr_out_f   = alu_f[0];
+    assign continuous_shr_out_q   = q[0];
     always_comb {
         if (wb_sel == pe_pkg::WB_ALU) {
             wb_val = alu_f;
@@ -168,9 +194,9 @@ module pe_nibble #(
     always_ff (clk) {
         if run {
             exmem_wb_val = wb_val;
-            memwb_val = exmem_wb_val;
+            memwb_val    = exmem_wb_val;
         }
     }
-    assign reg_view = regs;
-    assign q_view = q;
+    assign continuous_reg_view = regs;
+    assign continuous_q_view   = q;
 }
