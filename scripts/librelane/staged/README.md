@@ -13,7 +13,122 @@ These are **separate diagnostic structural copies**, not replacements for produc
 - `tb_br_stage.sv` runs instructions on the actual CPU. No forced internal nets,
   substitute CPU, bypassed cache, fake responding memory or SRAM-size reduction.
 
-## Physical workflow
+## Current single-brick U flow
+
+The current production `br_brick` target is separate from the historical diagnostic
+copies below. `physical_config.py` uses one SRAM, four paired-nibble U fences,
+shared CPU control, one four-LUT eFPGA, one eTPU and a reserved perimeter corridor.
+The 20 µm horizontal PDN pitch lands on the SRAM's short upper `VDDARRAY!` pins;
+50 µm missed them at the fixed origin. Both SRAM supplies remain connected to VPWR.
+Run f passed PDN, then stopped before legalization because post-GPL repair filled
+the shared strip to 91.15%, above the unchanged 85% limit. Run g's first expansion
+passed legal placement, then exposed unclassified CTS inverter dummy loads and
+further clock-helper growth. The current strip uses measured unused space only:
+`(410,30)–(650,680)` µm, preserving a 10 µm west gap and all independent block
+footprints, U channels, corridor and SRAM halo. Clock-only dummy loads are checked
+and counted, not exempted. Detached run h **passed legal placement and CTS**:
+shared measured 84.7461%, leaving only 393.09 µm² below the 85% guard. Run i's
+post-CTS repair stopped on an unrecognized inserted IHP delay gate, before
+capacity or legalization. The narrow fix checks connected, distinct signal
+input/output nets on exactly the PDK's `holdN`/`dlygate4sd[123]_1` cells; all
+remain charged to shared. A real diagnostic replay found 2,571 delay cells and
+**174,724.9056 µm²** of shared logic, rejected at **112.8561%** occupancy by the
+unchanged production gate. Even the largest rectangular strip preserving the
+other footprints and channels is short **35,183.0304 µm² at 85%**. That upper
+bound removes the west gap and is not selected or routing-qualified; the current
+10 µm west gap is retained. No further enlargement or helper redistribution was
+made. This bounds the current single-strip layout, not every possible floorplan.
+Detached confirmation k exited **1**, not OOM, at the same capacity gate,
+before detailed placement, with no accepted repair state or saved ODB. See
+[current run evidence](RESULTS.md) for the exact h configuration and the raw,
+**unaccepted** j repair database; h remains the latest accepted physical state.
+
+[Read-only hold diagnosis](RESULTS.md#hold-repair-root-cause-investigation-read-only)
+finds internal timing demand, not external-interface hold repair: 2,263 fast
+negative endpoints versus 84 typical. Blanket 0.25 ns hold uncertainty drives
+most broad standard-cell demand, while true SRAM hold/skew remains even without
+that term in an arithmetic sensitivity check. Charging every delay helper to
+shared further concentrates area, but redistributing non-shared-serving delays
+alone still exceeds the 85% shared allowance. No SDC, margin, helper ownership,
+footprint or guard was changed. Positive external min-path slacks validate only
+the current generic budgets, not ULPI or board timing.
+
+Generate only, from the repository root:
+
+```sh
+python3 -B -m scripts.librelane.staged.physical_config all --pdk-root target/pdk \
+  --output-root target/physical-brick-delay-20261214
+# After further input changes, preserve this output and select a NEW target directory.
+```
+
+The four variants are `standalone`, `low-end`, `high-end`, and `middle`. Configs,
+Tcl wrappers, copied hooks and manifests are immutable: different existing output
+is rejected, never overwritten. `--output-root` must stay below repository `target/`.
+The default remains `target/physical-brick`. Neither generation nor tests launch P&R.
+
+Use the custom factory inside the LibreLane runtime, **not plain Classic**:
+
+```python
+from scripts.librelane.staged import physical_config
+
+flow = physical_config.physical_flow_class()(
+    "target/physical-brick-delay-20261214/middle/config.json",
+    pdk_root="/home/neo/dev/protocol_emulator/target/pdk",
+)
+flow.start(tag="new-unique-tag", to="OpenROAD.CTS")
+```
+
+Launch that process with detached `docker run -d`/Podman, persistent log redirection,
+explicit installed tool paths, and no container timeout. The inspected local image
+and exact confirmation command are recorded in
+`target/physical-audit/shared-budget/launch-k.txt`; its entry point is
+`continue-delay.py`, launch inspection is `launch-k-inspect.json`, and persistent
+log is `middle-k.log` in that directory. This continuation checks all four fresh
+manifests/schemas and that only `physical.tcl` changed from h before loading the
+accepted pre-repair state. The [results](RESULTS.md#fresh-configuration-and-detached-confirmation-k)
+record k's completed status: exit **1** at **12:18:06.962495487 UTC**, with no
+accepted continuation state or ODB (`k-final-evidence.json` and
+`k-final-inspect.json`).
+Old h manifests are now stale against the modified
+hook; do not use them to launch new work. Run h's historical accepted CTS
+states/report hashes and exit remain in `h-final-evidence.json` /
+`h-final-inspect.json`; `audit-h.log` records the separate read-only geometry and
+SRAM supply audit. The raw repair capture and unchanged-gate rejection are
+hashed in `delay-capacity-evidence.json`. Run g's exit and accepted placement
+states remain in `target/physical-audit/shared-budget/g-final-evidence.json`.
+Run f's final inspection and failure snapshot remain `attempt-f-final-inspect.json`
+and `run-f-final-evidence.json` under `target/physical-audit/pdn-fix/`.
+The recorded container name, output log and run tag already exist: preserve them,
+and use new names/paths for any future launch. The 12:20:08 UTC snapshot found
+all live manifest inputs equal to k's and only the physical hook different from
+h's; the final 12:22:30 UTC recheck found the same, with all four current
+manifests verified. This is not validation of future RTL edits. Run identities
+and hashes are in `target/physical-audit/hold-diagnosis/source-snapshot.json`
+and `source-snapshot-final.json`.
+Do not use a failed tag lookup as proof that an immutable image is unavailable.
+The factory checks input hashes, gates fresh aggregate/VPWR/VGND counters immediately
+after PDN, and preserves pre/post-placement and CTS ownership/outline/legalization
+gates. No metrics are invented for runs stopped before PDN. This is characterization
+of logical top ports, **not a legal Tiny Tapeout pin map or signoff**.
+
+```sh
+python3 -B -m unittest scripts.librelane.staged.test_physical_config
+```
+
+Current checks pass: **52 targeted tests**, **118 static Tcl checks per cascade
+variant**, and full staged discovery **128 tests / 115 pass / 13 optional-tool
+skips**. Static tests exercise the real inventory/capacity entry points with
+fake OpenDB objects; they are not placement or power evidence. Compilation,
+Ruff format/check and strict mypy pass for the two physical Python modules.
+Logs are `{tests,full-tests,format,lint,types,tcl}-delay.log` under
+`target/physical-audit/shared-budget/`; the final recheck is
+`{tests,full-tests,compile,format,lint,types,tcl}-final.log` with the same counts
+and all four current manifests verified. The real OpenROAD capacity audit is
+separate: its exit 0 means the expected **capacity rejection** was observed,
+not that repair, placement, power or timing passed. No accepted post-CTS repair,
+routed fit or signoff is claimed.
+
+## Legacy diagnostic physical workflow
 
 The diagnostic build order is `cpu` → `bridge` → `etpu` → `full`. Generate configs, then
 run each stage separately and inspect its receipt before advancing:

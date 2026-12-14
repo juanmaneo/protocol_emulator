@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Sourced AFTER LibreLane's built-in OpenROAD floorplan, before final write_views.
 # regions.tcl supplies stage-specific masks/boxes. These are standard-cell FENCE
-# regions, not macro outlines; CPU U-shaped placement remains future work.
+# regions for the LEGACY four-bridge capacity experiment, not macro outlines.
+# Current one-SRAM/U constraints live in physical.tcl; never qualify the current
+# architecture from a successful call to staged::apply.
 namespace eval staged {
     proc normalized {name} {
         return [string map [list \\ "" . /] $name]
@@ -126,6 +128,7 @@ namespace eval staged {
     }
 
     proc apply {} {
+        puts "STAGED_LEGACY_LAYOUT_ONLY: rectangular CPU, four-bridge diagnostic; not architecture qualification"
         set block [ord::get_db_block]
         set dbu [$block getDbUnitsPerMicron]
         set core [rect_list [$block getCoreArea]]

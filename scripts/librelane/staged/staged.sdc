@@ -1,6 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-# Timing constraints for br_brick (PnR and signoff).
-# Single 96 MHz clock; I/O budgets are 20 % of the period on each side.
+# Single-clock characterization constraints (legacy br_stage or br_brick).
+# 10.4 ns clock; I/O budgets are 20 % of the period on each side.
+# NOT an external-PHY ULPI interface constraint: no 60 MHz source clock,
+# PHY min/max input/output timing, bus turnaround or CDC is modeled here.
+# Do not add a fictitious ULPI clock on a data pin or false-path live brick links.
 
 set clk_period 10.4
 set io_delay [expr {$clk_period * 0.2}]

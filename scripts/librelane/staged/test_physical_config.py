@@ -1,0 +1,853 @@
+# SPDX-License-Identifier: Apache-2.0
+"""Exercise the public physical generator and flow without P&R tools."""
+
+from __future__ import annotations
+
+import contextlib
+import copy
+import importlib
+import io
+import json
+import shutil
+import tempfile
+import types
+import unittest
+from collections.abc import Mapping
+from dataclasses import dataclass
+from pathlib import Path
+from typing import ClassVar, cast
+from unittest import mock
+
+from scripts.librelane.staged import configure, physical_config
+
+
+@dataclass(frozen=True, slots=True)
+class State:
+    """Represent the metric boundary of the external flow library."""
+
+    metrics: Mapping[str, object]
+
+
+@dataclass
+class ToolStep:
+    """Fake the external tool, not production flow gates."""
+
+    config: dict[str, object]
+    step_dir: str
+    updates: dict[str, object]
+    id: ClassVar[str] = "external"
+    calls: int = 0
+
+    def get_script_path(self) -> str:
+        """Supply a tool script path without launching it."""
+        return str(self.config.get("SCRIPT", "/tools/original.tcl"))
+
+    def run(
+        self, state_in: State, **kwargs: object
+    ) -> tuple[dict[str, str], dict[str, object]]:
+        """Record a tool invocation and return its measured updates."""
+        del state_in, kwargs
+        self.calls += 1
+        return {}, self.updates
+
+
+class PhysicalFixture(unittest.TestCase):
+    """Provide isolated lightweight input trees."""
+
+    def setUp(self) -> None:
+        """Copy source contracts and create tiny PDK fixtures."""
+        self.temporary = tempfile.TemporaryDirectory(prefix="physical space ")
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.staged = self.root / "scripts/librelane/staged"
+        self.staged.mkdir(parents=True)
+        for name in (
+            "plan.json",
+            "physical.tcl",
+            "floorplan.tcl",
+            "staged.sdc",
+        ):
+            shutil.copyfile(configure.HERE / name, self.staged / name)
+        self.plan = configure.load_plan(self.staged / "plan.json")
+        self.pdk = self.root / "target/pdk"
+        config, _ = configure.make_config(
+            root=self.root, pdk_root=self.pdk, stage="bridge", plan=self.plan
+        )
+        paths = configure.configured_input_files(config)
+        paths += [
+            self.root / "systemverilog/rtl" / name
+            for name in self.plan["physical_target"]["sources"]
+        ]
+        for path in paths:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                path.write_text("fixture\n", encoding="utf-8")
+        self.lef = Path(config["MACROS"][configure.SRAM]["lef"][0])
+        self.lef.write_text("SIZE 236.8 BY 64.36 ;\n", encoding="utf-8")
+        stdcell = (
+            self.pdk
+            / self.plan["pdk"]
+            / "libs.ref"
+            / self.plan["std_cell_library"]
+        )
+        stdcell.mkdir(parents=True)
+        (stdcell / "cells.lib").write_text("fixture", encoding="utf-8")
+
+    def generate(self) -> Path:
+        """Generate the middle variant through the public API."""
+        return physical_config.generate(
+            physical_config.Variant.MIDDLE, root=self.root, pdk_root=self.pdk
+        )
+
+    def save_plan(self) -> None:
+        """Persist a test input, never patch the production loader."""
+        (self.staged / "plan.json").write_text(
+            json.dumps(self.plan), encoding="utf-8"
+        )
+
+
+class PhysicalConfigTests(PhysicalFixture):
+    """Check generated sources, views and failure paths."""
+
+    def test_all_variants_have_exact_parameters(self) -> None:
+        """Each endpoint is a separate elaboration, not an alias."""
+        observed = set()
+        for variant in physical_config.Variant:
+            path = physical_config.generate(
+                variant, root=self.root, pdk_root=self.pdk
+            )
+            config = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                config["SYNTH_PARAMETERS"],
+                list(variant.parameters),
+                "cascade flags must follow the selected variant",
+            )
+            observed.add(tuple(config["SYNTH_PARAMETERS"][:2]))
+        self.assertEqual(len(observed), len(physical_config.Variant))
+
+    def test_actual_single_brick_config(self) -> None:
+        """Exclude legacy hardware and FPGA SRAM from the config."""
+        config = json.loads(self.generate().read_text(encoding="utf-8"))
+        self.assertEqual(config["DESIGN_NAME"], "br_brick")
+        self.assertEqual(config["meta"]["flow"], "PhysicalClassic")
+        self.assertEqual(config["SYNTH_HIERARCHY_MODE"], "deferred_flatten")
+        self.assertEqual(config["CLOCK_PERIOD"], 10.4)
+        self.assertEqual(list(config["MACROS"]), [configure.SRAM])
+        self.assertEqual(
+            len(config["MACROS"][configure.SRAM]["lib"]),
+            3,
+            "all timing corners must be present",
+        )
+        self.assertEqual(
+            config["MACROS"][configure.SRAM]["instances"],
+            {
+                "data_sram.u_macro": {
+                    "location": [60.48, 80.64],
+                    "orientation": "N",
+                }
+            },
+        )
+        self.assertEqual(
+            config["PDN_MACRO_CONNECTIONS"],
+            self.plan["physical_target"]["pdn_macro_connections"],
+        )
+        self.assertNotIn("SYNTH_DEFINES", config)
+        self.assertEqual(
+            [Path(name).name for name in config["VERILOG_FILES"]],
+            self.plan["physical_target"]["sources"],
+        )
+
+
+class PhysicalGridOutputTests(PhysicalFixture):
+    """Check the array-supply fix and separate output selection."""
+
+    def test_all_variants_connect_short_array_supply_pins(self) -> None:
+        """Override 50 um straps without weakening PDN gates."""
+        for variant in physical_config.Variant:
+            path = physical_config.generate(
+                variant, root=self.root, pdk_root=self.pdk
+            )
+            config = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                config["PDN_HPITCH"],
+                20,
+                "short SRAM array pins need the characterized strap pitch",
+            )
+            self.assertTrue(config["ERROR_ON_PDN_VIOLATIONS"])
+
+    def test_unsafe_pdn_pitch_rejected(self) -> None:
+        """Reject the disconnected grid pitch and missing fix."""
+        for pitch in (None, 0, 50, "20", True):
+            with self.subTest(pitch=pitch):
+                self.plan["physical_target"]["pdn_hpitch_um"] = pitch
+                self.save_plan()
+                with self.assertRaisesRegex(
+                    physical_config.PhysicalConfigError, "PDN pitch"
+                ):
+                    self.generate()
+
+    def test_separate_output_root_preserves_previous_generation(self) -> None:
+        """A new output parent preserves the old config and runs."""
+        previous = self.generate()
+        before = previous.read_bytes()
+        path = physical_config.generate(
+            physical_config.Variant.MIDDLE,
+            root=self.root,
+            pdk_root=self.pdk,
+            output_root=Path("target/physical-brick-pdn20"),
+        )
+        self.assertEqual(previous.read_bytes(), before)
+        self.assertEqual(
+            path,
+            self.root / "target/physical-brick-pdn20/middle/config.json",
+        )
+        physical_config.verify_inputs(path)
+        wrapper = (path.parent / "floorplan-wrapper.tcl").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn(str(path.parent / "plan.tcl"), wrapper)
+
+    def test_external_output_root_rejected(self) -> None:
+        """Output roots cannot escape the target directory."""
+        for output in (self.root.parent, Path("../outside"), Path("scripts")):
+            with (
+                self.subTest(output=output),
+                self.assertRaisesRegex(
+                    physical_config.PhysicalConfigError, "output escapes"
+                ),
+            ):
+                physical_config.generate(
+                    physical_config.Variant.MIDDLE,
+                    root=self.root,
+                    pdk_root=self.pdk,
+                    output_root=output,
+                )
+
+
+class PhysicalBudgetTests(PhysicalFixture):
+    """Keep shared expansion separate from other budgets."""
+
+    def test_shared_expansion_is_serialized_for_every_variant(self) -> None:
+        """Every cascade uses the same expanded shared-control fence."""
+        for variant in physical_config.Variant:
+            target = physical_config.load_target(self.root, variant)
+            regions = cast(
+                "dict[str, dict[str, physical_config.Json]]",
+                target.plan["regions"],
+            )
+            self.assertEqual(
+                regions["shared"]["rect"],
+                [410, 30, 650, 680],
+                "shared rows must cover the characterized CTS budget",
+            )
+
+    def test_other_footprints_are_preserved(self) -> None:
+        """Do not borrow independent block footprints."""
+        target = physical_config.load_target(
+            self.root, physical_config.Variant.MIDDLE
+        )
+        regions = cast(
+            "dict[str, dict[str, physical_config.Json]]",
+            target.plan["regions"],
+        )
+        expected = {
+            "tiny0": [690, 390, 960, 670],
+            "tiny1": [1000, 390, 1270, 670],
+            "tiny2": [1000, 40, 1270, 320],
+            "tiny3": [690, 40, 960, 320],
+            "efpga": [30, 390, 400, 670],
+            "sram": [30, 40, 400, 340],
+            "etpu": [1310, 40, 1694, 670],
+        }
+        self.assertEqual(
+            {name: regions[name]["rect"] for name in expected},
+            expected,
+            "only the shared-control footprint may grow",
+        )
+
+    def test_expansion_preserves_safety_reservations(self) -> None:
+        """Preserve the guard and reserved clearances."""
+        target = physical_config.load_target(
+            self.root, physical_config.Variant.MIDDLE
+        )
+        expected = {
+            "die": [0, 0, 1724.16, 710.64],
+            "max_region_utilization": 0.85,
+            "corridor_um": 24,
+            "channels": [
+                [960, 40, 1000, 670],
+                [690, 320, 1270, 390],
+                [650, 40, 690, 670],
+            ],
+            "sram_halo_um": 10,
+            "sram_origin": [60.48, 80.64],
+        }
+        self.assertEqual(
+            {name: target.plan[name] for name in expected},
+            expected,
+            "repair headroom must not come from weaker safety reservations",
+        )
+
+
+class PhysicalInputTests(PhysicalFixture):
+    """Check immutable inputs, manifests and unsafe paths."""
+
+    def test_manifest_and_wrappers_are_verified(self) -> None:
+        """Plan, helpers, config and input views are fingerprinted."""
+        config = self.generate()
+        physical_config.verify_inputs(config)
+        manifest = json.loads(
+            (config.parent / "manifest.json").read_text(encoding="utf-8")
+        )
+        self.assertIn(
+            str(self.staged / "plan.json"), manifest["source_sha256"]
+        )
+        self.assertIn(
+            str(self.staged / "physical.tcl"), manifest["source_sha256"]
+        )
+        self.assertIn(
+            str(self.staged / "floorplan.tcl"), manifest["source_sha256"]
+        )
+        self.assertIn("floorplan-wrapper.tcl", manifest["generated_sha256"])
+        wrapper = (config.parent / "floorplan-wrapper.tcl").read_text(
+            encoding="utf-8"
+        )
+        self.assertIn("physical::apply $::physical_plan", wrapper)
+        self.assertIn(
+            "source $::env(SCRIPTS_DIR)/openroad/floorplan.tcl", wrapper
+        )
+
+    def test_idempotent_generation(self) -> None:
+        """Reuse identical generation without altering its files."""
+        path = self.generate()
+        before = path.stat().st_mtime_ns
+        self.assertEqual(self.generate(), path)
+        self.assertEqual(path.stat().st_mtime_ns, before)
+
+    def test_differing_output_is_preserved(self) -> None:
+        """Preserve differing existing configurations."""
+        path = self.generate()
+        path.write_text("existing user output", encoding="utf-8")
+        with self.assertRaises(configure.StageOutputExistsError):
+            self.generate()
+        self.assertEqual(
+            path.read_text(encoding="utf-8"), "existing user output"
+        )
+
+    def test_missing_pdk(self) -> None:
+        """An absent PDK fails before outputs are written."""
+        with self.assertRaises(FileNotFoundError):
+            physical_config.generate(
+                physical_config.Variant.MIDDLE,
+                root=self.root,
+                pdk_root=self.root / "absent",
+            )
+
+    def test_missing_source(self) -> None:
+        """Require all physical sources, not just the top module."""
+        (self.root / "systemverilog/rtl/br_cpu_sram_client.sv").rename(
+            self.root / "saved-source.sv"
+        )
+        with self.assertRaises(FileNotFoundError):
+            self.generate()
+
+    def test_missing_macro_view(self) -> None:
+        """A missing SRAM LEF is not treated as optional."""
+        self.lef.rename(self.root / "saved.lef")
+        with self.assertRaises(configure.StageConfigError):
+            self.generate()
+
+    def test_incorrect_macro_size(self) -> None:
+        """Reject a rotated or substituted macro outline."""
+        self.lef.write_text("SIZE 64.36 BY 236.8 ;", encoding="utf-8")
+        with self.assertRaisesRegex(
+            physical_config.PhysicalConfigError, "views"
+        ):
+            self.generate()
+
+    def test_both_supplies_required(self) -> None:
+        """The array power connection cannot be silently omitted."""
+        self.plan["physical_target"]["pdn_macro_connections"].pop()
+        self.save_plan()
+        with self.assertRaisesRegex(
+            physical_config.PhysicalConfigError, "both"
+        ):
+            self.generate()
+
+    def test_source_escape_rejected(self) -> None:
+        """Reject absolute and parent-traversal source paths."""
+        for bad in ("../outside.sv", str(self.root / "outside.sv")):
+            with self.subTest(path=bad):
+                self.plan["physical_target"]["sources"][0] = bad
+                self.save_plan()
+                with self.assertRaisesRegex(
+                    physical_config.PhysicalConfigError, "unsafe input"
+                ):
+                    self.generate()
+
+    def test_source_symlink_escape_rejected(self) -> None:
+        """Check symlinks before trusting the source root."""
+        source = self.root / "systemverilog/rtl/pe_pkg.sv"
+        saved = self.root / "outside.sv"
+        source.rename(saved)
+        source.symlink_to(saved)
+        with self.assertRaisesRegex(
+            physical_config.PhysicalConfigError, "escapes"
+        ):
+            self.generate()
+
+    def test_output_symlink_escape_rejected(self) -> None:
+        """Never write through a redirected output tree."""
+        (self.root / "target/physical-brick").symlink_to(self.root)
+        with self.assertRaisesRegex(
+            physical_config.PhysicalConfigError, "escapes"
+        ):
+            self.generate()
+
+    def test_legacy_and_duplicate_sources_rejected(self) -> None:
+        """Reject caches and repeated source definitions."""
+        original = copy.deepcopy(self.plan)
+        for name in ("br_cache.sv", "br_brick.sv"):
+            self.plan = copy.deepcopy(original)
+            self.plan["physical_target"]["sources"].append(name)
+            self.save_plan()
+            with self.assertRaises(physical_config.PhysicalConfigError):
+                self.generate()
+
+    def test_invalid_plan_shapes(self) -> None:
+        """Malformed plans fail with a configuration error."""
+        original = copy.deepcopy(self.plan)
+        for key, value in (
+            ("top", "br_stage"),
+            ("sources", 0),
+            ("regions", []),
+        ):
+            with self.subTest(field=key):
+                self.plan = copy.deepcopy(original)
+                self.plan["physical_target"][key] = value
+                self.save_plan()
+                with self.assertRaises(physical_config.PhysicalConfigError):
+                    self.generate()
+
+    def test_overlapping_regions_rejected(self) -> None:
+        """An invalid placement cannot become a generated contract."""
+        regions = self.plan["physical_target"]["regions"]
+        regions["tiny1"]["rect"] = regions["tiny0"]["rect"]
+        self.save_plan()
+        with self.assertRaisesRegex(
+            physical_config.PhysicalConfigError, "region"
+        ):
+            self.generate()
+
+    def test_stale_input_and_hook_rejected(self) -> None:
+        """Reject changed inputs under an old manifest."""
+        path = self.generate()
+        hook = path.parent / "hooks/physical.tcl"
+        hook.write_text("changed", encoding="utf-8")
+        with self.assertRaisesRegex(
+            physical_config.PhysicalConfigError, "stale"
+        ):
+            physical_config.verify_inputs(path)
+
+    def test_unlisted_config_rejected(self) -> None:
+        """Never load a different config beside a valid manifest."""
+        path = self.generate()
+        other = path.with_name("other.json")
+        other.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+        with self.assertRaisesRegex(
+            physical_config.PhysicalConfigError, "not the generated"
+        ):
+            physical_config.verify_inputs(other)
+
+    def test_missing_config_hash_rejected(self) -> None:
+        """Require the loaded config itself to have a fingerprint."""
+        path = self.generate()
+        manifest_path = path.with_name("manifest.json")
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        del manifest["generated_sha256"]["config.json"]
+        manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+        with self.assertRaisesRegex(
+            physical_config.PhysicalConfigError, "does not hash"
+        ):
+            physical_config.verify_inputs(path)
+
+    def test_stale_source_rejected(self) -> None:
+        """Copied hooks do not hide subsequent RTL edits."""
+        path = self.generate()
+        source = self.root / "systemverilog/rtl/br_brick.sv"
+        source.write_text("changed", encoding="utf-8")
+        with self.assertRaisesRegex(
+            physical_config.PhysicalConfigError, "stale"
+        ):
+            physical_config.verify_inputs(path)
+
+
+class PhysicalContractTests(PhysicalFixture):
+    """Check serialized Tcl and CLI boundaries."""
+
+    def test_tcl_round_trip_and_static_contract(self) -> None:
+        """Execute all static checks on each serialized variant."""
+        try:
+            tkinter = importlib.import_module("tkinter")
+        except ImportError as error:
+            self.skipTest(str(error))
+        for variant in physical_config.Variant:
+            path = physical_config.generate(
+                variant, root=self.root, pdk_root=self.pdk
+            )
+            interp = tkinter.Tcl()
+            interp.call("source", str(path.parent / "plan.tcl"))
+            interp.call("source", str(configure.HERE / "tb_physical.tcl"))
+            self.assertGreaterEqual(int(interp.getvar("checks")), 80)
+
+    def test_tcl_escaping(self) -> None:
+        """Tcl commands inside a data atom are not executed."""
+        self.assertEqual(
+            physical_config.tcl_value("[error injected]; $bad"),
+            "{[error injected]; $bad}",
+        )
+        for bad in ("bad}", "bad\\", "bad\n", float("nan"), None, True):
+            with self.subTest(value=bad), self.assertRaises(ValueError):
+                physical_config.tcl_value(bad)
+
+    def test_wrapper_boundaries(self) -> None:
+        """CTS gates surround the real script and every legalizer."""
+        wrapper = physical_config.wrapper_text(
+            self.root, "OpenROAD.CTS", "/tools/cts.tcl"
+        )
+        self.assertLess(
+            wrapper.index("physical::require_zero_pdn"),
+            wrapper.index("source {/tools/cts.tcl}"),
+        )
+        self.assertEqual(wrapper.count("physical::audit_outlines"), 2)
+        self.assertIn("physical::require_zero_placement", wrapper)
+        self.assertIn("-use_diamond_legalizer", wrapper)
+        self.assertLess(
+            wrapper.index("physical::repair"),
+            wrapper.index("physical_original_placement -use_diamond"),
+        )
+
+    def test_stock_io_reload_keeps_pre_cts_hook(self) -> None:
+        """Re-sourcing io.tcl must not bypass the before-CTS audit."""
+        try:
+            tkinter = importlib.import_module("tkinter")
+        except ImportError as error:
+            self.skipTest(str(error))
+        output = self.root / "wrapper"
+        hooks = output / "hooks"
+        common = output / "tools/openroad/common"
+        hooks.mkdir(parents=True)
+        common.mkdir(parents=True)
+        (output / "plan.tcl").write_text(
+            "set ::physical_plan {}\n", encoding="utf-8"
+        )
+        (output / "current-metrics.tcl").write_text(
+            "set ::physical_metrics {}\n", encoding="utf-8"
+        )
+        (hooks / "physical.tcl").write_text(
+            "namespace eval physical {\n"
+            "proc validate {args} {}\n"
+            "proc require_zero_pdn {args} {lappend ::events pdn}\n"
+            "proc require_zero_placement {args} {lappend ::events placement}\n"
+            "proc repair {args} {lappend ::events repair}\n"
+            "proc audit_outlines {args} {lappend ::events audit}\n}\n"
+            "proc detailed_placement {args} {lappend ::events legalize}\n"
+            "proc check_placement {args} {lappend ::events check}\n"
+            "proc write_views {} {lappend ::events write}\n",
+            encoding="utf-8",
+        )
+        (common / "io.tcl").write_text(
+            "proc read_current_odb {} {lappend ::events read}\n",
+            encoding="utf-8",
+        )
+        original = output / "cts.tcl"
+        original.write_text(
+            "source $::env(SCRIPTS_DIR)/openroad/common/io.tcl\n"
+            "source $::env(SCRIPTS_DIR)/openroad/common/io.tcl\n"
+            "read_current_odb\ndetailed_placement\n",
+            encoding="utf-8",
+        )
+        interp = tkinter.Tcl()
+        interp.setvar("env(SCRIPTS_DIR)", str(output / "tools"))
+        interp.setvar("events", ())
+        interp.eval(
+            physical_config.wrapper_text(output, "OpenROAD.CTS", str(original))
+        )
+        self.assertEqual(
+            interp.splitlist(interp.getvar("events")),
+            (
+                "pdn",
+                "placement",
+                "read",
+                "audit",
+                "repair",
+                "repair",
+                "legalize",
+                "repair",
+                "check",
+                "audit",
+                "write",
+            ),
+            "stock io reloads must retain the geometry gates",
+        )
+
+    def test_unsupported_wrappers(self) -> None:
+        """Refuse an unsupported step or a non-Tcl script."""
+        for step, script in (("wrong", "x.tcl"), ("OpenROAD.CTS", "x.py")):
+            with self.assertRaises(physical_config.PhysicalConfigError):
+                physical_config.wrapper_text(self.root, step, script)
+
+    def test_cli_passes_separate_output_root(self) -> None:
+        """CLI output selection reaches the real generator API."""
+        output = self.root / "target/physical-brick-pdn20"
+        with (
+            mock.patch.object(
+                physical_config, "generate", return_value=output
+            ) as generate,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            result = physical_config.main(
+                ["middle", "--output-root", str(output)]
+            )
+        self.assertEqual(result, 0)
+        generate.assert_called_once_with(
+            physical_config.Variant.MIDDLE,
+            pdk_root=None,
+            output_root=output,
+        )
+
+    def test_cli_is_generate_only(self) -> None:
+        """CLI has no --run switch and never invokes a physical tool."""
+        with (
+            contextlib.redirect_stderr(io.StringIO()),
+            self.assertRaises(SystemExit),
+        ):
+            physical_config.main(["middle", "--run"])
+
+
+class PhysicalFlowTests(PhysicalFixture):
+    """Check real plugin gates against fake external results."""
+
+    @staticmethod
+    def make_steps() -> dict[str, type[ToolStep]]:
+        """Get production subclasses over fake external tools."""
+        identifiers = (
+            physical_config.GLOBAL_STEPS
+            | physical_config.LEGALIZATION_STEPS
+            | {
+                "OpenROAD.Floorplan",
+                "OpenROAD.GeneratePDN",
+                "Odb.ManualMacroPlacement",
+            }
+        )
+        external = [
+            type(name, (ToolStep,), {"id": name}) for name in identifiers
+        ]
+        classic = type("Classic", (), {"Steps": external})
+        module = types.SimpleNamespace(
+            Flow=types.SimpleNamespace(
+                factory=types.SimpleNamespace(
+                    get=mock.Mock(return_value=classic)
+                )
+            )
+        )
+        with mock.patch("importlib.import_module", return_value=module):
+            flow = physical_config.physical_flow_class()
+        return {step.id: cast("type[ToolStep]", step) for step in flow.Steps}
+
+    def step(self, identifier: str, updates: dict[str, object]) -> ToolStep:
+        """Create one runnable boundary using real generated hooks."""
+        path = self.generate()
+        folder = self.root / "step"
+        folder.mkdir(exist_ok=True)
+        return self.make_steps()[identifier](
+            {"DESIGN_DIR": str(path.parent)}, str(folder), updates
+        )
+
+    def test_fixed_sram_is_not_placed_twice(self) -> None:
+        """Keep the floorplan hook, not the redundant stock placer."""
+        steps = self.make_steps()
+        self.assertNotIn("Odb.ManualMacroPlacement", steps)
+        self.assertIn("OpenROAD.Floorplan", steps)
+
+    def test_pre_pdn_stop_has_no_fake_metrics(self) -> None:
+        """A floorplan-only run returns only actual tool updates."""
+        step = self.step("OpenROAD.Floorplan", {})
+        self.assertEqual(step.run(State({})), ({}, {}))
+        self.assertTrue(
+            step.get_script_path().endswith("floorplan-wrapper.tcl")
+        )
+
+    def test_pdn_uses_fresh_updates(self) -> None:
+        """Reject missing current PDN reports despite prior zeros."""
+        zero: dict[str, object] = dict.fromkeys(physical_config.PDN_KEYS, 0)
+        step = self.step("OpenROAD.GeneratePDN", {})
+        with self.assertRaises(physical_config.PhysicalGateError):
+            step.run(State(zero))
+        self.assertEqual(step.get_script_path(), "/tools/original.tcl")
+
+    def test_pdn_passes_with_real_zero_updates(self) -> None:
+        """Accept complete measured zeros immediately after PDN."""
+        zero: dict[str, object] = dict.fromkeys(physical_config.PDN_KEYS, 0)
+        step = self.step("OpenROAD.GeneratePDN", zero)
+        self.assertEqual(step.run(State({}))[1], zero)
+
+    def test_pdn_violation_stops_immediately(self) -> None:
+        """Reject a fresh PDN failure before any following step."""
+        metrics: dict[str, object] = dict.fromkeys(physical_config.PDN_KEYS, 0)
+        metrics[physical_config.PDN_KEYS[2]] = 1
+        step = self.step("OpenROAD.GeneratePDN", metrics)
+        with self.assertRaises(physical_config.PhysicalGateError):
+            step.run(State({}))
+        self.assertEqual(step.calls, 1)
+
+    def test_cts_accepts_fresh_legal_result(self) -> None:
+        """Fresh legal CTS metrics survive the production boundary."""
+        before: dict[str, object] = dict.fromkeys(physical_config.PDN_KEYS, 0)
+        before[physical_config.PLACEMENT_KEY] = 0
+        after: dict[str, object] = {physical_config.PLACEMENT_KEY: 0}
+        step = self.step("OpenROAD.CTS", after)
+        self.assertEqual(step.run(State(before))[1], after)
+        wrapper = Path(step.get_script_path()).read_text(encoding="utf-8")
+        self.assertIn("physical::audit_outlines", wrapper)
+        self.assertIn("physical::after_source", wrapper)
+
+    def test_post_cts_repair_requires_pdn(self) -> None:
+        """Reject missing PDN evidence before timing repair executes."""
+        step = self.step("OpenROAD.ResizerTimingPostCTS", {})
+        with self.assertRaises(physical_config.PhysicalGateError):
+            step.run(State({physical_config.PLACEMENT_KEY: 0}))
+        self.assertEqual(step.calls, 0, "repair must not run without PDN")
+
+    def test_post_cts_repair_requires_fresh_placement(self) -> None:
+        """Do not accept inherited CTS legality as repaired legality."""
+        before: dict[str, object] = dict.fromkeys(physical_config.PDN_KEYS, 0)
+        before[physical_config.PLACEMENT_KEY] = 0
+        step = self.step("OpenROAD.ResizerTimingPostCTS", {})
+        with self.assertRaises(physical_config.PhysicalGateError):
+            step.run(State(before))
+        self.assertEqual(step.calls, 1, "fresh repair results must be checked")
+
+    def test_post_cts_repair_rejects_placement_violation(self) -> None:
+        """A fresh placement violation must reject repaired output."""
+        before: dict[str, object] = dict.fromkeys(physical_config.PDN_KEYS, 0)
+        before[physical_config.PLACEMENT_KEY] = 0
+        step = self.step(
+            "OpenROAD.ResizerTimingPostCTS",
+            {physical_config.PLACEMENT_KEY: 1},
+        )
+        with self.assertRaises(physical_config.PhysicalGateError):
+            step.run(State(before))
+        self.assertEqual(step.calls, 1, "failing output must not be accepted")
+
+    def test_post_cts_repair_accepts_fresh_placement(self) -> None:
+        """Accept repaired output only with a fresh legality counter."""
+        before: dict[str, object] = dict.fromkeys(physical_config.PDN_KEYS, 0)
+        before[physical_config.PLACEMENT_KEY] = 0
+        after: dict[str, object] = {physical_config.PLACEMENT_KEY: 0}
+        step = self.step("OpenROAD.ResizerTimingPostCTS", after)
+        self.assertEqual(
+            step.run(State(before))[1], after, "fresh legal repair must pass"
+        )
+
+    def test_post_cts_wrapper_preserves_capacity_and_outline_gates(
+        self,
+    ) -> None:
+        """Keep repair growth bounded before and after legalization."""
+        wrapper = physical_config.wrapper_text(
+            self.root, "OpenROAD.ResizerTimingPostCTS", "/tools/repair.tcl"
+        )
+        self.assertLess(
+            wrapper.index("physical::require_zero_pdn"),
+            wrapper.index("source {/tools/repair.tcl}"),
+            "PDN evidence must be checked before the tool script",
+        )
+        self.assertIn(
+            "physical::repair $::physical_plan\n"
+            "    uplevel 1 [list physical_original_placement",
+            wrapper,
+            "capacity and ownership must be checked before legalization",
+        )
+        self.assertTrue(
+            wrapper.endswith(
+                "physical::repair $::physical_plan\n"
+                "check_placement -verbose\n"
+                "physical::audit_outlines $::physical_plan\nwrite_views\n"
+            ),
+            "repaired views need final capacity, legality and outline gates",
+        )
+
+    def test_incompatible_flow_rejected(self) -> None:
+        """Refuse tool versions missing a required boundary."""
+        classic = type("Classic", (), {"Steps": []})
+        module = types.SimpleNamespace(
+            Flow=types.SimpleNamespace(
+                factory=types.SimpleNamespace(
+                    get=mock.Mock(return_value=classic)
+                )
+            )
+        )
+        with (
+            mock.patch("importlib.import_module", return_value=module),
+            self.assertRaisesRegex(
+                physical_config.PhysicalConfigError, "incompatible"
+            ),
+        ):
+            physical_config.physical_flow_class()
+
+    def test_placement_cannot_start_without_pdn(self) -> None:
+        """Stop before the next tool when PDN evidence is missing."""
+        step = self.step("OpenROAD.GlobalPlacement", {})
+        with self.assertRaises(physical_config.PhysicalGateError):
+            step.run(State({}))
+        self.assertEqual(step.calls, 0)
+
+    def test_placement_requires_fresh_counter(self) -> None:
+        """A prior placement zero is not a current legality check."""
+        zero: dict[str, object] = dict.fromkeys(physical_config.PDN_KEYS, 0)
+        zero[physical_config.PLACEMENT_KEY] = 0
+        step = self.step("OpenROAD.DetailedPlacement", {})
+        with self.assertRaises(physical_config.PhysicalGateError):
+            step.run(State(zero))
+
+    def test_cts_requires_legal_input(self) -> None:
+        """CTS cannot run before a measured placement check."""
+        zero: dict[str, object] = dict.fromkeys(physical_config.PDN_KEYS, 0)
+        step = self.step("OpenROAD.CTS", {})
+        with self.assertRaises(physical_config.PhysicalGateError):
+            step.run(State(zero))
+        self.assertEqual(step.calls, 0)
+
+    def test_cts_output_gated(self) -> None:
+        """Reject CTS output with a failing placement counter."""
+        zero: dict[str, object] = dict.fromkeys(physical_config.PDN_KEYS, 0)
+        zero[physical_config.PLACEMENT_KEY] = 0
+        step = self.step("OpenROAD.CTS", {physical_config.PLACEMENT_KEY: 1})
+        with self.assertRaises(physical_config.PhysicalGateError):
+            step.run(State(zero))
+        self.assertEqual(step.calls, 1)
+
+    def test_bad_metric_values(self) -> None:
+        """Reject absent, nonnumeric, nonfinite or nonzero counts."""
+        for key in physical_config.PDN_KEYS:
+            for value in (None, True, "0", -1, 1, float("nan"), float("inf")):
+                metrics: dict[str, object] = dict.fromkeys(
+                    physical_config.PDN_KEYS, 0
+                )
+                metrics[key] = value
+                with (
+                    self.subTest(key=key, value=value),
+                    self.assertRaises(physical_config.PhysicalGateError),
+                ):
+                    physical_config.validate_metrics(metrics)
+
+    def test_extra_net_violation_rejected(self) -> None:
+        """Reject other net violations despite aggregate zeros."""
+        metrics: dict[str, object] = dict.fromkeys(physical_config.PDN_KEYS, 0)
+        metrics[physical_config.PDN_KEYS[0] + "__net:OTHER"] = 1
+        with self.assertRaises(physical_config.PhysicalGateError):
+            physical_config.validate_metrics(metrics)
+
+
+if __name__ == "__main__":
+    unittest.main()
