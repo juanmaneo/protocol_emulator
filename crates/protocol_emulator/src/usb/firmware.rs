@@ -1,6 +1,18 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! Compiles USB Low-Speed and Full-Speed packets into timed programs for the 8-bit CPU.
+//! Compiles USB Low-Speed and Full-Speed packets into timed CPU programs.
+//!
+//! The unrolled packet compilers and bounded handshake receiver target the 8-bit CPU. For runtime
+//! packet selection on the 32-bit Brick with stalling shared SRAM, use
+//! [`compile_full_speed_transmitter`] with [`FullSpeedTxBuffer`].
+
+mod staged_tx;
+
+pub use staged_tx::{
+    FULL_SPEED_TX_BUSY, FULL_SPEED_TX_COMPLETE, FULL_SPEED_TX_MAX_BIT_SLOTS, FULL_SPEED_TX_READY,
+    FULL_SPEED_TX_REQUEST_PIN, FULL_SPEED_TX_STATUS_ADDRESS, FULL_SPEED_TX_WORDS,
+    FullSpeedTxBuffer, FullSpeedTxError, compile_full_speed_transmitter,
+};
 
 use thiserror::Error;
 
@@ -37,6 +49,8 @@ pub enum FirmwareReceiveError {
 /// ACK, NAK and STALL are selected at runtime by the incoming waveform, not by compilation.
 /// The input must start after the receiver is armed. Data-memory stores must complete in one
 /// cycle (as in `Cpu` with `IdealMemory`); memory wait states invalidate the sample timing.
+/// In particular, the uncached [`crate::brick::Brick`] takes at least five EX cycles per store,
+/// making this program's samples twelve clocks apart even without SRAM contention, not eight.
 /// No OUT instruction is emitted: external hardware must disable the bus output driver.
 /// This is bounded handshake capture, not general token/DATA reception, timeout handling,
 /// clock recovery, or an autonomous USB device.

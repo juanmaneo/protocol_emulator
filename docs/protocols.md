@@ -157,7 +157,24 @@ The reusable Rust model in `crates/protocol_emulator/src/usb.rs` encodes and dec
 
 `proto_usb_fs.rs` checks the fixed CPU examples against the packet encoder cycle by cycle. DATA0 and DATA1 each have fixed one-byte (`0xFF`) and two-byte (`0xFF 0xFF`) payload examples. `usb::firmware::compile_full_speed_packet` also compiles supported packet values into unrolled 8-bit CPU programs, as long as the image fits the 64-word instruction memory; some payloads exceed that limit. `cargo xtask usb-fs-data data0 FF 01` prints a NOP-padded 64-word DATA0 image; use `data1` for DATA1 and omit bytes for a zero-length packet. This is generated transmit firmware, not runtime-variable transfer support or packet reception.
 
-Separately, `usb::firmware::compile_full_speed_handshake_receiver` generates a 64-word, one-shot CPU capture program for runtime-selected ACK, NAK or STALL waveforms. It waits for idle D+ and then K/D−, captures 19 bit slots eight clocks apart into data-memory words 0–18, sets word 19 from zero to one on completion, and parks without rearming. The packet must arrive after arming. **The timing requires single-cycle stores, as in `Cpu` with `IdealMemory`; memory stalls invalidate it.** The program emits no OUT instructions, so external hardware must disable the output driver. `decode_full_speed_capture` validates the captured D+/D− bytes in software, rejects SE1 and ignores unrelated upper pin bits. That decoder can also process larger externally acquired token/DATA captures within the Full-Speed DATA limit, but the CPU program captures handshakes only. There is no timeout, general CPU token/DATA receiver, automatic response or general runtime-variable transmitter.
+`usb::firmware::compile_full_speed_transmitter` instead builds a reusable **59-word, 32-bit CPU**
+program. `FullSpeedTxBuffer` prepares a runtime-selected packet's CRC, stuffing and NRZI samples
+in host software, packing up to **155 bit slots** into CPU data words 0–4. The firmware publishes
+READY in word 5; the producer writes all five words while READY and request pin 7 is low, then
+holds the request high until COMPLETE. The CPU stages every word from shared SRAM before SYNC
+and transmits entirely from registers. Lowering the request rearms it without replacing the
+instruction image; a held request never retransmits. The status and waveform words must not be
+overwritten by another SRAM client during this handshake.
+
+Tests on the actual Rust `Brick`, including simultaneous eFPGA/eTPU SRAM contention, check eight
+clocks per bit across register boundaries, exactly sixteen clocks of SE0, and at least eight
+clocks of J before completion. Stalling loads/stores occur outside the timed packet. Capacity
+is stuffing-dependent and does not cover arbitrary maximum-sized DATA packets. This is bounded
+runtime-variable transmission at a nominal **96 MHz**, not target-side CRC generation, a receive
+path, USB response-turnaround assurance or physical timing closure. External hardware still
+controls output enable and bus ownership; the firmware drives J while idle.
+
+Separately, `usb::firmware::compile_full_speed_handshake_receiver` generates a 64-word, one-shot CPU capture program for runtime-selected ACK, NAK or STALL waveforms. It waits for idle D+ and then K/D−, captures 19 bit slots eight clocks apart into data-memory words 0–18, sets word 19 from zero to one on completion, and parks without rearming. The packet must arrive after arming. **The timing requires single-cycle stores, as in `Cpu` with `IdealMemory`; memory stalls invalidate it.** The program emits no OUT instructions, so external hardware must disable the output driver. `decode_full_speed_capture` validates the captured D+/D− bytes in software, rejects SE1 and ignores unrelated upper pin bits. That decoder can also process larger externally acquired token/DATA captures within the Full-Speed DATA limit, but the CPU program captures handshakes only. On the actual stalling `Brick`, its samples are twelve clocks apart even without contention, not eight. There is no timeout, general CPU token/DATA receiver or automatic response.
 
 The tests do not check USB timing compliance; the cycle-level model shows the bit grid only. One cycle is about 10.4 ns, greater than the ±2 ns source-jitter limit, and the ±0.25% full-speed rate tolerance corresponds to 95.76–96.24 MHz (derived). The configured clock has not been physically verified, and the board must provide the D+ pull-up and electrical protection. The packet-level bus-reset API does not model the required electrical reset state or duration.
 
