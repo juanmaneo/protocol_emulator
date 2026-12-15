@@ -22,3 +22,19 @@
    PROTOCOL_EMULATOR_CLI
    %{exe:../bin/main.exe}
    (run %{test}))))
+
+(test
+ (name test_brick_contract)
+ (modules test_brick_contract)
+ (libraries protocol_emulator testkit))
+
+(test
+ (name test_brick_cli)
+ (modules test_brick_cli)
+ (libraries testkit)
+ (deps ../bin/main.exe)
+ (action
+  (setenv
+   PROTOCOL_EMULATOR_CLI
+   %{exe:../bin/main.exe}
+   (run %{test}))))
