@@ -5,8 +5,8 @@
 //! root, so the tests can run every task against a scratch repository.
 //!
 //! The `coverage` task measures line, region and function coverage of the `protocol_emulator`
-//! crate with cargo-llvm-cov. It fails unless all three are 100% and every source file
-//! appears in the report. xtask itself is tooling and is not measured.
+//! crate with cargo-llvm-cov. It fails unless all three are 100% and every source file with
+//! potentially executable code appears in the report. xtask itself is tooling and is not measured.
 //!
 //! The `examples [name...]` task assembles `examples/<name>.asm` into `examples/<name>.hex`.
 //! Without names, every `.asm` file in `examples/` is assembled.
@@ -35,6 +35,7 @@ pub use error::{Error, Result};
 pub use lint_stubs::GenerateError as LintStubError;
 use protocol_emulator::asm::{Assembled, assemble};
 use protocol_emulator::isa::{IMEM_WORDS, NOP_WORD};
+use syn::visit::{self, Visit};
 pub use usb_fs::UsbFsDataError;
 
 mod backtrace_archive;
@@ -323,12 +324,14 @@ pub fn coverage_plan(root: &Path) -> Result<[Vec<String>; 2]> {
 }
 
 /// Checks the lcov report of the covered crate and returns the number of its source files. Every
-/// record must lie under the covered sources, and every source file must have a record, except a
-/// file that only declares modules, because llvm-cov writes no record for it.
+/// record must lie under the covered sources. A source may lack a record only when its syntax
+/// proves it contains no runtime code, such as module declarations, re-exports or constant data.
+/// Functions and closures always require records, even inside compile-time expressions. Macros
+/// and unknown attributes require records because their expansion may introduce runtime code.
 ///
 /// # Errors
 /// Returns [`Error::CoverageOutside`] or [`Error::CoverageMissing`] for invalid coverage scope,
-/// or a filesystem error when the covered sources cannot be inspected.
+/// or a contextual error when an absent source cannot be read or parsed.
 pub fn check_coverage_report(root: &Path, report: &str) -> Result<usize> {
     let scope = root.join(COVERED_SOURCES);
     let outside: Vec<&str> = report
@@ -350,7 +353,14 @@ pub fn check_coverage_report(root: &Path, report: &str) -> Result<usize> {
     for path in files_missing_from(report, &sources) {
         let text = fs::read_to_string(root.join(&path))
             .with_context(|| format!("cannot read {}", path.display()))?;
-        if !declares_modules_only(&text) {
+        let syntax = syn::parse_file(&text)
+            .map_err(|source| io::Error::new(io::ErrorKind::InvalidData, source))
+            .with_context(|| format!("cannot parse {}", path.display()))?;
+        let mut classifier = CoverageSource {
+            needs_record: false,
+        };
+        classifier.visit_file(&syntax);
+        if classifier.needs_record {
             missing.push(path.display().to_string());
         }
     }
@@ -616,18 +626,137 @@ fn files_missing_from(report: &str, sources: &[PathBuf]) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Says whether `source` holds only `mod` declarations. llvm-cov writes no record for such a
-/// file, so the presence check must not report it as missing.
-fn declares_modules_only(source: &str) -> bool {
-    let mut declared = false;
-    for line in source.lines().map(str::trim) {
-        if line.is_empty() || line.starts_with("//") {
-            continue;
+/// LLVM omits declaration-only files. Visit their complete syntax, including constant expressions
+/// in types and nested items, so a runtime body cannot hide inside an otherwise inert declaration.
+/// Allowlists deliberately fail closed on opaque syntax and future parser variants.
+struct CoverageSource {
+    needs_record: bool,
+}
+
+impl<'ast> Visit<'ast> for CoverageSource {
+    fn visit_item(&mut self, node: &'ast syn::Item) {
+        match node {
+            syn::Item::Const(_)
+            | syn::Item::Enum(_)
+            | syn::Item::ExternCrate(_)
+            | syn::Item::Mod(_)
+            | syn::Item::Static(_)
+            | syn::Item::Struct(_)
+            | syn::Item::Type(_)
+            | syn::Item::Union(_)
+            | syn::Item::Use(_) => visit::visit_item(self, node),
+            _ => self.needs_record = true,
         }
-        if !(line.starts_with("pub mod ") || line.starts_with("mod ")) {
-            return false;
-        }
-        declared = true;
     }
-    declared
+
+    fn visit_expr(&mut self, node: &'ast syn::Expr) {
+        match node {
+            syn::Expr::Array(_)
+            | syn::Expr::Assign(_)
+            | syn::Expr::Await(_)
+            | syn::Expr::Binary(_)
+            | syn::Expr::Block(_)
+            | syn::Expr::Break(_)
+            | syn::Expr::Call(_)
+            | syn::Expr::Cast(_)
+            | syn::Expr::Const(_)
+            | syn::Expr::Continue(_)
+            | syn::Expr::Field(_)
+            | syn::Expr::ForLoop(_)
+            | syn::Expr::Group(_)
+            | syn::Expr::If(_)
+            | syn::Expr::Index(_)
+            | syn::Expr::Infer(_)
+            | syn::Expr::Let(_)
+            | syn::Expr::Lit(_)
+            | syn::Expr::Loop(_)
+            | syn::Expr::Match(_)
+            | syn::Expr::MethodCall(_)
+            | syn::Expr::Paren(_)
+            | syn::Expr::Path(_)
+            | syn::Expr::Range(_)
+            | syn::Expr::RawAddr(_)
+            | syn::Expr::Reference(_)
+            | syn::Expr::Repeat(_)
+            | syn::Expr::Return(_)
+            | syn::Expr::Struct(_)
+            | syn::Expr::Try(_)
+            | syn::Expr::TryBlock(_)
+            | syn::Expr::Tuple(_)
+            | syn::Expr::Unary(_)
+            | syn::Expr::Unsafe(_)
+            | syn::Expr::While(_)
+            | syn::Expr::Yield(_) => visit::visit_expr(self, node),
+            _ => self.needs_record = true,
+        }
+    }
+
+    fn visit_type(&mut self, node: &'ast syn::Type) {
+        match node {
+            syn::Type::Array(_)
+            | syn::Type::BareFn(_)
+            | syn::Type::Group(_)
+            | syn::Type::ImplTrait(_)
+            | syn::Type::Infer(_)
+            | syn::Type::Never(_)
+            | syn::Type::Paren(_)
+            | syn::Type::Path(_)
+            | syn::Type::Ptr(_)
+            | syn::Type::Reference(_)
+            | syn::Type::Slice(_)
+            | syn::Type::TraitObject(_)
+            | syn::Type::Tuple(_) => visit::visit_type(self, node),
+            _ => self.needs_record = true,
+        }
+    }
+
+    fn visit_pat(&mut self, node: &'ast syn::Pat) {
+        match node {
+            syn::Pat::Const(_)
+            | syn::Pat::Ident(_)
+            | syn::Pat::Lit(_)
+            | syn::Pat::Or(_)
+            | syn::Pat::Paren(_)
+            | syn::Pat::Path(_)
+            | syn::Pat::Range(_)
+            | syn::Pat::Reference(_)
+            | syn::Pat::Rest(_)
+            | syn::Pat::Slice(_)
+            | syn::Pat::Struct(_)
+            | syn::Pat::Tuple(_)
+            | syn::Pat::TupleStruct(_)
+            | syn::Pat::Type(_)
+            | syn::Pat::Wild(_) => visit::visit_pat(self, node),
+            _ => self.needs_record = true,
+        }
+    }
+
+    fn visit_type_param_bound(&mut self, node: &'ast syn::TypeParamBound) {
+        match node {
+            syn::TypeParamBound::Trait(_)
+            | syn::TypeParamBound::Lifetime(_)
+            | syn::TypeParamBound::PreciseCapture(_) => visit::visit_type_param_bound(self, node),
+            _ => self.needs_record = true,
+        }
+    }
+
+    fn visit_macro(&mut self, _node: &'ast syn::Macro) {
+        self.needs_record = true;
+    }
+
+    fn visit_attribute(&mut self, node: &'ast syn::Attribute) {
+        // Neither builtin can generate bodies. Do not evaluate cfg: disabled runtime code must
+        // still need a record. Other attributes, including derives and cfg_attr, are opaque.
+        let inert = match &node.meta {
+            syn::Meta::List(meta) => meta.path.is_ident("cfg"),
+            syn::Meta::NameValue(meta) if meta.path.is_ident("doc") => {
+                matches!(&meta.value, syn::Expr::Lit(expr)
+                                    if expr.attrs.is_empty() && matches!(expr.lit, syn::Lit::Str(_)))
+            }
+            _ => false,
+        };
+        if !inert {
+            self.needs_record = true;
+        }
+    }
 }

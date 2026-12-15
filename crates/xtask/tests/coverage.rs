@@ -316,3 +316,211 @@ fn sibling_directory_with_a_shared_prefix_is_outside_the_scope() {
     let error = check_coverage_report(root, &report).expect_err("src_old is outside");
     assert!(format!("{error:#}").contains("src_old/asm.rs"), "{error:#}");
 }
+
+/// Exercises source classification through the real report API, with no special source filename.
+fn report_without_source_record(test: &str, source: &str) -> xtask::Result<usize> {
+    let scratch = covered_crate(test);
+    scratch
+        .write("crates/protocol_emulator/src/nested/unrecorded.rs", source)
+        .expect("unrecorded source");
+    let report = [
+        record(scratch.root(), "crates/protocol_emulator/src/asm.rs"),
+        record(scratch.root(), "crates/protocol_emulator/src/cpu.rs"),
+    ]
+    .concat();
+    check_coverage_report(scratch.root(), &report)
+}
+
+/// Checks the typed rejection, not merely a parser or unrelated I/O failure.
+fn assert_source_record_required(test: &str, source: &str) {
+    let result = report_without_source_record(test, source);
+    assert!(
+        matches!(
+            &result,
+            Err(xtask::Error::CoverageMissing { paths })
+                if paths == &["crates/protocol_emulator/src/nested/unrecorded.rs"]
+        ),
+        "{test}: executable or unexpanded source must need its own record: {result:?}\n{source}"
+    );
+}
+
+#[test]
+fn report_accepts_real_reexports_and_tables_under_an_unrelated_filename() {
+    for source in [
+        include_str!("../../protocol_emulator/src/qdf.rs"),
+        include_str!("../../protocol_emulator/src/usb/superspeed_tables.rs"),
+    ] {
+        assert_eq!(
+            report_without_source_record("report-real-declarations", source)
+                .expect("actual non-executable declarations need no LLVM record"),
+            4
+        );
+    }
+}
+
+#[test]
+fn report_accepts_non_executable_rust_syntax_without_scanning_literal_contents() {
+    for source in [
+        "",
+        "// only comments\n/* outer /* fn hidden() {} */ still a comment */",
+        "pub(crate) mod cpu; pub use crate::cpu::{self as model, step};",
+        "//! fn and || in documentation are not executable\nmod cpu;\npub use cpu::*;",
+        "pub(in crate) const TABLE: [[u16; 2]; 2] = [[0b1010, 0xff], [1, 2]];",
+        "const WORDS: [u8; 4] = [0; 4]; const NEGATIVE: i32 = -(1 + 2);",
+        "const VALUE: usize = { let mut n = 0; while n < 4 { n += 1; } n };",
+        "static VALUE: usize = 2_usize.pow(3);",
+        "type Callback = fn() -> usize; const CALLBACK: Callback = crate::callback;",
+        "type Callback = unsafe extern \"C\" fn(*const u8) -> usize;",
+        "struct Data<'a, T: ?Sized>(&'a T); type Borrowed<'a> = &'a dyn Send;",
+        "const VALUE: usize = { let (a, b) = (1, 2); match a { 0 | 1 => b, _ => 0 } };",
+        "const VALUE: usize = { let [a, ..] = [1, 2]; if let Some(b) = Some(a) { b } else { 0 } };",
+        "struct Data<const N: usize = { 1 + 1 }> { bytes: [u8; N] }",
+        "enum Mode { A = { 1 + 1 }, B } union Word { bytes: [u8; 4], value: u32 }",
+        "extern crate core; mod nested { pub use core::mem::size_of; const N: usize = 1; }",
+        "#[cfg(feature = \"optional\")] mod optional;",
+        "#![doc = \"fn hidden() {}\"]\n#[doc = \"|| {}\"] const N: usize = 1;",
+        r####"const TEXT: &str = r###"fn hidden() {} /* || */"###;
+const BYTE: u8 = b'|'; const CHAR: char = '\''; const QUOTE: &str = "\"fn f(){}";"####,
+    ] {
+        assert_eq!(
+            report_without_source_record("report-declaration-syntax", source)
+                .expect("known non-executable syntax must not need a record"),
+            4,
+            "source: {source}"
+        );
+    }
+}
+
+#[test]
+fn report_rejects_functions_hidden_after_or_inside_module_declarations() {
+    for source in [
+        "pub mod cpu; pub fn missing() {}",
+        "mod cpu;\n/* not a declaration-only file */\nfn missing() {}",
+        "pub mod nested { pub fn missing() {} }",
+        "pub mod nested { mod deeper { pub(crate) fn missing() {} } }",
+        "pub use crate::cpu::step; pub fn missing() {}",
+        "const TABLE: [u8; 1] = [0]; fn missing() {}",
+        "pub const fn missing() -> usize { 1 }",
+        "pub async fn missing() {}",
+        "unsafe extern \"C\" { fn missing(); }",
+        "trait Behaviour { fn missing(&self); }",
+        "struct Data; impl Drop for Data { fn drop(&mut self) {} }",
+        "pub extern \"C\" fn missing() {}",
+        "trait Behaviour { fn missing(&self) {} }",
+        "struct Data; impl Data { fn missing(&self) {} }",
+    ] {
+        assert_source_record_required("report-hidden-functions", source);
+    }
+}
+
+#[test]
+fn report_rejects_closures_and_nested_functions_in_compile_time_items() {
+    for source in [
+        "const CALLBACK: fn() = || {};",
+        "static CALLBACK: fn() -> usize = || 1;",
+        "pub mod nested { pub const CALLBACK: fn() = || {}; }",
+        "const VALUE: usize = { fn missing() -> usize { 1 } 1 };",
+        "static VALUE: usize = { fn missing() {} 1 };",
+        "const VALUE: () = { let callback = || {}; };",
+        "const VALUE: () = { let future = async {}; };",
+        "const CALLBACK: fn() = async || {};",
+        "const VALUE: () = { let callback = const || {}; };",
+        "const VALUE: () = { let future = async move { 1 }; };",
+        "type Callback = Wrapper<{ || {} }>;",
+        "const VALUE: usize = const { fn missing() {} 1 };",
+        "const VALUE: [u8; { fn missing() {} 1 }] = [0];",
+        "type Bytes = [u8; { fn missing() {} 1 }];",
+        "struct Data<const N: usize = { fn missing() {} 1 }>;",
+        "enum Mode { A = { fn missing() {} 1 } }",
+        "const VALUE: () = { struct Data; impl Data { fn missing() {} } };",
+        "const VALUE: () = { trait Data { fn missing() {} } };",
+    ] {
+        assert_source_record_required("report-compile-time-functions", source);
+    }
+}
+
+#[test]
+fn report_requires_records_for_unexpanded_macros_and_code_generating_attributes() {
+    for source in [
+        "macro_rules! generated { () => { fn missing() {} } }",
+        "include!(\"generated.rs\");",
+        "const VALUE: usize = generated!();",
+        "const VALUE: () = { generated!(); };",
+        "type Generated = generated!();",
+        "const VALUE: () = { let generated!() = (); };",
+        "struct Data { value: generated!() }",
+        "struct Data<const N: usize = { generated!() }>;",
+        "#[derive(Clone)] struct Data;",
+        "#[generate_functions] const VALUE: usize = 1;",
+        "struct Data { #[generate_functions] value: usize }",
+        "struct Data<#[generate_functions] T>(T);",
+        "enum Data { #[generate_functions] Value }",
+        "const VALUE: usize = { #[generate_functions] let n = 1; n };",
+        "#[cfg(any())] const CALLBACK: fn() = || {};",
+        "#[generate_functions] use crate::cpu::step;",
+        "#![generate_functions]\nmod cpu;",
+        "#[cfg_attr(feature = \"generate\", generate_functions)] mod cpu;",
+        "#[coverage(off)] mod cpu;",
+        "#[doc = generated!()] const VALUE: usize = 1;",
+        "#[cfg(any())] fn missing() {}",
+    ] {
+        assert_source_record_required("report-opaque-code", source);
+    }
+}
+
+#[test]
+fn report_rejects_malformed_absent_sources_instead_of_assuming_declarations() {
+    for source in [
+        "pub mod broken {",
+        "const VALUE: usize = ;",
+        "pub use crate::cpu::{;",
+        "/* unterminated comment",
+        "const TEXT: &str = r###\"unterminated;",
+    ] {
+        let error = report_without_source_record("report-invalid-syntax", source)
+            .expect_err("unparseable sources must not be exempted");
+        assert!(
+            format!("{error:#}")
+                .contains("cannot parse crates/protocol_emulator/src/nested/unrecorded.rs"),
+            "the invalid source path and parse failure must be retained: {error:#}"
+        );
+        let xtask::Error::Context { source: cause, .. } = &error else {
+            panic!("parse errors must retain their typed context: {error:?}");
+        };
+        let xtask::Error::Io(io_error) = cause.as_ref() else {
+            panic!("parse errors must retain their typed cause: {error:?}");
+        };
+        assert_eq!(io_error.kind(), std::io::ErrorKind::InvalidData);
+        assert!(
+            io_error.get_ref().expect("parser cause").is::<syn::Error>(),
+            "the original parser error must not become text"
+        );
+    }
+}
+
+#[test]
+fn report_accepts_recorded_runtime_source_even_beside_unrecorded_declarations() {
+    let scratch = covered_crate("report-runtime-with-declarations");
+    scratch
+        .write(
+            "crates/protocol_emulator/src/table.rs",
+            "pub const TABLE: [u8; 2] = [1, 2];",
+        )
+        .expect("compile-time data");
+    scratch
+        .write(
+            "crates/protocol_emulator/src/asm.rs",
+            "pub mod nested { pub const CALLBACK: fn() = || {}; }",
+        )
+        .expect("runtime closure");
+    let report = [
+        record(scratch.root(), "crates/protocol_emulator/src/asm.rs"),
+        record(scratch.root(), "crates/protocol_emulator/src/cpu.rs"),
+    ]
+    .concat();
+    assert_eq!(
+        check_coverage_report(scratch.root(), &report)
+            .expect("runtime records remain valid alongside unrecorded tables"),
+        4
+    );
+}

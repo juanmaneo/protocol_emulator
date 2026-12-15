@@ -463,6 +463,7 @@ dependencies = [
  "librelane_bot",
  "nix",
  "protocol_emulator",
+ "syn 2.0.119",
  "thiserror",
  "toml",
 ]
