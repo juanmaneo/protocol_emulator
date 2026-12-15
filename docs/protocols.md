@@ -30,11 +30,13 @@ numbering. Bits that a program does not use stay 0 on the output.
 | USB 1.1 full-speed ACK | `usb_fs_ack.asm` | bit 0 D+, bit 1 D− | none |
 | USB 1.1 full-speed NAK | `usb_fs_nak.asm` | bit 0 D+, bit 1 D− | none |
 | USB 1.1 full-speed STALL | `usb_fs_stall.asm` | bit 0 D+, bit 1 D− | none |
+| USB 2.0 bounded full-speed capture | `usb_fs_capture.asm` | bit 7 armed; external USB output drivers disabled | bit 0 D+, bit 1 D−; SRAM result mailbox |
 | QDF/1 packet replay | `qdf_1001.asm`, `qdf_1002.asm`, `qdf_1003.asm` | bit 0 DATA, bit 1 SCK, bit 2 CS | none; requires SRAM preload |
 | QDF/1 streaming serializer | `qdf_stream.asm` | bit 0 DATA, bit 1 SCK, bit 2 CS | bit 7 local feeder request; SRAM mailbox |
 
 QDF uses packet/edge comparisons with explicit SRAM prerequisites, described [below](#qdf1-depth-feed).
-The other protocol fixtures are checked cycle by cycle in `crates/protocol_emulator/tests/proto_*.rs` (see
+The [bounded USB capture](../examples/usb_fs_capture.md) requires live input and serial-host readback;
+its dedicated suites run on the Rust Brick and production Tiny Tapeout RTL. The other protocol fixtures are checked cycle by cycle in `crates/protocol_emulator/tests/proto_*.rs` (see
 [verification.md](verification.md#rust-model)). Test names say what is checked, for example
 `each_bit_is_twenty_three_cycles_with_sck_high_for_ten` (SPI) and
 `bit_period_off_by_one_fails_to_decode` (UART and RS-232).
@@ -173,11 +175,22 @@ Tests on the actual Rust `Brick`, including simultaneous eFPGA/eTPU SRAM content
 clocks per bit across register boundaries, exactly sixteen clocks of SE0, and at least eight
 clocks of J before completion. Stalling loads/stores occur outside the timed packet. Capacity
 is stuffing-dependent and does not cover arbitrary maximum-sized DATA packets. This is bounded
-runtime-variable transmission at a nominal **96 MHz**, not target-side CRC generation, a receive
-path, USB response-turnaround assurance or physical timing closure. External hardware still
+runtime-variable transmission at a nominal **96 MHz**, not target-side CRC generation,
+USB response-turnaround assurance or physical timing closure. External hardware still
 controls output enable and bus ownership; the firmware drives J while idle.
 
 Separately, `usb::firmware::compile_full_speed_handshake_receiver` generates a 64-word, one-shot CPU capture program for runtime-selected ACK, NAK or STALL waveforms. It waits for idle D+ and then K/D−, captures 19 bit slots eight clocks apart into data-memory words 0–18, sets word 19 from zero to one on completion, and parks without rearming. The packet must arrive after arming. **The timing requires single-cycle stores, as in `Cpu` with `IdealMemory`; memory stalls invalidate it.** The program emits no OUT instructions, so external hardware must disable the output driver. `decode_full_speed_capture` validates the captured D+/D− bytes in software, rejects SE1 and ignores unrelated upper pin bits. That decoder can also process larger externally acquired token/DATA captures within the Full-Speed DATA limit, but the CPU program captures handshakes only. On the actual stalling `Brick`, its samples are twelve clocks apart even without contention, not eight. There is no timeout, general CPU token/DATA receiver or automatic response.
+
+The newer [`usb_fs_capture.asm`](../examples/usb_fs_capture.md) is a **63-word, 32-bit CPU**
+program that captures **90 raw two-pin slots** entirely in registers, eight clocks apart, then
+publishes six SRAM words and completion status 3 in word 6. It therefore tolerates SRAM contention
+without stretching the sampling grid. The caller initializes status to zero, disables the external
+USB output driver, waits for output 7 (armed), and supplies idle J before the packet. Host software
+unpacks the samples and checks PID, stuffing, CRC and EOP. The window fits handshakes, tokens, SOF,
+all DATA payloads through five bytes and some six-byte payloads; a missing EOP or longer packet
+returns a capture-window error. It is one shot, not continuous reception or target-side validation.
+Real-Brick tests and **29 pin-only production-wrapper vectors** check capture, publication and
+host decoding through the actual loader/SRAM host, without hierarchical memory access.
 
 The tests do not check USB timing compliance; the cycle-level model shows the bit grid only. One cycle is about 10.4 ns, greater than the ±2 ns source-jitter limit, and the ±0.25% full-speed rate tolerance corresponds to 95.76–96.24 MHz (derived). The configured clock has not been physically verified, and the board must provide the D+ pull-up and electrical protection. The packet-level bus-reset API does not model the required electrical reset state or duration.
 
@@ -205,13 +218,23 @@ The first IN token snapshots queued packets up to the descriptor maximum or the 
 
 Before eight consecutive matching TS2 sets qualify, a changed defined configuration, non-SKP interruption, malformed set, coding error or truncated stream discards the candidate and its transmit credit. Reserved fields and complete inter-set SKP do not interrupt matching. After eight qualify, that receive evidence and the eighth set's raw configuration are latched until `reset`, so a peer advancing to Idle does not erase progress while local transmission finishes. Later RX errors still propagate for caller-owned abort policy. `ready_for_idle` becomes true only after qualification and sixteen complete TS2 sends after the first received set of that qualifying run, and remains true until reset. `peer_configuration` exposes the qualified raw configuration without acting on its control bits. `finish` checks stream truncation; it is not a chunk-boundary operation. `reset(disparity)` clears all handshake evidence and pending receive data; TX coding state remains caller-owned.
 
-The Configuration unit is handshake-only, not a complete Gen 1 link or LTSSM. Its 12 ms timeout and role-dependent outcomes, control-bit/port-role policy, PHY lock, polarity correction, TSEQ transmit repetition, SKP scheduling and multi-lane coordination remain external. Readiness for Polling.Idle does not authorize U0.
+The Configuration unit is handshake-only, not a complete Gen 1 link or LTSSM. Its timer and transitions are external to that unit; the bounded downstream Polling model below supplies them for one role. PHY lock, polarity correction, TSEQ transmit repetition, SKP scheduling and multi-lane coordination remain external. Readiness for Polling.Idle alone does not authorize U0.
 
 `usb::superspeed::idle::Gen1IdleHandshake` accounts for the two Gen1x1 Polling.Idle handshake conditions in USB 3.2 Revision 1.1 §7.5.4.10.2: eight consecutive received Idle Symbols and sixteen complete local Idle sends after the first received Idle. Construct it with the **current** RX `Decoder` and `Gen1Scrambler`, plus an explicit `Gen1IdleScrambling` policy resolved by the caller from TS2/direction (§7.5.4.10.1). Entry does not reset disparity or seed the LFSR (§6.3.1.2–3). `receive(codeword, context)` decodes and, when enabled, descrambles ordinary traffic. Only unframed data zero counts as Gen 1 Idle (§7.2.3, Table 7-6); `Gen1IdleContext::Framed` excludes packet/link-command bytes, and `Training` bypasses XOR for residual training. Framing is a required caller input, not detected by this API. All successfully decoded symbols are returned for caller processing, including early peer Header Sequence Number Advertisement traffic; command framing/CRC/interpretation are not implemented here.
 
 Every presented non-idle symbol, including SKP, interrupts an unqualified receive run. This deliberately applies strict consecutiveness at this API boundary: §6.4.3.1 explicitly exempts SKP for TS1/TS2 detection, not Idle detection. The unit does not implement an elasticity buffer, strip SKP or validate SKP pairs; presented SKP still leaves the LFSR unchanged. Receive qualification latches at eight. Unlike Configuration, interruptions do **not** discard transmit credit or reopen its window. Call `idle_transmitted()` exactly once per successful complete local Idle send, in completion-event order; earlier sends, encoding/queueing, partial/failed sends and SKP earn no credit. TX codec/scrambler and transport remain caller-owned. `handshake_complete()` reports historical evidence only, never a U0 transition.
 
-An Idle receive coding failure preserves its typed `CodecError` source, clears an unqualified receive run and leaves historical sends/qualification intact. Further receive calls and `into_coding_state()` report `CodingStateLost` until `reset` supplies externally re-established coding state; the unknown symbol's LFSR effect is not guessed. Successful `into_coding_state()` transfers RX state without reseeding, even for an incomplete attempt. `reset` clears all evidence and replaces RX state and scrambling policy. The 2 ms Idle timer, early-command handling, control-bit/port-role decisions, transport recovery, PHY behavior and all LTSSM transitions remain external. This is bounded software handshake accounting, not a complete Polling.Idle implementation or a physical/U0 compliance claim.
+An Idle receive coding failure preserves its typed `CodecError` source, clears an unqualified receive run and leaves historical sends/qualification intact. Further receive calls and `into_coding_state()` report `CodingStateLost` until `reset` supplies externally re-established coding state; the unknown symbol's LFSR effect is not guessed. Successful `into_coding_state()` transfers RX state without reseeding, even for an incomplete attempt. `reset` clears all evidence and replaces RX state and scrambling policy. The 2 ms Idle timer and transitions are external to this handshake unit. Early-command handling, transport recovery and PHY behavior are not implemented here. This is bounded software handshake accounting, not a physical/U0 compliance claim.
+
+`usb::superspeed::polling::Gen1HostPolling` composes the existing Active, Configuration and Idle
+handshakes for a downstream Gen1x1 port, with independent **12/12/2 ms** timers, monotonic caller
+timestamps, timeout history, Disable/Warm Reset exits and continuing receive coding state. Successful
+handshakes reach a modeled U0 exit; U0 initialization remains external. It assumes prior receiver
+detection, LFPS, equalization and symbol lock. Reset/Loopback peer controls require external policy;
+Disable/Warm Reset remain available while that policy is pending. Coding errors halt the attempt
+until external reacquisition. Deadline-first ordering is an explicit model convention, not a claim
+of normative event priority. Forty public-API tests cover timing, transitions and coding-state
+handoff. This is not a complete LTSSM, link controller or PHY.
 
 `usb::superspeed::framing::Gen1Framing` encodes and recognizes Gen1x1 HPSTART, DPPSTART, DPPEND, DPPABORT and LCSTART (USB 3.2 Revision 1.1 Tables 6-2, 7-9 and 7-10). Each canonical layout has three identical framing K-symbols followed by EPF. Recognition requires exactly four aligned, decoded/descrambled symbols and tolerates one arbitrary symbol substitution; it does not find stream boundaries.
 
@@ -219,13 +242,27 @@ An Idle receive coding failure preserves its typed `CodecError` source, clears a
 
 `Gen1LinkDecoder` accepts exactly one four-code-group framing set or eight-code-group command using caller-supplied, continuing RX decoder/descrambler state, including state handed off from Polling.Idle. TX encoding likewise preserves coding state; normal scrambling covers both command copies, while explicit disabled scrambling bypasses XOR without stopping LFSR advancement. Length errors consume nothing; framing/command validation errors consume the complete bounded input and preserve actual coding effects, including substituted COM/SKP symbols. An 8b/10b failure retains its typed cause and blocks decoding and state handoff until `reset` supplies externally re-established state. These are bounded codecs, not packet-body processing or a link controller: command placement, sequence/credit accounting, port-role and power-management policy, timers, SKP scheduling, recovery and LTSSM transitions remain caller-owned.
 
-The Gen 2 module implements 128b/132b data-block encoding/decoding, 128-bit training/SYNC/SDS control-block scrambling modes, and raw 192-bit SKP control-block framing. Gen 2 SKP payload fields are not validated; Gen 2 ordered-set sequencing, SKP insertion policy, link training and its link state machine are not implemented. The Gen 4 module can encode and decode one 480-symbol data block: it adds 24 RS(504,480) parity symbols, converts symbols between 11-bit binary and seven-trit forms, and corrects up to 12 symbol errors. A software marker carries data/control identity. Ordered-set placement, transmitter distribution, physical ternary signaling and the Gen 4 link state machine are not implemented. USB4 router/path management and USB3/PCIe/DisplayPort tunneling are not implemented. These software primitives do not run at USB4 line rate on the 96 MHz CPU.
+The Gen 2 module implements 128b/132b data-block encoding/decoding, 128-bit training/SYNC/SDS control-block scrambling modes, and raw 192-bit SKP control-block framing. Gen 2 SKP payload fields are not validated; Gen 2 ordered-set sequencing, SKP insertion policy, link training and its link state machine are not implemented. The Gen 4 module can encode and decode one 480-symbol data block: it adds 24 RS(504,480) parity symbols, converts symbols between 11-bit binary and seven-trit forms, and corrects up to 12 symbol errors. A software marker carries data/control identity. Ordered-set placement, transmitter distribution, physical ternary signaling and the Gen 4 link state machine are not implemented. These software primitives do not run at USB4 line rate on the 96 MHz CPU.
+
+`usb::usb4` implements a bounded **host-side routing/header model** for one router: at most 63
+non-control adapters, per-ingress HopID allocation, enabled/disabled entries, HopID rewrite, and
+transport-header HEC generation/single-bit correction. Thirty-four public-API tests include
+independent Appendix A vectors and all 32 single-bit header errors. The caller supplies adapter
+capabilities, connectivity and effective ingress selection. Disabling/releasing an entry changes a
+software snapshot; it does not drain hardware packets or establish a safe reuse delay. Payload
+transport, credits, topology discovery/configuration, control/link-management routing,
+USB3/PCIe/DisplayPort tunnels, complete links and PHY operation are not implemented. This model
+is neither an integrated USB4 controller nor an on-CPU line-rate implementation.
 
 ## Standalone ULPI transport
 
 The [FS/LS ULPI frontend](usb_ulpi.md) transports caller-supplied packets to an external PHY and
-reports raw receive bytes and errors. It is a standalone RTL block, not integrated into the brick;
-its interface, buffering limits and RTL/netlist verification are documented separately.
+reports raw receive bytes and errors. Its optional `usb_ulpi_fs_packet_buffer` holds two complete
+packets per direction, stages TX before launch, and provides backpressured ordered completion and
+RX records with sticky overflow reporting. Both sides share the same **60 MHz clock domain**;
+there is no CDC. Capacities 1, 2, 3, 5 and 128 are checked on RTL, synthesized netlists and generated
+Veryl. Neither block is integrated into the brick or board, configures the PHY, validates RX CRC,
+implements transactions, or establishes High-Speed operation or physical timing closure.
 
 ## QDF/1 depth feed
 
@@ -233,11 +270,17 @@ The [QDF guide](qdf.md) runs all three vectors from the [invented feed specifica
 The one-shot programs fit the 64-word instruction memory and preload 32 or 64 bytes of SRAM.
 Their real-Brick RTL traces reproduce the exact bytes/CRCs with at least 500 ns clock and CS phases
 at an assumed 96 MHz. The reusable 43-instruction serializer instead accepts nine bytes per SRAM
-mailbox submission; host-model tests stream packets up to 512 bytes. Refills stretch SCK low,
-so neither mode claims fixed 1 MHz operation or a heartbeat/refresh scheduler.
+mailbox submission. The production Tiny Tapeout wrapper now provides a synchronous serial SRAM
+host: loader header `30` reallocates five debug pins for preload while the CPU is reset and live
+refill while it runs; `31` restores PC observation. It uses the common CPU clock, not an independent
+SPI clock. Pin-only tests load all three vectors and stream a **512-byte** packet through the real
+SRAM and arbiter without memory backdoors. Refills stretch SCK low, so neither mode claims fixed
+1 MHz operation or a heartbeat/refresh scheduler.
 
-No CPU/ISA or nested-topology change is needed for these examples. Hardware use still needs an
-SRAM preload/refill path; the existing Tiny Tapeout loader cannot provide it. See the guide for
+No CPU/ISA or nested-topology change is needed for these examples. The optional host is a wrapper/
+arbiter integration change, not extra memory: the brick still has 128 bytes of SRAM. The external
+producer supplies complete packet encoding/CRC, scheduling and refill; these programs do not hold
+transactional books or a full 512-byte packet locally. See the guide for host ownership/reset rules,
 the raw `.mem` versus serializer-image distinction and autonomous storage limits.
 
 ## Full brick

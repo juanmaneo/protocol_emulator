@@ -98,6 +98,13 @@ The [ISA](isa.md) defines instructions, timing and trace formats. The Rust model
 
 The brick link lets a 32-bit CPU sit above or below another one, so the carry, zero and shift links continue across the boundary. `pe_cpu32` has `HAS_LO` and `HAS_HI` parameters that say whether a brick is below or above it. A stand-alone brick clears both and ties the link inputs to the single-CPU values. The cascade is a link, not a copy of the datapath, and the 64-bit examples (`carry_64`, `shift_64`) use it.
 
+The opt-in [`br_cascade_edge` adapter](multi_brick_edge.md) packages that link as four signals
+in each direction, supplies endpoint tie-offs, and adds no RTL clock cycles. It is not a
+serializer or electrical interface: a parallel off-chip edge needs eight simultaneous signal
+conductors, plus clock/reset and electrical support. The current Tiny Tapeout wrapper does not
+expose this adapter; its pin budget and the unvalidated board/timing requirements are documented
+separately from the same-die synchronous contract.
+
 ## U-shaped placement
 
 The four tiny CPUs sit in a U. CPU 0 holds bits 7:0, CPU 1 bits 15:8, CPU 2 bits 23:16 and CPU 3
@@ -152,11 +159,13 @@ does not qualify the current RTL ([status](STATUS.md#physical)).
 
 The [single-brick physical flow](../scripts/librelane/staged/README.md) now constrains each pair of
 nibbles to its own U-ordered region, separate from shared control, SRAM, eFPGA and eTPU. A recorded
-run reached legal placement and CTS. Rebalanced post-CTS capacity passes, but repair legalization
-still fails acceptance: diagnostic geometric placement does not satisfy the original-input
-helper-displacement guard. The production tool pin and guards are unchanged.
-The older rectangular `br_stage` runs are not evidence for this topology. The U has **no routed
-signoff result**; [status](STATUS.md#physical) and the [run evidence](../scripts/librelane/staged/RESULTS.md)
+run on an older frozen RTL revision reached legal placement and CTS. A later diagnostic corrects
+helper creation/ownership and passes geometry, original-input displacement and power checks, but
+fails setup timing and SRAM slew; it is not production-tool acceptance. The host-enabled TT wrapper
+is a new revision: production synthesis and three-corner linked-view checks pass, but the full staged
+U/ownership/capacity hooks and fresh physical qualification are still required. The production tool
+pin and guards are unchanged. The older rectangular `br_stage` runs are not evidence for this
+topology. The U has **no routed signoff result**; [status](STATUS.md#physical) and the [run evidence](../scripts/librelane/staged/RESULTS.md)
 distinguish accepted stages from failed repair attempts.
 
 ## Target
@@ -179,7 +188,13 @@ distinguish accepted stages from failed repair attempts.
 
 ### Shared SRAM interface
 
-The ASIC data memory is one `RM_IHPSG13_1P_64x16_c2` hard macro, separate from CPU instruction memory. A round-robin arbiter grants at most one request per clock to the CPU, eTPU or eFPGA serial adapter and tags each response for its requester. All three clients access the same storage directly.
+The ASIC data memory is one `RM_IHPSG13_1P_64x16_c2` hard macro, separate from CPU instruction memory. A round-robin arbiter grants at most one request per clock to the CPU, eTPU, eFPGA serial adapter or optional TT serial host and tags each response for its requester. All clients access the same storage directly; the host adds no memory bank or CPU.
+
+The default `br_brick` disables the host. The TT wrapper enables it internally and multiplexes its
+synchronous command/response pins onto `uio[6:2]` after loader header `30`; header `31` restores PC
+observation. It supports preload while the CPU is held reset and live refill without CPU reset.
+See the [host pin, ownership and reset contract](info.md#serial-sram-host-port). Software brick
+models retain their three original clients and do not model this TT-specific host transport.
 
 - The CPU addresses 32-bit words. Address `a` in `0..31` maps to SRAM word `2a` for bits 15:0 and `2a + 1` for bits 31:16. Both loads and stores access the low half first. Addresses `32..127` return zero on reads and discard writes without accessing SRAM.
 - The eFPGA and eTPU address 16-bit words directly with six address bits. A 32-bit CPU access is two independently arbitrated requests, not an atomic transaction. Programs must coordinate if multiple clients access the same data.

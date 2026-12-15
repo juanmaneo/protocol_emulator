@@ -15,7 +15,10 @@ Run it with `protocol_emulator --brick`. See [status](STATUS.md) for RTL integra
 | eFPGA | Four LUT4 cells, optional output registers, a 16-line bus and a 176-bit scan chain | `br_efpga` and `br_efpga_client` |
 
 The model exposes logical CPU and fabric I/O. Harness pin multiplexing and the physical I/O
-corridor are outside the model.
+corridor are outside the model. The TT RTL wrapper additionally enables an optional fourth SRAM
+client for [pin-accessible preload/live refill](info.md#serial-sram-host-port); that synchronous
+host transport and its separate reset domain are not implemented by these software models.
+Model memory setters are not evidence for the host path; its pin-only RTL benches are.
 
 ## 2. API
 

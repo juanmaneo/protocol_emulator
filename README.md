@@ -111,8 +111,10 @@ check list is in [docs/verification.md](docs/verification.md).
 
 See [docs/STATUS.md](docs/STATUS.md). In short: the software models and the SystemVerilog implement
 the single-brick topology, and the Veryl translation is checked against the SystemVerilog. Spade
-covers the ALU, two memories and bounded packed views, not the CPU or brick. Physical qualification
-is incomplete: legal placement/CTS exists, but repaired legalization, routing and signoff remain open.
+covers the ALU, two memories, bounded packed views and constant conditional generates, not the
+CPU or brick. The current host-enabled Tiny Tapeout wrapper passes production synthesis and
+three-corner linked-view checks, not physical signoff. Older U-placement/CTS evidence does not
+qualify this revision; current placement, routing, timing and signoff remain open.
 
 ## AI usage
 
