@@ -89,6 +89,14 @@ Repository workflows implemented in Rust are run through `cargo xtask`. For exam
 `scripts/bench.sh` entry point remains as a compatibility wrapper. Run `cargo xtask` without a
 command to list available tasks.
 
+## Python checks
+
+Install `test/requirements-dev.txt` and `test/requirements.txt` in a virtual environment; reinstall
+them in existing environments after dependency-pin changes. Ruff 0.17.5 supports the repository's
+unchanged lint selectors; older Ruff 0.15.12 cannot parse them. Mypy remains pinned to 1.20.0.
+The formatter also checks configured Markdown code blocks. For a whole-repository mypy invocation,
+use `--strict --explicit-package-bases` and the environment containing the test dependencies.
+
 ## Output directories
 
 Build output from both languages goes under `target/`, so `cargo clean` removes it. The image
