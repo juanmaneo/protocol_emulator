@@ -71,15 +71,19 @@ re-exports and constant tables need no LLVM record; functions, closures, async b
 opaque attributes do. Parse errors retain their source context, and nested runtime bodies cannot
 hide inside constant/type syntax. `cargo test -p xtask --test coverage` checks this public API.
 
-The final GNU workspace run exercised **986 passing cases**, plus the two normally ignored QDF
-and production-TT USB capture cases explicitly. The fresh instrumented repeat passed 798 cases,
-but the numerical coverage gate **failed**: **99.1733% lines, 98.2974% regions, 99.6868% functions**
-(76 lines, 151 regions and 3 functions uncovered). Source completeness passed for the 32-file source
-inventory. Defensive/error paths remain; no guard, threshold or exclusion was removed to force
-a pass. Exact commands, source fingerprints and per-location misses are retained under
-`target/integrated-checks/20261215-combined-final-d48f/`. This result does not claim all checks pass.
-The supported GNU environment used Flex 2.6.4 for the unchanged pinned Marlin/Verilator build;
-the host's Flex 2.6.10/header mismatch is not a passing build environment.
+The fresh GNU workspace run passes **1,027 cases**, including all six Marlin tests. Both normally
+ignored QDF/production-TT USB capture cases also pass when run explicitly: **1,029 cases total**.
+The unchanged `cargo xtask coverage` passes **9,239/9,239 lines, 8,717/8,717 regions and 968/968
+functions**, with source completeness checked across 32 files. The instrumented run passes 839
+cases; the two separately exercised RTL cases remain normally ignored there. This is not branch
+or MC/DC coverage.
+
+Public-contract tests cover encoding boundaries, pending descriptor replacement, endpoint identity,
+scheduling, FEC rejection and Polling transitions. Shared validated encoding and explicit internal
+state invariants remove contradictory fallbacks without relaxing public validation, thresholds or
+exclusions. Exact commands, all 361 before/after input hashes and reports are retained under
+`target/rust-workspace-final-20261215/`. The GNU build uses isolated Flex 2.6.4 with unchanged
+Verilator and Flex header pins; it does not use the host's incompatible Flex 2.6.10/header pair.
 
 ## Partitioner
 
@@ -95,9 +99,17 @@ the host's Flex 2.6.10/header mismatch is not a passing build environment.
 
 ## OCaml model
 
-The OCaml tests are in `ocaml/test/test_cpu.ml`. The harness is custom, with no external
-framework. They cover the same behaviour as the Rust tests, and the CLI through a subprocess run
-of the native binary.
+The OCaml tests are in `ocaml/test/`, using public model APIs and subprocess CLI entry points.
+The custom harness covers CPU behavior, shared SRAM, fabric routing, matrix jobs, invalid inputs
+and command failures. `test_brick_contract.ml` includes 600 ALU cases; `test_brick_cli.ml` exercises
+CLI error paths without production hooks.
+
+The unchanged full `cargo xtask coverage-ocaml` passes **1,885/1,885 points across all 24 measured
+files**, with no zero-count points. Its full project run includes seven transpiler suites, 54
+software-model groups and 58 Hardcaml groups. Evidence and per-file hashes are in
+`target/nonrust-validation-20261215/` and the final post-review repeat in
+`target/spade-review-checks/coverage-ocaml.log`. The measured scope is the software model and
+Hardcaml, not 100% instrumentation of the transpiler.
 
 Coverage uses bisect_ppx, which counts points: each branch of an `if`, each `match` arm and each
 sequence element. It has no line counter, so a point that is never hit fails the gate. Coverage
@@ -145,28 +157,28 @@ Spade through separate backends; see [README](../README.md#implementations) for 
 are used. Unsupported constructs return explicit errors rather than silently changing semantics.
 Edit the RTL, not the generated HDL sources.
 
-Spade covers the unsigned combinational ALU and the leaf memories `systemverilog/rtl/br_sram.sv` and
-`systemverilog/rtl/pe_instruction_memory_bank.sv`; it is **not a full-core or full-brick translation**.
-Bounded unsigned packed views also preserve descending word/bit selections, concatenation order
-and slice widths; scalar selections and unsupported dynamic shapes are rejected. The public CLI,
-real Spade compiler and RTL co-simulation cover 5,513 packed-view checks, not full CPU lowering;
-see [packed-view validation](../ocaml/transpiler/README.md#spade-packed-views).
-Sequential lowering supports default parameters, `$clog2`, constant size casts, one rising-edge
-input clock, nonblocking whole-scalar/whole-word assignments and nested `if`/`else`. Old-state
-reads, holds and last-assignment priority are preserved. Zero-based packed/unpacked word arrays
-have 1–1024 entries and 1–60-bit words; dynamic indices must exactly address power-of-two depths
-≥2. Bounded ascending generate loops may contain clocked processes owning disjoint words.
-Constant conditional-generate branches are selected before clock/driver analysis, preserving
-lexical scope, shadowing and generated names. The public CLI co-simulation checks 2,050 branch
-results, eight rejection cases and mutation detection. Runtime/X/Z conditions, overflow and
-unsupported active constructs fail explicitly. Run `python3 spade/test/check_generate.py --help`
-for its transpiler/compiler arguments.
+Spade translates the unsigned ALU, SRAM/instruction-bank leaves, full canonical `pe_nibble` and
+all eight banks of `pe_instruction_memory`. It is **not a full CPU or brick translation**.
+`python3 spade/test/check_canonical.py --help` describes the real compiler/co-simulation gate:
+**65,752 nibble, 30,454 instruction-memory and 2,048 wide/process comparisons**, with independent
+public-port expectations and mutation detection.
 
-Parameter overrides, sequential hierarchy, multiple clocks/asynchronous resets, blocking/partial
-writes, initialization, sequential `bit` signals, overlapping process drivers, whole-array
-operations and unsupported operators/shapes fail explicitly. Full nibble/CPU/brick translation
-remains unsupported; the [current blocker probes](../ocaml/transpiler/VALIDATION.md#current-first-lowering-blockers)
-check those failures rather than treating leaf coverage as full-core support.
+Supported lowering includes bounded whole-value blocking `always_comb`/`if`/`case`, sequential
+whole-value/whole-word writes, parameter-specialized child hierarchy with clock forwarding,
+lexical generate loops and packed values up to 4,096 bits. It preserves blocking source order,
+old-state sequential reads, bounds and independent word drivers. Checks reject incomplete
+assignments, conflicting drivers, cycles, unsupported signed widening and unchecked signed
+constant dependencies. No general X/Z control or one-bit Z equivalence is claimed.
+
+Separate public CLI gates cover **5,513 packed-view comparisons**, **65,537 packed connections**,
+**131,073 indexed-storage comparisons** and **1,025 comparisons per conditional-generate branch**.
+The exact supported subset and rejection contracts are in the
+[transpiler guide](../ocaml/transpiler/README.md#spade-packed-views).
+
+CPU lowering still needs runtime arithmetic/comparisons, dynamic bit reads, partial procedural
+writes/loops and output-sensitive child scheduling. Brick composition also needs the external SRAM
+macro contract and remaining clients. The [current blocker probes](../ocaml/transpiler/VALIDATION.md#current-first-lowering-blockers)
+retain these explicit rejections; successful nibble/memory checks are not full-core equivalence.
 
 `scripts/test_spade_alu.sh` regenerates the prefix ALU and exhaustively compares its result and
 group-generate/group-propagate outputs over 4,096 input combinations. The separate
@@ -298,10 +310,10 @@ The generator creates four cascade variants with one SRAM, separate paired-nibbl
 hashed, immutable configuration. Use its `PhysicalClassic` factory rather than plain Classic;
 run the process in a detached container without a container timeout. Fresh PDN, capacity,
 legalization and outline checks gate progress. The [staged flow guide](../scripts/librelane/staged/README.md)
-documents the factory and retained run evidence. Legal placement/CTS and repair experiments are
-for older frozen RTL. The older helper-origin/ownership diagnostic passes geometry, original-input
-displacement, capacity and power checks, but fails setup by **0.9113 ns** and has three SRAM slew
-violations. It is not production-tool acceptance.
+documents the factory and retained run evidence. Current-wrapper integration adds independent
+first-origin displacement checks, connectivity-based helper ownership, fresh supply-grid checks
+and optional actual-row whitespace reservation before CTS. None widens the 500/100 µm displacement
+bounds or the 85% regional capacity limit.
 
 Fresh production synthesis for the final host-enabled wrapper passes both enabled Yosys checkers
 with **20,410 instances**, **316,647.9918 µm²** reported cell area, zero unmapped cells/check errors,
@@ -311,9 +323,19 @@ with zero bad connections and zero warnings. These are synthesis/library/logical
 not physical PDN or STA. Their immutable source/tool/PDK/config evidence is in
 `target/physical-audit/current-host-y-20261215/` and `current-host-z-20261215/`; the
 [physical record](../scripts/librelane/staged/RESULTS.md) distinguishes them from historical runs.
-Full staged U ownership/helper/capacity integration and fresh floorplan through routing are still
-required for this wrapper. No production tool pin or guard was relaxed; there is no timing closure,
-routed signoff or precheck pass.
+The current-wrapper BK candidate completes routing and fill but fails integrated signoff: four
+Magic markers, slow setup **−3.313411 ns**, and antenna/electrical violations. The separate BL
+terminal export passes the **real pinned Tiny Tapeout precheck, 10/10 applicable checks**. Its
+PDN/export changes are target-only; precheck success does not certify timing or production defaults.
+
+Later candidates remove the four Magic markers in filled diagnostic geometry and retain native
+routing DRC0, but do not obtain an accepted outer route because antenna repair still fails. The
+latest CI diagnostic has **five Metal3 antenna violations**, **−0.696809 ns slow setup across four
+paths**, one SRAM slew violation and clock fanout 9 against 8. It has no accepted filled signoff or
+replacement precheck. Separate diagnostic results must not be combined into a signoff claim.
+Exact source, tool, PDK, configuration, insertion-history and report evidence for each candidate is
+indexed in the [physical record](../scripts/librelane/staged/RESULTS.md). Tool pins and acceptance
+guards remain unchanged.
 
 ## SystemC model
 
@@ -325,6 +347,11 @@ fabric configuration and a single-client eTPU job.
 tree, after checking the minimum versions (GCC 14 and Clang 19). The style is set by
 `systemc/.clang-format`, and the checks by `systemc/.clang-tidy`. Neither tool runs on
 `third_party/`, which holds vendored code.
+
+The final native check passes Clang 23.1.5 formatting and warning-fatal lint, plus complete GCC
+16.2.1 and Clang 23.1.5 builds/tests: 41 unit tests and 33 scenario configurations per compiler.
+Clang 19.1.7 formatting/lint also pass. These runs do not replace the unrun full historical
+compiler-image matrix; logs and source hashes are in `target/nonrust-validation-20261215/`.
 
 `cargo xtask compiler-matrix [row...]` checks that the version gate accepts exactly the compilers
 that build the code. Run it on the host after the dev image is built. The optional row names are

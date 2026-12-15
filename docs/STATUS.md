@@ -3,18 +3,12 @@
 Only open work is listed here. The [architecture](architecture.md) is the target; software,
 RTL simulation, synthesis and linked-library results are not physical signoff.
 
-## Coding rule gaps
-
-- Close the strict 100% Rust line/region/function coverage gate without private-item tests,
-  production test hooks or suppressions. Public-contract tests cover additional reachable paths;
-  defensive invariant/error branches remain unexecuted. See [verification](verification.md).
-
 ## Models and HDL
 
-- Spade still lacks full nibble, CPU and brick lowering. Remaining first blockers include
-  combinational processes, indexed part selects, wide packed values, packed-word writes and
-    parameterized hierarchy.
-  See the [transpiler limits](../ocaml/transpiler/VALIDATION.md#current-first-lowering-blockers).
+- Spade still lacks full CPU and brick lowering: runtime arithmetic/comparisons, dynamic bit reads,
+  partial procedural writes/loops, output-sensitive hierarchy scheduling and SRAM macro composition.
+  Full nibble and instruction-memory checks do not establish CPU/brick equivalence or general
+  four-state control semantics. See the [transpiler limits](../ocaml/transpiler/VALIDATION.md#current-first-lowering-blockers).
 - Arty A7 needs Vivado implementation, setup/hold and unconstrained-path/CDC review, 100 MHz timing
   closure, a bitstream and attached-board validation. Vivado and a board are unavailable here.
 
@@ -38,18 +32,18 @@ RTL simulation, synthesis and linked-library results are not physical signoff.
 
 ## Physical
 
-- Integrate full staged U-region ownership, helper/capacity and physical-power guards with the
-  current host-enabled TT wrapper, then qualify floorplan, PDN, placement and CTS. Older U-placement/
-  CTS evidence does not qualify this RTL revision; current acceptance stops at production synthesis.
-- Close post-CTS setup and SRAM slew without weakening timing, area or original-input displacement
-  guards. The older diagnostic passes geometry/displacement/power but fails setup by 0.9113 ns and
-  has three SRAM slew violations; it is not a production-tool or current-RTL acceptance result.
-- Qualify the standalone CPU, SRAM wrapper, eFPGA and single-client eTPU on current constraints.
-  Keep the fixed 1724.16 × 710.64 µm die and 10.4 ns target.
-- Finish legal harness pin/corridor validation and resolve PDN warnings and `DRT-0349`.
-- Complete flat routing, setup/hold, antenna, signoff DRC/LVS and Tiny Tapeout precheck. No integrated
-  routed signoff or precheck pass exists. Retain source/tool/PDK/config/report evidence with results;
-  see [physical evidence](../scripts/librelane/staged/RESULTS.md).
+- Finish integrated signoff and qualify the production configuration. BL passes all 10 applicable
+  Tiny Tapeout prechecks, but uses target-only PDN/export changes; that is not a production signoff.
+- Close setup, SRAM slew and clock fanout without relaxing the 10.4 ns target or displacement bounds.
+  Latest CI extracted diagnostics still miss slow setup by 0.696809 ns (four paths), exceed SRAM
+  slew on `A_DIN[7]` and have clock-leaf fanout 9 against a limit of 8. CI is not an accepted route.
+- Repair five remaining Metal3 antenna violations with real lower-metal protection or routing changes.
+  CI has routing DRC0 but no accepted outer detailed-routing result. Diagnostic Magic/KLayout DRC0
+  does not replace fresh accepted, filled signoff and precheck on the final configuration.
+- Qualify the standalone CPU, SRAM wrapper, eFPGA, single-client eTPU and final harness corridor;
+  resolve remaining PDN/`DRT-0349` concerns. Keep the fixed 1724.16 × 710.64 µm die.
+- Retain source/tool/PDK/config/report evidence and rerun timing, antenna, DRC/LVS and precheck after
+  every final physical change; see [physical evidence](../scripts/librelane/staged/RESULTS.md).
 
 ## Multi-brick
 

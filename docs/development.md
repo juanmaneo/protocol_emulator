@@ -96,6 +96,15 @@ them in existing environments after dependency-pin changes. Ruff 0.17.5 supports
 unchanged lint selectors; older Ruff 0.15.12 cannot parse them. Mypy remains pinned to 1.20.0.
 The formatter also checks configured Markdown code blocks. For a whole-repository mypy invocation,
 use `--strict --explicit-package-bases` and the environment containing the test dependencies.
+Run the Python tests together from the repository root with:
+
+```sh
+python -m pytest -q fpga ocaml/transpiler/test scripts spade/test test veryl/test
+```
+
+The staged-flow package keeps its `test_physical_config` module distinct from the wrapper test
+with the same basename. Optional physical integrations report skips unless their documented
+images and saved inputs are supplied; a skip is not physical validation.
 
 ## Output directories
 

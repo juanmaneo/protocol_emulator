@@ -9,8 +9,9 @@ fixed logic.
 ## Design
 
 The name comes from Russian nesting dolls (матрёшки). Four-bit slices form byte lanes, four lanes
-form a 32-bit CPU, and the CPU is one *brick*. One Tiny Tapeout ASIC is one brick. Bricks could
-later connect at their edges, but that interface is not specified yet.
+form a 32-bit CPU, and the CPU is one *brick*. One Tiny Tapeout ASIC is one brick. A digital
+[cascade connector](docs/multi_brick_edge.md) joins bricks; electrical pin allocation, board timing
+and coordinated stalls still need qualification.
 
 A brick has a 32-bit CPU in the center, an eFPGA and a 64 × 16 data SRAM on the west side, and an
 eTPU (a small matrix unit) on the east side. The CPU, the fabric and the eTPU share the SRAM
@@ -37,7 +38,7 @@ hardware descriptions are checked against the SystemVerilog reference.
 | Transaction-level model | SystemC (C++23) | Model and testbench; full-brick topology |
 | RTL (reference) | SystemVerilog | The hardware the Tiny Tapeout top wires together |
 | Generated RTL | Veryl | Generated from the SystemVerilog; matches it cycle by cycle in simulation |
-| Generated RTL | Spade | ALU slice and two memories, co-simulated against the SystemVerilog |
+| Generated RTL | Spade | ALU, full nibble and instruction-memory hierarchy co-simulated against SystemVerilog; not a full CPU/brick |
 | Hardware model | Hardcaml (OCaml) | Full-brick model checked against directed and seeded RTL traces |
 
 All the software models and the SystemVerilog core implement the [instruction set](docs/isa.md)
@@ -60,8 +61,9 @@ The memory runner regenerates `spade/src/br_sram.spade` and
 SystemVerilog, not the generated files. It needs Spade 0.21, Icarus Verilog and OCaml/Dune. To
 use a local compiler, set `SPADE` to its path. Details are in [spade/test/README.md](spade/test/README.md).
 
-Spade is not a full translation of the core. It does not cover the CPU or the brick, and the
-checks do not establish equivalence for unknown (X/Z) controls or addresses. The
+`python3 spade/test/check_canonical.py --help` describes the additional full-nibble and eight-bank
+instruction-memory co-simulation. Spade is not a full translation of the CPU or brick, and these
+checks do not establish general equivalence for unknown (X/Z) controls or addresses. The
 [OCaml transpiler](ocaml/transpiler/README.md) generates the Spade and Veryl sources from a bounded
 SystemVerilog subset. See [verification](docs/verification.md#ocaml-systemverilog-transpiler).
 
@@ -111,10 +113,10 @@ check list is in [docs/verification.md](docs/verification.md).
 
 See [docs/STATUS.md](docs/STATUS.md). In short: the software models and the SystemVerilog implement
 the single-brick topology, and the Veryl translation is checked against the SystemVerilog. Spade
-covers the ALU, two memories, bounded packed views and constant conditional generates, not the
-CPU or brick. The current host-enabled Tiny Tapeout wrapper passes production synthesis and
-three-corner linked-view checks, not physical signoff. Older U-placement/CTS evidence does not
-qualify this revision; current placement, routing, timing and signoff remain open.
+covers the ALU, full nibble, instruction-memory hierarchy and bounded packed/process constructs,
+not the CPU or brick. Rust and OCaml pass their strict coverage gates. A target-only physical
+candidate passes all 10 applicable Tiny Tapeout prechecks, but integrated timing, antenna and
+production-configuration signoff remain open; precheck alone is not signoff.
 
 ## AI usage
 
