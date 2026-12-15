@@ -50,7 +50,7 @@ module arty_a7_brick_loader (
   assign cfg_header = byte_data[7:2] == 6'b0001_00;
   assign out_header = byte_data[7:4] == 4'h2;
 
-  assign imem_we = load && byte_valid && busy && !cmd_cfg && cnt[0];
+  assign imem_we = rst_n && load && byte_valid && busy && !cmd_cfg && cnt[0];
   assign imem_addr = cnt[6:1];
   assign imem_data = {high_byte, byte_data};
   assign cfg_shift = {4{load && shifting}} & (4'b0001 << cmd_b);
@@ -91,15 +91,19 @@ module arty_a7_brick_loader (
     end
   end
 
-  // Set by the last IMEM byte. It is not reset by rst_n, so a button press keeps the program. Its
-  // power-up value is a declaration initial value on purpose, so it is not a reset.
+  // A replacement header invalidates the old image before any word is overwritten. Only the
+  // accepted final write makes it executable again. BTN0 preserves validity, not an aborted load.
+  // The declaration initial value describes FPGA configuration state, not a runtime reset.
   /* verilator lint_off PROCASSINIT */
   logic loaded = 1'b0;
   /* verilator lint_on PROCASSINIT */
   assign program_loaded = loaded;
 
   always_ff @(posedge clk) begin
-    if (busy && byte_valid && !cmd_cfg && cnt == IMEM_LAST) loaded <= 1'b1;
+    if (rst_n && load && byte_valid) begin
+      if (!busy && imem_header) loaded <= 1'b0;
+      else if (imem_we && last) loaded <= 1'b1;
+    end
   end
 
   always_ff @(posedge clk) begin

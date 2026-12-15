@@ -6,7 +6,10 @@ checked-in board interface; qualification of the [target brick](architecture.md)
 is tracked separately in [status](STATUS.md).
 
 The demo has simulation and Yosys synthesis checks. Vivado timing and hardware operation are
-not verified here. See [Not validated](#not-validated).
+not verified here. See [Validation evidence](#validation-evidence) and
+[Not validated](#not-validated). Changes follow the
+[generic](../coding_rules/generic_rules.md) and
+[SystemVerilog](../coding_rules/systemverilog_rules.md) rules.
 
 ## Controls and LEDs
 
@@ -20,7 +23,7 @@ not verified here. See [Not validated](#not-validated).
 | --- | --- | --- |
 | LD4 (`led[0]`) | heartbeat | Blinks slowly while the clock runs. |
 | LD5 (`led[1]`) | OLED demo started | The SPI waveform is being drawn on the OLED. |
-| LD6 (`led[2]`) | program loaded | A full IMEM image has arrived since power-up. |
+| LD6 (`led[2]`) | program loaded | The current IMEM image is complete. A new IMEM header clears it until all 64 words arrive. |
 | LD7 (`led[3]`) | trap | The brick met an illegal word and stopped. |
 
 The RGB LEDs stay off.
@@ -84,22 +87,27 @@ the trapping word's address.
    The tool sends a 64-word IMEM image. It pads a short listing with NOPs (`0xE000`), the reference
    models' starting contents in `docs/isa.md`. Its options:
    - `--view N` sets `out_sel` (for example 6 to show `trap_pc` on JB).
-   - `--efpga BRIDGE=FILE` sends a 22-byte eFPGA configuration, hex bytes in `FILE`,
-     for fabric slot 0 to 3 (`BRIDGE` is the tool’s argument name).
+   - `--efpga BRIDGE=FILE` sends a 22-byte eFPGA configuration, hex bytes in `FILE`.
+     Use `BRIDGE=0`: the current brick has one physical fabric. The loader retains selectors
+     1 to 3 for protocol compatibility, but those lanes have no hardware and their output views are zero.
      The chain layout is in the header of `systemverilog/rtl/br_efpga.sv`. Byte 0 is shifted in first, bit 7 of each
      byte first, so byte 0 is bits 175:168 of the configuration vector.
    - `--dump FILE` writes the byte stream to `FILE` instead of sending it.
 
    The port is 115200 baud, 8N1, with no flow control. `/dev/ttyUSB1` is the usual name of the Arty's
    USB-UART on Linux. Check it with `ls /dev/serial/by-id` or `dmesg`.
-4. LD6 lights when the last IMEM byte arrives. It stays lit until power-off.
+4. LD6 lights when the last IMEM byte is accepted while SW3 is up and BTN0 is released.
+   It survives BTN0, but the next IMEM header clears it immediately.
 5. Set SW3 down. The brick runs from PC 0. LD5 lights once the OLED shows the SPI stream.
 6. To restart the brick, press BTN0. IMEM stays loaded, but the eFPGA configurations and `out_sel`
    are cleared. To load them again, rerun the tool with `--efpga` and `--view` and with SW3 up. It
    sends the program too.
 
-A command is dropped if SW3 goes down before it is complete. An interrupted IMEM load leaves a mix of
-old and new words, and LD6 does not show it, so load the program again before setting SW3 down.
+A command is dropped if SW3 goes down before it is complete. An interrupted IMEM load can leave a
+mix of old and new words, but LD6 stays off and the brick stays in reset, even after BTN0. Reload a
+complete image with SW3 up before running again. A final byte coinciding with SW3 going down or
+BTN0 reset is not accepted as a completed image. There is no UART acknowledgement or checksum;
+this interlock detects an incomplete image, not arbitrary serial corruption.
 
 ## The demo program
 
@@ -146,12 +154,14 @@ window and draws CS#, SCK, MOSI and MISO as waveforms.
 ## Build and test
 
 ```sh
-cargo xtask fpga-test   # host-loader integration tests, then the Icarus bench; must print PASS
-cargo xtask fpga-synth  # Verilator -Wall lint, Yosys synth_xilinx, and the netlist for Vivado
-cargo xtask sv-check 200  # production RTL lint, synthesis and simulation against the Rust model
+cargo test -p xtask --test fpga_load  # host-loader tests, including a pseudo-terminal
+sh fpga/check_arty_a7_reload.sh       # independent loader tests + compiled full board bench
+cargo xtask fpga-test                # alternative full-board Icarus route; see evidence below
+cargo xtask fpga-synth               # Verilator -Wall lint, Yosys synth_xilinx, Vivado netlist
+cargo xtask sv-check 200             # production RTL checks against the Rust model
 ```
 
-These gates have been verified with Verilator 5.054, Yosys 0.66 and Icarus Verilog 13.0.
+The completed checks below used Verilator 5.054, Yosys 0.66 and Icarus Verilog 13.0.
 The `protocol-emulator-dev:latest` image tested with Verilator 5.032 is not compatible: that
 Verilator does not recognize the `PROCASSINIT` warning used by the narrowly scoped lint pragmas
 around the intentional FPGA register initializers. Use the verified toolchain for these gates;
@@ -167,7 +177,20 @@ the program through the UART, checks the brick stays in reset until the load com
 the OLED framing, the two waveform images and the SPI frames. It then loads a program that traps,
 and checks the trap outputs. It also checks that cold-start reset remains asserted for the
 first three clocks and releases after the fourth, and that BTN0 holds the brick in reset without
-clearing the loaded program.
+clearing the loaded program. Finally, it interrupts a replacement image and checks, using LD6 and
+JA only, that neither dropping SW3 nor pressing BTN0 releases the incomplete program.
+
+`sh fpga/check_arty_a7_reload.sh` runs a separate byte-interface scoreboard against both the loader
+RTL and a Yosys-synthesized loader netlist. Each runs three cases: interrupted replacement and
+recovery, dropping load at the final byte, and reset at the final byte. The scoreboard observes only
+public ports and checks all 64 written words, initial validity, and validity retained across BTN0.
+It then runs the existing full-board/OLED bench with Verilator's compiled timing simulator, using
+two build jobs. `sh fpga/check_arty_a7_reload.sh loader` runs only the six short loader checks.
+Logs, generated netlists, IMEM data and simulator builds are under `target/fpga/arty_a7_reload/`.
+The runner selects `VERILATOR` (default: the PATH executable) and fails descriptively before board
+compilation for versions below 5.054. Loader-only mode does not require Verilator. It fails on tool
+errors, warnings, or missing `PASS` markers. It does not replace the CPU,
+fabric, SRAM clients or OLED RTL with test doubles.
 
 `cargo xtask fpga-synth` (also available as `scripts/fpga_synth.sh`) writes `target/fpga/arty_a7_top.v` for Vivado and reports Yosys resource estimates.
 
@@ -180,10 +203,36 @@ Use the resource counts emitted by `cargo xtask fpga-synth` for the RTL being bu
 reports timing and implementation resources separately. The FPGA uses `fpga/br_sram_macro.sv`,
 a behavioral 64 × 16 memory, in place of the ASIC SRAM macro.
 
+## Validation evidence
+
+- The independent loader cases failed against the original RTL for all three hazards, then passed
+  against both the fixed RTL and the synthesized loader netlist (six Icarus runs).
+- The compiled full-board bench passed: 9,621 observed SPI frames, two OLED images, trap at PC 2,
+  retained program after BTN0, and the interrupted-reload interlock. It took about 6 seconds of
+  simulation wall time after compilation; this is simulation evidence, not attached-board evidence.
+- `cargo test -p xtask --test fpga_load`: six host tests passed, including pseudo-terminal transport.
+- `cargo xtask fpga-synth`: warning-free board lint and both Xilinx synthesis passes completed.
+  The plain Yosys estimate was 5,286 LUT1–6 cells, 4,459 flip-flops, 16 LUTRAM cells,
+  no BRAM and four DSP48E1 cells. These are synthesis estimates, not placed resources.
+- The final `cargo xtask sv-check 200` rerun matched 313 core, CPU, brick, wrapper and eTPU
+  comparisons against Rust; the prerequisite-aware QDF and USB capture suites also passed.
+  This checks the shared RTL without modifying it.
+- `cargo xtask fpga-test`: its six host tests passed, but the Icarus board simulation did **not**
+  complete within a 600-second host limit. A separate 10-second verbose run advanced 143,438
+  time steps, so it was not simply stuck at time zero. Do not count this route as passed;
+  the complete board result above is from Verilator. The short Icarus loader cases did finish.
+
 ## Not validated
 
-- Vivado: synthesis, place and route, timing, the bitstream (`fpga/build.tcl`) and programming.
-- The board: the pins, LEDs, OLED, UART and its device name, and power-up behaviour.
-- Timing: no slack is known at 100 MHz, and none at 96 MHz either.
-- The host loader was tested through a pseudo-terminal, not a real USB-UART.
-- The bench uses shortened OLED timings. The board uses the values in `fpga/arty_a7_top.sv`.
+- Vivado implementation and timing could not run: no `vivado` executable was found in `PATH`,
+  `/opt`, or `/tools/Xilinx`. `/tools/Xilinx/2025.1` contains auxiliary `gnu`, `lnx64` and `tps`
+  directories, not a Vivado installation. No bitstream was produced or programmed by these checks.
+- No Arty/FTDI USB-JTAG device or `/dev/ttyUSB*` serial port was visible. The pins, LEDs, OLED,
+  physical UART, power-up behaviour and device name remain unverified on hardware.
+- The XDC supplies package pins and the 10 ns clock, not complete board-level I/O timing budgets.
+  `fpga/build.tcl` currently gates bitstream creation on setup slack only; hold timing, unconstrained
+  paths and CDC constraints also require review in Vivado. No setup or hold slack is known at
+  100 MHz or 96 MHz. Do not infer timing closure from Yosys synthesis or these simulations.
+- The host loader was tested through a pseudo-terminal, not a real USB-UART. The full-board bench
+  uses 16 clocks per UART bit rather than the production 868, and shortened OLED startup waits.
+  It retains the production OLED SPI rate. Board defaults are in `fpga/arty_a7_top.sv`.

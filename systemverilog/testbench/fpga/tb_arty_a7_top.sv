@@ -267,8 +267,29 @@ module tb_arty_a7_top;
              dut.trap_pc, dut.trap_word);
     end
 
-    $display("PASS: brick loaded over UART and run: %0d SPI frames, two OLED images, trap at pc %0d",
-             spi_frames, dut.trap_pc);
+    // Replacing only one word must invalidate the old image through the public board interface.
+    sw[3] = 1'b1;
+    wait_clocks(4);
+    send_byte(8'h00);
+    if (led[2] !== 1'b0) $fatal(1, "FAIL: an IMEM header must clear LD6 before replacement");
+    send_byte(8'hE0);
+    send_byte(8'h00);
+    sw[3] = 1'b0;
+    wait_clocks(32);
+    if (led[2] !== 1'b0 || ja !== 8'h00) begin
+      $fatal(1, "FAIL: an interrupted replacement must leave LD6 off and the brick reset");
+    end
+    btn[0] = 1'b1;
+    wait_clocks(8);
+    btn[0] = 1'b0;
+    wait_clocks(32);
+    if (led[2] !== 1'b0 || ja !== 8'h00) begin
+      $fatal(1, "FAIL: BTN0 must not make an interrupted replacement executable");
+    end
+
+    $display("PASS: brick loaded over UART: %0d SPI frames, two OLED images, trap at pc %0d, reload interlock",
+             spi_frames, TRAP_PC);
+    $display("PASS");
     $finish;
   end
 

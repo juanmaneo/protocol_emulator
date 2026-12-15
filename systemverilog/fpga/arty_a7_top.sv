@@ -97,8 +97,9 @@ module arty_a7_top #(
   assign load = inputs_sync[6];
 
   // While load is high the brick is in reset and takes its program. It also stays in reset until a
-  // complete IMEM image has been loaded since power-up, because docs/isa.md requires all 64 words to
-  // be loaded before a hardware brick runs. The SPI monitor and the OLED stream follow the brick.
+  // complete current IMEM image has been loaded, because docs/isa.md requires all 64 words before
+  // a hardware brick runs. An aborted replacement invalidates the old image. The SPI monitor and
+  // the OLED stream follow the brick.
   assign brick_rst_n = !reset && !load && program_loaded;
   assign monitor_enable = brick_rst_n;
 
