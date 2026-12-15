@@ -23,7 +23,9 @@ pub use staged_tx::{
 
 use thiserror::Error;
 
-use crate::isa::{Cond, EncodeError, IMEM_WORDS, Instr};
+use crate::isa::{
+    Cond, EncodeError, Encoding, Field, FieldValues, IMEM_WORDS, Instr, THREE_BIT_VALUES,
+};
 
 use super::{
     DataPid, FULL_SPEED_CLOCKS_PER_BIT, HandshakePid, LOW_SPEED_CLOCKS_PER_BIT, LineState,
@@ -34,6 +36,32 @@ use super::{
 pub const FULL_SPEED_HANDSHAKE_CAPTURE_SLOTS: usize = 19;
 /// Data-memory word containing the handshake receiver's completion flag (zero then one).
 pub const FULL_SPEED_HANDSHAKE_COMPLETE_ADDRESS: u8 = 19;
+
+const HANDSHAKE_ADDRESSES: [Field<7>; FULL_SPEED_HANDSHAKE_COMPLETE_ADDRESS as usize + 1] =
+    FieldValues::<7, { FULL_SPEED_HANDSHAKE_COMPLETE_ADDRESS as usize + 1 }>::VALUES;
+const JUMP_ADDRESSES: [Field<6>; IMEM_WORDS] = FieldValues::<6, IMEM_WORDS>::VALUES;
+
+// Bit stuffing bounds equal-state runs to eight slots including the SYNC boundary.
+// Fixed-size chunks retain timing even if a future producer yields a longer run.
+const FULL_SPEED_DELAYS: [Field<12>; 8] = PacketDelays::<FULL_SPEED_CLOCKS_PER_BIT>::VALUES;
+const LOW_SPEED_DELAYS: [Field<12>; 8] = PacketDelays::<LOW_SPEED_CLOCKS_PER_BIT>::VALUES;
+
+struct PacketDelays<const CLOCKS_PER_BIT: usize>;
+
+impl<const CLOCKS_PER_BIT: usize> PacketDelays<CLOCKS_PER_BIT> {
+    const VALUES: [Field<12>; 8] = {
+        // Constant evaluation proves every duration is in 0..=510, before any program runs.
+        assert!(CLOCKS_PER_BIT >= 2 && CLOCKS_PER_BIT <= 64);
+        let fields = FieldValues::<12, 512>::VALUES;
+        let mut delays = [fields[0]; 8];
+        let mut index = 0;
+        while index < delays.len() {
+            delays[index] = fields[(index + 1) * CLOCKS_PER_BIT - 2];
+            index += 1;
+        }
+        delays
+    };
+}
 
 /// Reports why captured Full-Speed input pins cannot be decoded.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Error)]
@@ -68,36 +96,61 @@ pub enum FirmwareReceiveError {
 /// # Errors
 /// Returns [`FirmwareError::InstructionEncoding`] if an instruction cannot be encoded.
 pub fn compile_full_speed_handshake_receiver() -> Result<Vec<u16>, FirmwareError> {
+    let reg = THREE_BIT_VALUES[0];
+    let complete_address = HANDSHAKE_ADDRESSES[FULL_SPEED_HANDSHAKE_COMPLETE_ADDRESS as usize];
     let mut words = vec![
-        instruction(Instr::Ldi { reg: 0, imm: 0 })?,
-        instruction(Instr::Store {
-            reg: 0,
-            addr: FULL_SPEED_HANDSHAKE_COMPLETE_ADDRESS,
-        })?,
-        instruction(Instr::Wait { high: true, pin: 0 })?,
-        instruction(Instr::Wait { high: true, pin: 1 })?,
-        instruction(Instr::Dly { cycles: 2 })?,
+        Encoding::Ldi { reg, imm: 0 }.encode(),
+        Encoding::Store {
+            reg,
+            addr: complete_address,
+        }
+        .encode(),
+        Encoding::Wait {
+            high: true,
+            pin: THREE_BIT_VALUES[0],
+        }
+        .encode(),
+        Encoding::Wait {
+            high: true,
+            pin: THREE_BIT_VALUES[1],
+        }
+        .encode(),
+        Encoding::Dly {
+            cycles: Field::from_byte(2),
+        }
+        .encode(),
     ];
-    for address in 0..FULL_SPEED_HANDSHAKE_COMPLETE_ADDRESS {
-        words.push(instruction(Instr::In { reg: 0 })?);
-        words.push(instruction(Instr::Store {
-            reg: 0,
-            addr: address,
-        })?);
-        if address + 1 < FULL_SPEED_HANDSHAKE_COMPLETE_ADDRESS {
-            words.push(instruction(Instr::Dly { cycles: 5 })?);
+    for (index, &address) in HANDSHAKE_ADDRESSES[..FULL_SPEED_HANDSHAKE_COMPLETE_ADDRESS as usize]
+        .iter()
+        .enumerate()
+    {
+        words.push(Encoding::In { reg }.encode());
+        words.push(Encoding::Store { reg, addr: address }.encode());
+        if index + 1 < FULL_SPEED_HANDSHAKE_COMPLETE_ADDRESS as usize {
+            words.push(
+                Encoding::Dly {
+                    cycles: Field::from_byte(5),
+                }
+                .encode(),
+            );
         }
     }
-    words.push(instruction(Instr::Ldi { reg: 0, imm: 1 })?);
-    words.push(instruction(Instr::Store {
-        reg: 0,
-        addr: FULL_SPEED_HANDSHAKE_COMPLETE_ADDRESS,
-    })?);
-    words.push(instruction(Instr::Jmp {
-        cond: Cond::Always,
-        pin: 0,
-        addr: 63,
-    })?);
+    words.push(Encoding::Ldi { reg, imm: 1 }.encode());
+    words.push(
+        Encoding::Store {
+            reg,
+            addr: complete_address,
+        }
+        .encode(),
+    );
+    words.push(
+        Encoding::Jmp {
+            cond: Cond::Always,
+            pin: THREE_BIT_VALUES[0],
+            addr: JUMP_ADDRESSES[63],
+        }
+        .encode(),
+    );
     Ok(words)
 }
 
@@ -158,7 +211,7 @@ pub enum FirmwareError {
 /// [`FirmwareError::ProgramTooLong`] when the program does not fit instruction memory, or
 /// [`FirmwareError::InstructionEncoding`] if an instruction field is invalid.
 pub fn compile_full_speed_packet(packet: &UsbPacket) -> Result<Vec<u16>, FirmwareError> {
-    compile_packet(packet, FULL_SPEED_CLOCKS_PER_BIT, 0b01, 0b10)
+    compile_packet(packet, &FULL_SPEED_DELAYS, 0b01, 0b10)
 }
 
 /// Compiles a USB 1.x Low-Speed packet into an 8-bit CPU program.
@@ -179,12 +232,12 @@ pub fn compile_low_speed_packet(packet: &UsbPacket) -> Result<Vec<u16>, Firmware
     if matches!(packet.kind, PacketKind::Sof(_)) {
         return Err(FirmwareError::UnsupportedPacket);
     }
-    compile_packet(packet, LOW_SPEED_CLOCKS_PER_BIT, 0b10, 0b01)
+    compile_packet(packet, &LOW_SPEED_DELAYS, 0b10, 0b01)
 }
 
 fn compile_packet(
     packet: &UsbPacket,
-    clocks_per_bit: usize,
+    delays: &[Field<12>; 8],
     j_pins: u8,
     k_pins: u8,
 ) -> Result<Vec<u16>, FirmwareError> {
@@ -193,47 +246,55 @@ fn compile_packet(
     }
 
     let mut words = vec![
-        instruction(Instr::Ldi {
-            reg: 1,
+        Encoding::Ldi {
+            reg: THREE_BIT_VALUES[1],
             imm: j_pins,
-        })?,
-        instruction(Instr::Ldi {
-            reg: 2,
+        }
+        .encode(),
+        Encoding::Ldi {
+            reg: THREE_BIT_VALUES[2],
             imm: k_pins,
-        })?,
-        instruction(Instr::Ldi { reg: 3, imm: 0 })?,
+        }
+        .encode(),
+        Encoding::Ldi {
+            reg: THREE_BIT_VALUES[3],
+            imm: 0,
+        }
+        .encode(),
     ];
-    for (state, slots) in line_runs(&packet.full_speed_line_states()) {
-        let cycles = slots
-            .checked_mul(clocks_per_bit)
-            .and_then(|cycles| cycles.checked_sub(2))
-            .filter(|cycles| *cycles <= 0x0fff)
-            .ok_or(FirmwareError::DelayOutOfRange { slots })?;
-        words.push(instruction(Instr::Out {
-            reg: line_register(state),
-        })?);
-        words.push(instruction(Instr::Dly {
-            cycles: u16::try_from(cycles).map_err(|_| FirmwareError::DelayOutOfRange { slots })?,
-        })?);
+    for run in packet
+        .full_speed_line_states()
+        .chunk_by(|left, right| left == right)
+    {
+        for chunk in run.chunks(delays.len()) {
+            words.push(
+                Encoding::Out {
+                    reg: line_register(chunk[0]),
+                }
+                .encode(),
+            );
+            words.push(
+                Encoding::Dly {
+                    cycles: delays[chunk.len() - 1],
+                }
+                .encode(),
+            );
+        }
     }
 
-    let hold_address = words.len();
-    let word_count = hold_address + 1;
-    if word_count > IMEM_WORDS {
-        return Err(FirmwareError::ProgramTooLong {
-            words: word_count,
-            capacity: IMEM_WORDS,
-        });
-    }
-    let hold_address = u8::try_from(hold_address).map_err(|_| FirmwareError::ProgramTooLong {
-        words: word_count,
+    // A six-bit terminal address also proves the entire program fits in IMEM.
+    let hold_address = Field::new(words.len()).ok_or(FirmwareError::ProgramTooLong {
+        words: words.len() + 1,
         capacity: IMEM_WORDS,
     })?;
-    words.push(instruction(Instr::Jmp {
-        cond: Cond::Always,
-        pin: 0,
-        addr: hold_address,
-    })?);
+    words.push(
+        Encoding::Jmp {
+            cond: Cond::Always,
+            pin: THREE_BIT_VALUES[0],
+            addr: hold_address,
+        }
+        .encode(),
+    );
     Ok(words)
 }
 
@@ -253,33 +314,15 @@ const fn is_supported_packet(packet: &UsbPacket) -> bool {
 }
 
 /// Returns the output register for a differential line state.
-const fn line_register(state: LineState) -> u8 {
+const fn line_register(state: LineState) -> Field<3> {
     match state {
-        LineState::J => 1,
-        LineState::K => 2,
-        LineState::Se0 => 3,
+        LineState::J => THREE_BIT_VALUES[1],
+        LineState::K => THREE_BIT_VALUES[2],
+        LineState::Se0 => THREE_BIT_VALUES[3],
     }
 }
 
-/// Encodes one instruction and propagates an invalid field rather than assuming it fits.
-const fn instruction(instruction: Instr) -> Result<u16, FirmwareError> {
-    match instruction.encode() {
-        Ok(word) => Ok(word),
-        Err(error) => Err(FirmwareError::InstructionEncoding(error)),
-    }
-}
-
-/// Groups adjacent equal line states so a single OUT/DLY pair can hold each run.
-fn line_runs(states: &[LineState]) -> Vec<(LineState, usize)> {
-    let mut runs = Vec::new();
-    for &state in states {
-        if let Some((last_state, slots)) = runs.last_mut()
-            && *last_state == state
-        {
-            *slots += 1;
-        } else {
-            runs.push((state, 1));
-        }
-    }
-    runs
+/// Keeps the raw-instruction boundary for the staged transmitter; typed emitters need no adapter.
+fn instruction(instruction: Instr) -> Result<u16, FirmwareError> {
+    instruction.encode().map_err(FirmwareError::from)
 }

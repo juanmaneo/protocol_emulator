@@ -1180,26 +1180,15 @@ impl FullSpeedEndpoint {
             }
         };
         if received_toggle == self.next_pid {
-            self.received_out.push(payload.to_vec());
-            self.next_pid = self.next_pid.next();
+            self.accept_out_payload(payload);
         }
         Ok(HandshakePid::Ack)
     }
 
-    fn receive_isochronous_out_data(
-        &mut self,
-        pid: DataPid,
-        payload: &[u8],
-    ) -> Result<(), EndpointError> {
-        if self.direction != EndpointDirection::Out {
-            return Err(EndpointError::WrongDirection);
-        }
-        self.validate_payload(payload)?;
-        if pid != DataPid::Data0 {
-            return Err(EndpointError::UnsupportedDataPid(pid));
-        }
+    // Callers validate the payload size, expected PID and halt state before delivery.
+    fn accept_out_payload(&mut self, payload: &[u8]) {
         self.received_out.push(payload.to_vec());
-        Ok(())
+        self.next_pid = self.next_pid.next();
     }
 
     /// Returns the next DATA packet for an IN token, or the appropriate NAK/STALL handshake.
@@ -1213,26 +1202,21 @@ impl FullSpeedEndpoint {
         if self.direction != EndpointDirection::In {
             return Err(EndpointError::WrongDirection);
         }
+        Ok(self.next_non_isochronous_in_packet())
+    }
+
+    // The public entry point or the device's direction-filtered lookup validates IN direction.
+    fn next_non_isochronous_in_packet(&mut self) -> UsbPacket {
         if self.halted {
-            return Ok(UsbPacket::handshake(HandshakePid::Stall));
+            return UsbPacket::handshake(HandshakePid::Stall);
         }
         if self.pending_in.is_none() {
             self.pending_in = self.transmit_queue.pop_front();
         }
         match &self.pending_in {
-            Some(payload) => Ok(UsbPacket::data(self.next_pid.pid(), payload.clone())),
-            None => Ok(UsbPacket::handshake(HandshakePid::Nak)),
+            Some(payload) => UsbPacket::data(self.next_pid.pid(), payload.clone()),
+            None => UsbPacket::handshake(HandshakePid::Nak),
         }
-    }
-
-    fn next_isochronous_in_packet(&mut self) -> Result<Option<UsbPacket>, EndpointError> {
-        if self.direction != EndpointDirection::In {
-            return Err(EndpointError::WrongDirection);
-        }
-        Ok(self
-            .transmit_queue
-            .pop_front()
-            .map(|payload| UsbPacket::data(DataPid::Data0, payload)))
     }
 
     /// Retires the pending IN packet after the host acknowledges it.
@@ -1429,33 +1413,38 @@ enum PendingOut {
     Ignore,
 }
 
+// Class-OUT states hold an index into the append-only registration table. Their payload
+// always exists in the device's buffer; no separate optional request can contradict the state.
 #[derive(Clone, Copy)]
 enum ControlTransferState {
     Idle,
     DataIn { packets_remaining: usize },
-    DataOut { bytes_received: usize },
+    DataOut(usize),
     StatusOut,
     StatusIn(Option<ControlStatusAction>),
+    ClassControlOutStatus(usize),
 }
 
+// SETUP validates these indices. Descriptor replacement, reset and a new SETUP cancel the
+// action instead of committing stale indices; physical endpoint storage is append-only.
 #[derive(Clone, Copy)]
 enum ControlStatusAction {
     SetAddress(Address),
     SetConfiguration(u8),
     SetInterface {
-        interface_number: u8,
+        configuration_index: usize,
+        interface_index: usize,
         alternate_setting: u8,
     },
-    SetEndpointHalt {
-        endpoint: Endpoint,
-        direction: EndpointDirection,
-    },
-    ClearEndpointHalt {
-        endpoint: Endpoint,
-        direction: EndpointDirection,
-    },
-    ClassControlOut(SetupPacket),
+    SetEndpointHalt(EndpointHaltTarget),
+    ClearEndpointHalt(EndpointHaltTarget),
     SetRemoteWakeup(bool),
+}
+
+#[derive(Clone, Copy)]
+enum EndpointHaltTarget {
+    Physical(usize),
+    Descriptor(usize),
 }
 
 const CONTROL_ENDPOINT: Endpoint = Endpoint(0);
@@ -1540,14 +1529,9 @@ fn parse_configuration_interfaces(
     let mut current_interface = None;
     let mut offset = CONFIGURATION_DESCRIPTOR_LENGTH;
     while offset < descriptor.len() {
-        let remaining = descriptor
-            .get(offset..)
-            .ok_or(ConfigurationParseError::DescriptorLength)?;
-        let descriptor_length = remaining
-            .first()
-            .copied()
-            .map(usize::from)
-            .ok_or(ConfigurationParseError::DescriptorLength)?;
+        // The loop guarantees a nonempty suffix; each item is bounded before advancing offset.
+        let remaining = &descriptor[offset..];
+        let descriptor_length = usize::from(remaining[0]);
         if descriptor_length < 2 || descriptor_length > remaining.len() {
             return Err(ConfigurationParseError::DescriptorLength);
         }
@@ -1599,8 +1583,8 @@ fn parse_configuration_interfaces(
                 } else {
                     endpoint_owners.insert(address, interface.number);
                 }
-                let endpoint = Endpoint::new(address & 0x0f)
-                    .map_err(|_| ConfigurationParseError::EndpointDescriptor)?;
+                // Masking bounds the endpoint number; reserved bits and endpoint zero were rejected.
+                let endpoint = Endpoint(address & 0x0f);
                 let direction = if address & 0x80 == 0 {
                     EndpointDirection::Out
                 } else {
@@ -1777,14 +1761,15 @@ pub struct FullSpeedDevice {
     endpoints: Vec<ConfiguredEndpoint>,
     descriptor_endpoint_status: Vec<ConfiguredEndpointStatus>,
     pending_out: Option<PendingOut>,
-    pending_in: Option<Endpoint>,
+    // Endpoint storage is append-only; the index identifies the exact endpoint that sent DATA.
+    pending_in: Option<usize>,
     device_descriptor: Option<[u8; 18]>,
     configuration_descriptors: Vec<Vec<u8>>,
     configuration_interfaces: Vec<Vec<UsbInterfaceDescriptor>>,
     string_descriptors: Option<Vec<StringDescriptorSet>>,
     class_control_in: Vec<ConfiguredClassControlIn>,
     class_control_out: Vec<ConfiguredClassControlOut>,
-    pending_class_control_out: Option<(SetupPacket, Vec<u8>)>,
+    class_control_out_payload: Vec<u8>,
     configuration: u8,
     interface_alternates: Vec<(u8, u8)>,
     remote_wakeup_enabled: bool,
@@ -1806,7 +1791,7 @@ impl FullSpeedDevice {
             string_descriptors: None,
             class_control_in: Vec::new(),
             class_control_out: Vec::new(),
-            pending_class_control_out: None,
+            class_control_out_payload: Vec::new(),
             configuration: 0,
             interface_alternates: Vec::new(),
             remote_wakeup_enabled: false,
@@ -1828,9 +1813,9 @@ impl FullSpeedDevice {
         self.configuration = 0;
         self.interface_alternates.clear();
         self.remote_wakeup_enabled = false;
+        self.class_control_out_payload.clear();
         self.pending_out = None;
         self.pending_in = None;
-        self.pending_class_control_out = None;
         self.control_transfer = ControlTransferState::Idle;
         for configured in &mut self.endpoints {
             if configured.number == CONTROL_ENDPOINT {
@@ -1857,6 +1842,7 @@ impl FullSpeedDevice {
     ///
     /// The device descriptor must advertise the configured endpoint-zero packet size and exactly
     /// one configuration. The configuration descriptor's `wTotalLength` must match its byte length.
+    /// Replacement has the same cancellation behavior as [`Self::configure_configuration_descriptors`].
     ///
     /// # Errors
     /// Returns [`DeviceError::InvalidDeviceDescriptor`] or
@@ -1875,6 +1861,12 @@ impl FullSpeedDevice {
     /// Configuration descriptor indices follow the supplied order; the first configuration is
     /// selected by [`FullSpeedHost::enumerate`]. The device descriptor's configuration count must
     /// match the supplied list. Configuration values must be nonzero and unique.
+    ///
+    /// Successful installation unconfigures the device, clears selected alternates, cancels pending
+    /// packet routing and control transfers, and resets endpoint zero's queues, toggles and halt state.
+    /// Obsolete DATA/ACK packets cannot complete an old request. The address, physical non-control
+    /// endpoint payloads, class registrations and completed payload history are retained. Failed
+    /// validation leaves descriptors and all pending transfers unchanged.
     ///
     /// # Errors
     /// Returns [`DeviceError::InvalidDeviceDescriptor`] or
@@ -1896,7 +1888,9 @@ impl FullSpeedDevice {
     ///
     /// Endpoint zero must be configured in both directions with an 8-byte maximum packet size.
     /// Non-control endpoints must be interrupt endpoints with 1–8-byte packets and intervals of
-    /// 10–255 frames. Packet timing and electrical behavior are outside this model.
+    /// 10–255 frames. Packet timing and electrical behavior are outside this model. Successful
+    /// replacement cancels pending transfers as in [`Self::configure_configuration_descriptors`];
+    /// failed validation leaves them unchanged.
     ///
     /// # Errors
     /// Returns [`DeviceError::InvalidDeviceDescriptor`] or
@@ -2027,6 +2021,9 @@ impl FullSpeedDevice {
         self.configuration_interfaces = configuration_interfaces;
         self.configuration = 0;
         self.interface_alternates.clear();
+        // No fallible validation remains: old control actions must not outlive their descriptors.
+        self.pending_out = None;
+        self.reset_control_endpoints();
         Ok(())
     }
 
@@ -2337,20 +2334,32 @@ impl FullSpeedDevice {
         }
         let is_isochronous = self.active_endpoint_transfer_type(number, EndpointDirection::In)
             == Some(EndpointTransferType::Isochronous);
-        let Some(endpoint) = self.endpoint_mut(number, EndpointDirection::In) else {
+        let Some((index, configured)) =
+            self.endpoints
+                .iter_mut()
+                .enumerate()
+                .find(|(_, configured)| {
+                    configured.number == number
+                        && configured.endpoint.direction == EndpointDirection::In
+                })
+        else {
             return Ok(Some(UsbPacket::handshake(HandshakePid::Stall)));
         };
         let response = if is_isochronous {
-            endpoint.next_isochronous_in_packet()?
+            configured
+                .endpoint
+                .transmit_queue
+                .pop_front()
+                .map(|payload| UsbPacket::data(DataPid::Data0, payload))
         } else {
-            Some(endpoint.next_in_packet()?)
+            Some(configured.endpoint.next_non_isochronous_in_packet())
         };
         if !is_isochronous
             && response
                 .as_ref()
                 .is_some_and(|packet| matches!(&packet.kind, PacketKind::Data { .. }))
         {
-            self.pending_in = Some(number);
+            self.pending_in = Some(index);
         }
         Ok(response)
     }
@@ -2407,43 +2416,76 @@ impl FullSpeedDevice {
         if self.active_endpoint_transfer_type(number, EndpointDirection::Out)
             == Some(EndpointTransferType::Isochronous)
         {
-            self.endpoint_mut(number, EndpointDirection::Out)
-                .ok_or(DeviceError::EndpointNotConfigured {
+            let endpoint = self.endpoint_mut(number, EndpointDirection::Out).ok_or(
+                DeviceError::EndpointNotConfigured {
                     endpoint: number,
                     direction: EndpointDirection::Out,
-                })?
-                .receive_isochronous_out_data(pid, payload)?;
+                },
+            )?;
+            endpoint.validate_payload(payload)?;
+            if pid != DataPid::Data0 {
+                return Err(EndpointError::UnsupportedDataPid(pid).into());
+            }
+            endpoint.received_out.push(payload.to_vec());
             return Ok(None);
         }
+        let Some(configured) = self.endpoints.iter_mut().find(|configured| {
+            configured.number == number && configured.endpoint.direction == EndpointDirection::Out
+        }) else {
+            return Ok(Some(HandshakePid::Stall));
+        };
+        let endpoint = &mut configured.endpoint;
         if number == CONTROL_ENDPOINT {
             match self.control_transfer {
-                ControlTransferState::DataOut { bytes_received } => {
-                    return self
-                        .handle_class_control_out_data(pid, payload, bytes_received)
-                        .map(Some);
-                }
-                ControlTransferState::StatusIn(Some(ControlStatusAction::ClassControlOut(
-                    request,
-                ))) => {
-                    let duplicate_final_packet = request.length() != 0
-                        && self.pending_class_control_out.as_ref().is_some_and(
-                            |(pending_request, bytes)| {
-                                *pending_request == request
-                                    && bytes.len() == usize::from(request.length())
-                            },
-                        )
-                        && self
-                            .endpoint(CONTROL_ENDPOINT, EndpointDirection::Out)
-                            .is_some_and(|endpoint| pid != endpoint.next_data_pid());
-                    if duplicate_final_packet {
-                        let response = self
-                            .endpoint_mut(CONTROL_ENDPOINT, EndpointDirection::Out)
+                ControlTransferState::DataOut(registration) => {
+                    let request = self.class_control_out[registration].request;
+                    if pid != endpoint.next_data_pid() {
+                        return endpoint
+                            .receive_out_data(pid, payload)
+                            .map(Some)
+                            .map_err(DeviceError::from);
+                    }
+                    let expected_length = usize::from(request.length());
+                    let expected_packet_length = expected_length
+                        .saturating_sub(self.class_control_out_payload.len())
+                        .min(endpoint.maximum_packet_size());
+                    if payload.len() != expected_packet_length {
+                        self.stall_control_endpoints();
+                        return Ok(Some(HandshakePid::Stall));
+                    }
+                    if endpoint.halted {
+                        return Ok(Some(HandshakePid::Stall));
+                    }
+                    endpoint.accept_out_payload(payload);
+                    self.class_control_out_payload.extend_from_slice(payload);
+                    if self.class_control_out_payload.len() == expected_length {
+                        let status_endpoint = self
+                            .endpoints
+                            .iter_mut()
+                            .find(|candidate| {
+                                candidate.number == CONTROL_ENDPOINT
+                                    && candidate.endpoint.direction == EndpointDirection::In
+                            })
                             .ok_or(DeviceError::EndpointNotConfigured {
                                 endpoint: CONTROL_ENDPOINT,
-                                direction: EndpointDirection::Out,
-                            })?
-                            .receive_out_data(pid, payload)?;
-                        return Ok(Some(response));
+                                direction: EndpointDirection::In,
+                            })?;
+                        status_endpoint
+                            .endpoint
+                            .transmit_queue
+                            .push_back(Vec::new());
+                        self.control_transfer =
+                            ControlTransferState::ClassControlOutStatus(registration);
+                    }
+                    return Ok(Some(HandshakePid::Ack));
+                }
+                ControlTransferState::ClassControlOutStatus(registration) => {
+                    let request = self.class_control_out[registration].request;
+                    if request.length() != 0 && pid != endpoint.next_data_pid() {
+                        return endpoint
+                            .receive_out_data(pid, payload)
+                            .map(Some)
+                            .map_err(DeviceError::from);
                     }
                     return Ok(Some(HandshakePid::Stall));
                 }
@@ -2459,91 +2501,19 @@ impl FullSpeedDevice {
                 _ => return Ok(Some(HandshakePid::Stall)),
             }
         }
-        let response = match self.endpoint_mut(number, EndpointDirection::Out) {
-            Some(endpoint) => endpoint.receive_out_data(pid, payload)?,
-            None => HandshakePid::Stall,
-        };
-        Ok(Some(response))
-    }
-
-    fn handle_class_control_out_data(
-        &mut self,
-        pid: DataPid,
-        payload: &[u8],
-        bytes_received: usize,
-    ) -> Result<HandshakePid, DeviceError> {
-        let (pending_request, _) = self
-            .pending_class_control_out
-            .as_ref()
-            .ok_or(DeviceError::UnexpectedPacketSequence)?;
-        let request = *pending_request;
-        let endpoint = self
-            .endpoint(CONTROL_ENDPOINT, EndpointDirection::Out)
-            .ok_or(DeviceError::EndpointNotConfigured {
-                endpoint: CONTROL_ENDPOINT,
-                direction: EndpointDirection::Out,
-            })?;
-        let expected_pid = endpoint.next_data_pid();
-        if pid != expected_pid {
-            return self
-                .endpoint_mut(CONTROL_ENDPOINT, EndpointDirection::Out)
-                .ok_or(DeviceError::EndpointNotConfigured {
-                    endpoint: CONTROL_ENDPOINT,
-                    direction: EndpointDirection::Out,
-                })?
-                .receive_out_data(pid, payload)
-                .map_err(DeviceError::from);
-        }
-
-        let expected_length = usize::from(request.length());
-        let expected_packet_length = expected_length
-            .saturating_sub(bytes_received)
-            .min(endpoint.maximum_packet_size());
-        if payload.len() != expected_packet_length {
-            self.stall_control_endpoints();
-            return Ok(HandshakePid::Stall);
-        }
-        let response = self
-            .endpoint_mut(CONTROL_ENDPOINT, EndpointDirection::Out)
-            .ok_or(DeviceError::EndpointNotConfigured {
-                endpoint: CONTROL_ENDPOINT,
-                direction: EndpointDirection::Out,
-            })?
-            .receive_out_data(pid, payload)?;
-        if response != HandshakePid::Ack {
-            return Ok(response);
-        }
-        let actual_length = bytes_received + payload.len();
-        let Some((pending_request, collected)) = self.pending_class_control_out.as_mut() else {
-            return Err(DeviceError::UnexpectedPacketSequence);
-        };
-        if *pending_request != request {
-            return Err(DeviceError::UnexpectedPacketSequence);
-        }
-        collected.extend_from_slice(payload);
-        if actual_length == expected_length {
-            self.queue_control_status_in(Some(ControlStatusAction::ClassControlOut(request)))?;
-        } else {
-            self.control_transfer = ControlTransferState::DataOut {
-                bytes_received: actual_length,
-            };
-        }
-        Ok(response)
+        Ok(Some(endpoint.receive_out_data(pid, payload)?))
     }
 
     fn handle_host_handshake(&mut self, handshake: HandshakePid) -> Result<(), DeviceError> {
-        let number = self
+        let index = self
             .pending_in
             .take()
             .ok_or(DeviceError::UnexpectedPacketSequence)?;
-        self.endpoint_mut(number, EndpointDirection::In)
-            .ok_or(DeviceError::EndpointNotConfigured {
-                endpoint: number,
-                direction: EndpointDirection::In,
-            })?
-            .acknowledge_in_packet(handshake)?;
+        let configured = &mut self.endpoints[index];
+        let number = configured.number;
+        configured.endpoint.acknowledge_in_packet(handshake)?;
         if number == CONTROL_ENDPOINT {
-            self.finish_control_in_acknowledgement()?;
+            self.finish_control_in_acknowledgement();
         }
         Ok(())
     }
@@ -2555,8 +2525,8 @@ impl FullSpeedDevice {
             }
         }
         self.control_transfer = ControlTransferState::Idle;
+        self.class_control_out_payload.clear();
         self.pending_in = None;
-        self.pending_class_control_out = None;
     }
 
     fn is_self_powered(&self) -> bool {
@@ -2575,14 +2545,16 @@ impl FullSpeedDevice {
             .is_some_and(|descriptor| descriptor[7] & 0x20 != 0)
     }
 
-    fn active_configuration_interfaces(&self) -> Option<&[UsbInterfaceDescriptor]> {
-        let descriptor_index = self
-            .configuration_descriptors
+    fn active_configuration_index(&self) -> Option<usize> {
+        self.configuration_descriptors
             .iter()
-            .position(|descriptor| descriptor.get(5) == Some(&self.configuration))?;
-        self.configuration_interfaces
-            .get(descriptor_index)
-            .map(Vec::as_slice)
+            .position(|descriptor| descriptor.get(5) == Some(&self.configuration))
+    }
+
+    fn active_configuration_interfaces(&self) -> Option<&[UsbInterfaceDescriptor]> {
+        // Descriptor bytes and parsed interfaces are validated and installed together.
+        self.active_configuration_index()
+            .map(|index| self.configuration_interfaces[index].as_slice())
     }
 
     fn active_endpoint_transfer_type(
@@ -2614,20 +2586,19 @@ impl FullSpeedDevice {
         }
     }
 
-    fn reset_interface_endpoint_state(&mut self, interface_number: u8, next_setting: u8) {
-        let current_setting = self
-            .interface_alternates
-            .iter()
-            .find(|(number, _)| *number == interface_number)
-            .map(|(_, alternate_setting)| *alternate_setting);
-        let Some(interfaces) = self.active_configuration_interfaces() else {
-            return;
-        };
+    fn reset_interface_endpoint_state(
+        &mut self,
+        configuration_index: usize,
+        interface_index: usize,
+        next_setting: u8,
+    ) {
+        let (interface_number, current_setting) = self.interface_alternates[interface_index];
+        let interfaces = &self.configuration_interfaces[configuration_index];
         let affected_endpoints: Vec<(Endpoint, EndpointDirection)> = interfaces
             .iter()
             .filter(|interface| {
                 interface.number == interface_number
-                    && (Some(interface.alternate_setting) == current_setting
+                    && (interface.alternate_setting == current_setting
                         || interface.alternate_setting == next_setting)
             })
             .flat_map(|interface| {
@@ -2756,23 +2727,20 @@ impl FullSpeedDevice {
                 }
                 if endpoint == CONTROL_ENDPOINT
                     || !self.endpoint_is_active(endpoint, direction)
-                    || self.endpoint_halted(endpoint, direction).is_none()
                     || self.active_endpoint_transfer_type(endpoint, direction)
                         == Some(EndpointTransferType::Isochronous)
                 {
                     self.stall_control_endpoints();
                     return Ok(());
                 }
+                let Some(target) = self.endpoint_halt_target(endpoint, direction) else {
+                    self.stall_control_endpoints();
+                    return Ok(());
+                };
                 let action = if request.request() == REQUEST_SET_FEATURE {
-                    ControlStatusAction::SetEndpointHalt {
-                        endpoint,
-                        direction,
-                    }
+                    ControlStatusAction::SetEndpointHalt(target)
                 } else {
-                    ControlStatusAction::ClearEndpointHalt {
-                        endpoint,
-                        direction,
-                    }
+                    ControlStatusAction::ClearEndpointHalt(target)
                 };
                 self.queue_control_status_in(Some(action))
             }
@@ -2824,20 +2792,29 @@ impl FullSpeedDevice {
                     self.stall_control_endpoints();
                     return Ok(());
                 };
-                let alternate_setting_exists =
-                    self.active_configuration_interfaces()
-                        .is_some_and(|interfaces| {
-                            interfaces.iter().any(|interface| {
-                                interface.number == interface_number
-                                    && interface.alternate_setting == alternate_setting
-                            })
-                        });
-                if request.length() != 0 || !alternate_setting_exists {
+                let selection = self
+                    .active_configuration_index()
+                    .zip(
+                        self.interface_alternates
+                            .iter()
+                            .position(|(number, _)| *number == interface_number),
+                    )
+                    .filter(|(configuration_index, _)| {
+                        request.length() == 0
+                            && self.configuration_interfaces[*configuration_index]
+                                .iter()
+                                .any(|interface| {
+                                    interface.number == interface_number
+                                        && interface.alternate_setting == alternate_setting
+                                })
+                    });
+                let Some((configuration_index, interface_index)) = selection else {
                     self.stall_control_endpoints();
                     return Ok(());
-                }
+                };
                 self.queue_control_status_in(Some(ControlStatusAction::SetInterface {
-                    interface_number,
+                    configuration_index,
+                    interface_index,
                     alternate_setting,
                 }))
             }
@@ -2855,24 +2832,23 @@ impl FullSpeedDevice {
                 }
             }
             _ if is_class_or_vendor_control_out(request) => {
-                if !self
+                let Some(registration) = self
                     .class_control_out
                     .iter()
-                    .any(|configured| configured.request == request)
-                {
+                    .position(|configured| configured.request == request)
+                else {
                     self.stall_control_endpoints();
                     return Ok(());
-                }
-                self.pending_class_control_out =
-                    Some((request, Vec::with_capacity(usize::from(request.length()))));
+                };
+                self.class_control_out_payload = Vec::with_capacity(usize::from(request.length()));
                 if request.length() == 0 {
-                    self.queue_control_status_in(Some(ControlStatusAction::ClassControlOut(
-                        request,
-                    )))
+                    self.queue_control_status_in(None)?;
+                    self.control_transfer =
+                        ControlTransferState::ClassControlOutStatus(registration);
                 } else {
-                    self.control_transfer = ControlTransferState::DataOut { bytes_received: 0 };
-                    Ok(())
+                    self.control_transfer = ControlTransferState::DataOut(registration);
                 }
+                Ok(())
             }
             _ => {
                 self.stall_control_endpoints();
@@ -2898,11 +2874,12 @@ impl FullSpeedDevice {
                 })?;
             let maximum_packet_size = endpoint.maximum_packet_size();
             for bytes in response.chunks(maximum_packet_size) {
-                endpoint.queue_in_payload(bytes.to_vec())?;
+                // Chunks are bounded by this IN endpoint's validated maximum packet size.
+                endpoint.transmit_queue.push_back(bytes.to_vec());
                 packets_remaining += 1;
             }
             if response_length < requested_length && response_length % maximum_packet_size == 0 {
-                endpoint.queue_in_payload(Vec::new())?;
+                endpoint.transmit_queue.push_back(Vec::new());
                 packets_remaining += 1;
             }
         }
@@ -2923,7 +2900,8 @@ impl FullSpeedDevice {
                 endpoint: CONTROL_ENDPOINT,
                 direction: EndpointDirection::In,
             })?
-            .queue_in_payload(Vec::new())?;
+            .transmit_queue
+            .push_back(Vec::new());
         self.control_transfer = ControlTransferState::StatusIn(action);
         Ok(())
     }
@@ -2934,11 +2912,11 @@ impl FullSpeedDevice {
                 configured.endpoint.set_halted(true);
             }
         }
-        self.pending_class_control_out = None;
         self.control_transfer = ControlTransferState::Idle;
+        self.class_control_out_payload.clear();
     }
 
-    fn finish_control_in_acknowledgement(&mut self) -> Result<(), DeviceError> {
+    fn finish_control_in_acknowledgement(&mut self) {
         match self.control_transfer {
             ControlTransferState::DataIn { packets_remaining } if packets_remaining > 1 => {
                 self.control_transfer = ControlTransferState::DataIn {
@@ -2971,47 +2949,30 @@ impl FullSpeedDevice {
                         self.reset_non_control_endpoint_state();
                     }
                     Some(ControlStatusAction::SetInterface {
-                        interface_number,
+                        configuration_index,
+                        interface_index,
                         alternate_setting,
                     }) => {
-                        self.reset_interface_endpoint_state(interface_number, alternate_setting);
-                        if let Some((_, current_setting)) = self
-                            .interface_alternates
-                            .iter_mut()
-                            .find(|(number, _)| *number == interface_number)
-                        {
-                            *current_setting = alternate_setting;
-                        } else {
-                            self.interface_alternates
-                                .push((interface_number, alternate_setting));
-                        }
+                        self.reset_interface_endpoint_state(
+                            configuration_index,
+                            interface_index,
+                            alternate_setting,
+                        );
+                        self.interface_alternates[interface_index].1 = alternate_setting;
                     }
-                    Some(ControlStatusAction::SetEndpointHalt {
-                        endpoint,
-                        direction,
-                    }) => self.set_endpoint_halted(endpoint, direction, true)?,
-                    Some(ControlStatusAction::ClearEndpointHalt {
-                        endpoint,
-                        direction,
-                    }) => self.clear_endpoint_halt(endpoint, direction)?,
-                    Some(ControlStatusAction::ClassControlOut(request)) => {
-                        let Some((pending_request, payload)) =
-                            self.pending_class_control_out.take()
-                        else {
-                            return Err(DeviceError::UnexpectedPacketSequence);
-                        };
-                        if pending_request != request {
-                            return Err(DeviceError::UnexpectedPacketSequence);
-                        }
-                        let Some(configured) = self
-                            .class_control_out
-                            .iter_mut()
-                            .find(|configured| configured.request == request)
-                        else {
-                            return Err(DeviceError::UnexpectedPacketSequence);
-                        };
-                        configured.received.push(payload);
-                    }
+                    Some(ControlStatusAction::SetEndpointHalt(EndpointHaltTarget::Physical(
+                        index,
+                    ))) => self.endpoints[index].endpoint.set_halted(true),
+                    Some(ControlStatusAction::ClearEndpointHalt(EndpointHaltTarget::Physical(
+                        index,
+                    ))) => self.endpoints[index].endpoint.clear_halt(),
+                    Some(ControlStatusAction::SetEndpointHalt(EndpointHaltTarget::Descriptor(
+                        index,
+                    ))) => self.descriptor_endpoint_status[index].halted = true,
+                    Some(ControlStatusAction::ClearEndpointHalt(
+                        EndpointHaltTarget::Descriptor(index),
+                    )) => self.descriptor_endpoint_status[index].halted = false,
+
                     Some(ControlStatusAction::SetRemoteWakeup(enabled)) => {
                         self.remote_wakeup_enabled = enabled;
                     }
@@ -3019,11 +2980,16 @@ impl FullSpeedDevice {
                 }
                 self.control_transfer = ControlTransferState::Idle;
             }
-            ControlTransferState::DataOut { .. }
+            ControlTransferState::ClassControlOutStatus(registration) => {
+                self.class_control_out[registration]
+                    .received
+                    .push(std::mem::take(&mut self.class_control_out_payload));
+                self.control_transfer = ControlTransferState::Idle;
+            }
+            ControlTransferState::DataOut(_)
             | ControlTransferState::Idle
             | ControlTransferState::StatusOut => {}
         }
-        Ok(())
     }
 
     fn string_descriptor(&self, index: u8, language_id: u16) -> Option<Vec<u8>> {
@@ -3032,10 +2998,10 @@ impl FullSpeedDevice {
             if language_id != 0 {
                 return None;
             }
-            let length = STRING_DESCRIPTOR_HEADER_LENGTH + configured.len() * 2;
-            let mut descriptor = Vec::with_capacity(length);
-            descriptor.extend([u8::try_from(length).ok()?, DESCRIPTOR_STRING]);
+            let mut descriptor = vec![2, DESCRIPTOR_STRING];
+            // Configuration caps the list at 126 IDs, so the length remains at most 254.
             for language_set in configured {
+                descriptor[0] += 2;
                 descriptor.extend_from_slice(&language_set.language_id.to_le_bytes());
             }
             return Some(descriptor);
@@ -3097,22 +3063,25 @@ impl FullSpeedDevice {
             })
     }
 
-    fn clear_endpoint_halt(
-        &mut self,
+    fn endpoint_halt_target(
+        &self,
         number: Endpoint,
         direction: EndpointDirection,
-    ) -> Result<(), DeviceError> {
-        if let Some(endpoint) = self.endpoint_mut(number, direction) {
-            endpoint.clear_halt();
-        } else if let Some(status) = self.endpoint_status_mut(number, direction) {
-            status.halted = false;
-        } else {
-            return Err(DeviceError::EndpointNotConfigured {
-                endpoint: number,
-                direction,
-            });
-        }
-        Ok(())
+    ) -> Option<EndpointHaltTarget> {
+        self.endpoints
+            .iter()
+            .position(|configured| {
+                configured.number == number && configured.endpoint.direction == direction
+            })
+            .map(EndpointHaltTarget::Physical)
+            .or_else(|| {
+                self.descriptor_endpoint_status
+                    .iter()
+                    .position(|configured| {
+                        configured.number == number && configured.direction == direction
+                    })
+                    .map(EndpointHaltTarget::Descriptor)
+            })
     }
 }
 
@@ -3474,6 +3443,35 @@ impl HostDeviceState {
         )
     }
 
+    fn interface_endpoints_to_reset(
+        &self,
+        interface_number: u8,
+        next_setting: u8,
+    ) -> Option<Vec<(Endpoint, EndpointDirection)>> {
+        let interfaces = self.active_interfaces()?;
+        let current_setting = self
+            .interface_alternates
+            .iter()
+            .find(|(number, _)| *number == interface_number)
+            .map(|(_, setting)| *setting);
+        Some(
+            interfaces
+                .iter()
+                .filter(|interface| {
+                    interface.number == interface_number
+                        && (Some(interface.alternate_setting) == current_setting
+                            || interface.alternate_setting == next_setting)
+                })
+                .flat_map(|interface| {
+                    interface
+                        .endpoints
+                        .iter()
+                        .map(|endpoint| (endpoint.endpoint, endpoint.direction))
+                })
+                .collect(),
+        )
+    }
+
     fn select_configuration(&mut self, configuration: u8) {
         self.selected_configuration = configuration;
         self.interface_alternates = self
@@ -3556,22 +3554,13 @@ impl FullSpeedHost {
             .map(UsbEndpointDescriptor::transfer_type)
     }
 
-    fn frame_index(&self, frame: FrameNumber) -> u64 {
+    fn validate_periodic_frame(&self, frame: FrameNumber) -> Result<u64, PeriodicFrameError> {
         match self.last_emitted_frame {
-            Some((last_frame, index)) if last_frame == frame => index,
-            _ => u64::from(frame.get()),
-        }
-    }
-
-    fn validate_periodic_frame(&self, frame: FrameNumber) -> Result<(), PeriodicFrameError> {
-        let current = self.last_emitted_frame.map(|(last_frame, _)| last_frame);
-        if current == Some(frame) {
-            Ok(())
-        } else {
-            Err(PeriodicFrameError::NotMostRecent {
+            Some((last_frame, index)) if last_frame == frame => Ok(index),
+            current => Err(PeriodicFrameError::NotMostRecent {
                 supplied: frame,
-                current,
-            })
+                current: current.map(|(last_frame, _)| last_frame),
+            }),
         }
     }
 
@@ -3580,48 +3569,16 @@ impl FullSpeedHost {
         address: Address,
         endpoint: Endpoint,
         direction: EndpointDirection,
-        frame: FrameNumber,
+        current_frame: u64,
         interval_frames: u16,
     ) -> bool {
         let key = (address, endpoint, direction);
-        let current_frame = self.frame_index(frame);
         match self.last_periodic_transfer.get(&key) {
             None => true,
             Some(previous_frame) => {
                 current_frame.saturating_sub(*previous_frame) >= u64::from(interval_frames)
             }
         }
-    }
-
-    fn interface_endpoints_to_reset(
-        &self,
-        address: Address,
-        interface_number: u8,
-        next_setting: u8,
-    ) -> Option<Vec<(Endpoint, EndpointDirection)>> {
-        let state = self.devices.get(&address)?;
-        let interfaces = state.active_interfaces()?;
-        let current_setting = state
-            .interface_alternates
-            .iter()
-            .find(|(number, _)| *number == interface_number)
-            .map(|(_, setting)| *setting);
-        Some(
-            interfaces
-                .iter()
-                .filter(|interface| {
-                    interface.number == interface_number
-                        && (Some(interface.alternate_setting) == current_setting
-                            || interface.alternate_setting == next_setting)
-                })
-                .flat_map(|interface| {
-                    interface
-                        .endpoints
-                        .iter()
-                        .map(|endpoint| (endpoint.endpoint, endpoint.direction))
-                })
-                .collect(),
-        )
     }
 
     fn reset_periodic_transfers(&mut self, address: Address) {
@@ -3658,12 +3615,9 @@ impl FullSpeedHost {
     fn reset_interface_toggles(
         &mut self,
         address: Address,
-        interface_number: u8,
-        next_setting: u8,
+        endpoints: Option<Vec<(Endpoint, EndpointDirection)>>,
     ) {
-        if let Some(endpoints) =
-            self.interface_endpoints_to_reset(address, interface_number, next_setting)
-        {
+        if let Some(endpoints) = endpoints {
             self.reset_endpoint_toggles(address, &endpoints);
             self.reset_endpoint_periodic_transfers(address, &endpoints);
         } else {
@@ -3733,20 +3687,20 @@ impl FullSpeedHost {
                 direction: EndpointDirection::In,
             });
         }
-        self.validate_periodic_frame(frame)
+        let frame_index = self
+            .validate_periodic_frame(frame)
             .map_err(InterruptTransferError::Frame)?;
         let interval_frames = u16::from(descriptor.interval());
         if !self.periodic_transfer_is_due(
             address,
             endpoint,
             EndpointDirection::In,
-            frame,
+            frame_index,
             interval_frames,
         ) {
             return Ok(None);
         }
         let response = self.receive_in(bus, address, endpoint)?;
-        let frame_index = self.frame_index(frame);
         self.last_periodic_transfer
             .insert((address, endpoint, EndpointDirection::In), frame_index);
         Ok(Some(response))
@@ -3792,20 +3746,20 @@ impl FullSpeedHost {
                 maximum: maximum_packet_size,
             });
         }
-        self.validate_periodic_frame(frame)
+        let frame_index = self
+            .validate_periodic_frame(frame)
             .map_err(InterruptTransferError::Frame)?;
         let interval_frames = u16::from(descriptor.interval());
         if !self.periodic_transfer_is_due(
             address,
             endpoint,
             EndpointDirection::Out,
-            frame,
+            frame_index,
             interval_frames,
         ) {
             return Ok(None);
         }
         let response = self.send_out(bus, address, endpoint, payload)?;
-        let frame_index = self.frame_index(frame);
         self.last_periodic_transfer
             .insert((address, endpoint, EndpointDirection::Out), frame_index);
         Ok(Some(response))
@@ -3843,20 +3797,20 @@ impl FullSpeedHost {
                 direction: EndpointDirection::In,
             });
         }
-        self.validate_periodic_frame(frame)
+        let frame_index = self
+            .validate_periodic_frame(frame)
             .map_err(IsochronousTransferError::Frame)?;
         let interval_frames = isochronous_interval_frames(descriptor.interval());
         if !self.periodic_transfer_is_due(
             address,
             endpoint,
             EndpointDirection::In,
-            frame,
+            frame_index,
             interval_frames,
         ) {
             return Ok(None);
         }
         let response = self.receive_in(bus, address, endpoint)?;
-        let frame_index = self.frame_index(frame);
         self.last_periodic_transfer
             .insert((address, endpoint, EndpointDirection::In), frame_index);
         Ok(Some(response))
@@ -3903,20 +3857,20 @@ impl FullSpeedHost {
                 maximum: maximum_packet_size,
             });
         }
-        self.validate_periodic_frame(frame)
+        let frame_index = self
+            .validate_periodic_frame(frame)
             .map_err(IsochronousTransferError::Frame)?;
         let interval_frames = isochronous_interval_frames(descriptor.interval());
         if !self.periodic_transfer_is_due(
             address,
             endpoint,
             EndpointDirection::Out,
-            frame,
+            frame_index,
             interval_frames,
         ) {
             return Ok(None);
         }
         let response = self.send_out(bus, address, endpoint, payload)?;
-        let frame_index = self.frame_index(frame);
         self.last_periodic_transfer
             .insert((address, endpoint, EndpointDirection::Out), frame_index);
         Ok(Some(response))
@@ -3983,14 +3937,10 @@ impl FullSpeedHost {
                 1,
             ),
         )?;
-        if self
-            .devices
-            .get(&address)
-            .is_some_and(|state| state.selected_configuration != configuration)
-        {
-            self.reset_non_control_toggles(address);
-            if let Some(state) = self.devices.get_mut(&address) {
+        if let Some(state) = self.devices.get_mut(&address) {
+            if state.selected_configuration != configuration {
                 state.select_configuration(configuration);
+                self.reset_non_control_toggles(address);
             }
         }
         Ok(configuration)
@@ -4195,20 +4145,17 @@ impl FullSpeedHost {
                 1,
             ),
         )?;
-        let changed = self
-            .devices
-            .get(&address)
-            .and_then(|state| {
-                state
-                    .interface_alternates
-                    .iter()
-                    .find(|(number, _)| *number == interface_number)
-            })
-            .is_some_and(|(_, selected)| *selected != alternate_setting);
-        if changed {
-            self.reset_interface_toggles(address, interface_number, alternate_setting);
-            if let Some(state) = self.devices.get_mut(&address) {
+        if let Some(state) = self.devices.get_mut(&address) {
+            let changed = state
+                .interface_alternates
+                .iter()
+                .find(|(number, _)| *number == interface_number)
+                .is_some_and(|(_, selected)| *selected != alternate_setting);
+            if changed {
+                let endpoints =
+                    state.interface_endpoints_to_reset(interface_number, alternate_setting);
                 state.select_interface(interface_number, alternate_setting);
+                self.reset_interface_toggles(address, endpoints);
             }
         }
         Ok(alternate_setting)
@@ -4229,8 +4176,9 @@ impl FullSpeedHost {
         interface_number: u8,
         alternate_setting: u8,
     ) -> Result<(), StandardRequestError<B::Error>> {
-        let endpoints =
-            self.interface_endpoints_to_reset(address, interface_number, alternate_setting);
+        let endpoints = self.devices.get(&address).and_then(|state| {
+            state.interface_endpoints_to_reset(interface_number, alternate_setting)
+        });
         self.send_standard_status_request(
             bus,
             address,
@@ -4243,7 +4191,7 @@ impl FullSpeedHost {
             ),
         )?;
         if endpoints.is_some() {
-            self.reset_interface_toggles(address, interface_number, alternate_setting);
+            self.reset_interface_toggles(address, endpoints);
         } else {
             self.reset_non_control_toggles(address);
         }
@@ -4415,9 +4363,8 @@ impl FullSpeedHost {
             configuration_interfaces.push(interfaces);
         }
 
-        let Some(first_configuration) = configuration_descriptors.first() else {
-            return Err(EnumerationError::InvalidDeviceDescriptor);
-        };
+        // The validated device descriptor advertises at least one configuration, read above.
+        let first_configuration = &configuration_descriptors[0];
         let configuration_value = u16::from(first_configuration[5]);
         Self::expect_acknowledgement(self.send_setup_with_retries(
             bus,
@@ -4505,12 +4452,9 @@ impl FullSpeedHost {
         let descriptor_value = u16::from_le_bytes([descriptor_index, DESCRIPTOR_STRING]);
         let header =
             self.read_control_descriptor(bus, address, descriptor_value, language_id, 2, attempts)?;
-        let Some((&descriptor_length, &descriptor_type)) = header.first().zip(header.get(1)) else {
-            return Err(EnumerationError::DescriptorLengthMismatch {
-                expected: 2,
-                actual: header.len(),
-            });
-        };
+        // read_control_descriptor either returns exactly the requested length or an error.
+        let descriptor_length = header[0];
+        let descriptor_type = header[1];
         let minimum_length = if descriptor_index == 0 { 4 } else { 2 };
         if descriptor_type != DESCRIPTOR_STRING
             || usize::from(descriptor_length) < minimum_length

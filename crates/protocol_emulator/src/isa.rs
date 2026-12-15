@@ -223,12 +223,134 @@ pub struct EncodeError {
     pub bits: u32,
 }
 
-/// Returns `value` as an encoded field of `bits` bits, or an error if it is wider.
-const fn fits(field: &'static str, value: u32, bits: u32) -> Result<u16, EncodeError> {
-    if value < 1 << bits {
-        Ok(value as u16)
-    } else {
-        Err(EncodeError { field, value, bits })
+/// A field validated once, before instruction packing. Only widths up to 16 are used.
+#[derive(Clone, Copy)]
+pub(crate) struct Field<const BITS: u32>(u16);
+
+impl<const BITS: u32> Field<BITS> {
+    pub(crate) const MAX: usize = (u16::MAX as usize) >> (u16::BITS - BITS);
+
+    pub(crate) const fn new(value: usize) -> Option<Self> {
+        if value <= Self::MAX {
+            // The width check proves this conversion lossless for every supported field.
+            Some(Self(value as u16))
+        } else {
+            None
+        }
+    }
+
+    pub(crate) const fn value(self) -> u16 {
+        self.0
+    }
+}
+
+/// Compile-time field sequences reject an out-of-range endpoint during constant evaluation.
+pub(crate) struct FieldValues<const BITS: u32, const LEN: usize>;
+
+impl<const BITS: u32, const LEN: usize> FieldValues<BITS, LEN> {
+    pub(crate) const VALUES: [Field<BITS>; LEN] = {
+        assert!(LEN <= Field::<BITS>::MAX + 1);
+        let mut fields = [Field(0); LEN];
+        let mut index = 0;
+        while index < LEN {
+            // The endpoint assertion proves every index fits, including the u16 conversion.
+            fields[index] = Field(index as u16);
+            index += 1;
+        }
+        fields
+    };
+}
+
+/// Register and pin constants cannot carry an out-of-range value.
+pub(crate) const THREE_BIT_VALUES: [Field<3>; 8] = FieldValues::<3, 8>::VALUES;
+
+impl Field<12> {
+    pub(crate) const fn from_byte(value: u8) -> Self {
+        Self(value as u16)
+    }
+}
+
+/// Returns a width-checked field while retaining the public encoder's error contract.
+pub(crate) const fn fits<const BITS: u32>(
+    field: &'static str,
+    value: u32,
+) -> Result<Field<BITS>, EncodeError> {
+    match Field::new(value as usize) {
+        Some(encoded) => Ok(encoded),
+        None => Err(EncodeError {
+            field,
+            value,
+            bits: BITS,
+        }),
+    }
+}
+
+/// The shared packer accepts only fields whose widths have already been validated.
+pub(crate) enum Encoding {
+    Alu {
+        op: AluOp,
+        src: Src,
+        dst: Dst,
+        a: Field<3>,
+        b: Field<3>,
+    },
+    Jmp {
+        cond: Cond,
+        pin: Field<3>,
+        addr: Field<6>,
+    },
+    Out {
+        reg: Field<3>,
+    },
+    In {
+        reg: Field<3>,
+    },
+    Wait {
+        high: bool,
+        pin: Field<3>,
+    },
+    Ldi {
+        reg: Field<3>,
+        imm: u8,
+    },
+    Load {
+        reg: Field<3>,
+        addr: Field<7>,
+    },
+    Store {
+        reg: Field<3>,
+        addr: Field<7>,
+    },
+    Dly {
+        cycles: Field<12>,
+    },
+    Nop,
+}
+
+impl Encoding {
+    pub(crate) const fn encode(self) -> u16 {
+        match self {
+            Self::Alu { op, src, dst, a, b } => {
+                (op as u16) << 12
+                    | (src as u16) << 9
+                    | (dst as u16) << 6
+                    | a.value() << 3
+                    | b.value()
+            }
+            Self::Jmp { cond, pin, addr } => {
+                ctrl(SUB_JMP) | (cond as u16) << 9 | pin.value() << 6 | addr.value()
+            }
+            Self::Out { reg } => ctrl(SUB_OUT) | reg.value() << 9,
+            Self::In { reg } => ctrl(SUB_IN) | reg.value() << 9,
+            Self::Wait { high, pin } => ctrl(SUB_WAIT) | (high as u16) << 11 | pin.value() << 8,
+            Self::Ldi { reg, imm } => ctrl(SUB_LDI) | reg.value() << 9 | imm as u16,
+            Self::Load { reg, addr } => ctrl(SUB_MEM) | reg.value() << 8 | addr.value(),
+            Self::Store { reg, addr } => {
+                ctrl(SUB_MEM) | MEM_STORE_BIT | reg.value() << 8 | addr.value()
+            }
+            Self::Dly { cycles } => ctrl(SUB_DLY) | cycles.value(),
+            Self::Nop => ctrl(SUB_NOP),
+        }
     }
 }
 
@@ -236,44 +358,47 @@ impl Instr {
     /// Returns the 16-bit word for this instruction, or the field that does not fit in its bits,
     /// so the assembler can report it.
     pub const fn encode(self) -> Result<u16, EncodeError> {
-        Ok(match self {
-            Instr::Alu { op, src, dst, a, b } => {
-                (op as u16) << 12
-                    | (src as u16) << 9
-                    | (dst as u16) << 6
-                    | try_const!(fits("register", a as u32, 3)) << 3
-                    | try_const!(fits("register", b as u32, 3))
-            }
-            Instr::Jmp { cond, pin, addr } => {
-                ctrl(SUB_JMP)
-                    | (cond as u16) << 9
-                    | try_const!(fits("pin", pin as u32, 3)) << 6
-                    | try_const!(fits("address", addr as u32, 6))
-            }
-            Instr::Out { reg } => ctrl(SUB_OUT) | try_const!(fits("register", reg as u32, 3)) << 9,
-            Instr::In { reg } => ctrl(SUB_IN) | try_const!(fits("register", reg as u32, 3)) << 9,
-            Instr::Wait { high, pin } => {
-                ctrl(SUB_WAIT) | (high as u16) << 11 | try_const!(fits("pin", pin as u32, 3)) << 8
-            }
-            Instr::Ldi { reg, imm } => {
-                ctrl(SUB_LDI) | try_const!(fits("register", reg as u32, 3)) << 9 | imm as u16
-            }
-            Instr::Load { reg, addr } => {
-                ctrl(SUB_MEM)
-                    | try_const!(fits("register", reg as u32, 3)) << 8
-                    | try_const!(fits("address", addr as u32, 7))
-            }
-            Instr::Store { reg, addr } => {
-                ctrl(SUB_MEM)
-                    | MEM_STORE_BIT
-                    | try_const!(fits("register", reg as u32, 3)) << 8
-                    | try_const!(fits("address", addr as u32, 7))
-            }
-            Instr::Dly { cycles } => {
-                ctrl(SUB_DLY) | try_const!(fits("DLY count", cycles as u32, 12))
-            }
-            Instr::Nop => ctrl(SUB_NOP),
-        })
+        let encoding = match self {
+            Instr::Alu { op, src, dst, a, b } => Encoding::Alu {
+                op,
+                src,
+                dst,
+                a: try_const!(fits("register", a as u32)),
+                b: try_const!(fits("register", b as u32)),
+            },
+            Instr::Jmp { cond, pin, addr } => Encoding::Jmp {
+                cond,
+                pin: try_const!(fits("pin", pin as u32)),
+                addr: try_const!(fits("address", addr as u32)),
+            },
+            Instr::Out { reg } => Encoding::Out {
+                reg: try_const!(fits("register", reg as u32)),
+            },
+            Instr::In { reg } => Encoding::In {
+                reg: try_const!(fits("register", reg as u32)),
+            },
+            Instr::Wait { high, pin } => Encoding::Wait {
+                high,
+                pin: try_const!(fits("pin", pin as u32)),
+            },
+            Instr::Ldi { reg, imm } => Encoding::Ldi {
+                reg: try_const!(fits("register", reg as u32)),
+                imm,
+            },
+            Instr::Load { reg, addr } => Encoding::Load {
+                reg: try_const!(fits("register", reg as u32)),
+                addr: try_const!(fits("address", addr as u32)),
+            },
+            Instr::Store { reg, addr } => Encoding::Store {
+                reg: try_const!(fits("register", reg as u32)),
+                addr: try_const!(fits("address", addr as u32)),
+            },
+            Instr::Dly { cycles } => Encoding::Dly {
+                cycles: try_const!(fits("DLY count", cycles as u32)),
+            },
+            Instr::Nop => Encoding::Nop,
+        };
+        Ok(encoding.encode())
     }
 }
 

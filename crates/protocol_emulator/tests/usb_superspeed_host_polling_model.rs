@@ -1284,6 +1284,91 @@ fn invalid_operations_in_every_state_are_typed_and_do_not_advance_time() {
 }
 
 #[test]
+fn wrong_phase_dispatch_precedes_backwards_time_and_latched_coding_errors() {
+    for state in [
+        State::Active,
+        State::Configuration,
+        State::Idle,
+        State::U0,
+        State::RxDetect,
+        State::Inactive,
+        State::Disabled,
+    ] {
+        let mut link = at_state(state);
+        let now = if matches!(state, State::RxDetect | State::Inactive) {
+            Duration::from_millis(13)
+        } else {
+            Duration::from_micros(1)
+        };
+        assert_eq!(link.host.advance_time(now), Ok(None), "establish the clock");
+        let word = CodeWord10::new(0).expect("ten-bit invalid code group");
+        let cause = CodecError::InvalidCodeWord(0);
+        if matches!(state, State::Active | State::Configuration) {
+            assert_eq!(
+                link.host.receive_training(now, word),
+                Err(Gen1HostPollingError::Training(OrderedSetError::Codec(
+                    cause
+                ))),
+                "latch a training coding failure before the wrong-state calls"
+            );
+        } else if state == State::Idle {
+            assert_eq!(
+                link.host.receive_idle(now, word, Gen1IdleContext::Unframed),
+                Err(Gen1HostPollingError::Idle(Gen1IdleError::Codec(cause))),
+                "latch an Idle coding failure before the wrong-state calls"
+            );
+        }
+        let disparity = link.host.running_disparity();
+        let error = |operation| Gen1HostPollingError::InvalidState { operation, state };
+        if !matches!(state, State::Active | State::Configuration) {
+            assert_eq!(
+                link.host.receive_training(ZERO, word),
+                Err(error(Operation::ReceiveTraining)),
+                "wrong-phase training outranks both backwards time and lost coding"
+            );
+        }
+        if state != State::Configuration {
+            assert_eq!(
+                link.host.ts2_transmitted(ZERO),
+                Err(error(Operation::Ts2Transmitted)),
+                "wrong-phase TS2 completion outranks both other errors"
+            );
+        }
+        if state != State::Idle {
+            assert_eq!(
+                link.host
+                    .receive_idle(ZERO, word, Gen1IdleContext::Unframed),
+                Err(error(Operation::ReceiveIdle)),
+                "wrong-phase Idle receive outranks both other errors"
+            );
+            assert_eq!(
+                link.host.idle_transmitted(ZERO),
+                Err(error(Operation::IdleTransmitted)),
+                "wrong-phase Idle completion outranks both other errors"
+            );
+        }
+        assert_eq!(
+            link.host.state(),
+            state,
+            "wrong-state calls preserve the phase"
+        );
+        assert_eq!(
+            link.host.running_disparity(),
+            disparity,
+            "wrong-state calls must not decode their code group"
+        );
+        assert_eq!(
+            link.host.advance_time(now - Duration::from_nanos(1)),
+            Err(Gen1HostPollingError::NonMonotonicTime {
+                previous: now,
+                received: now - Duration::from_nanos(1),
+            }),
+            "wrong-state calls must not roll back the last accepted timestamp"
+        );
+    }
+}
+
+#[test]
 fn coding_handoff_is_rejected_outside_idle_and_u0() {
     for state in [
         State::Active,

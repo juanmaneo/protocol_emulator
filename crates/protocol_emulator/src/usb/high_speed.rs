@@ -312,12 +312,24 @@ impl HighSpeedBulkOutDevice {
                 return Err(HighSpeedBulkOutDeviceError::Endpoint(buffer_error));
             }
         };
-        Ok(Self {
-            address: validated_address,
-            endpoint_number: validated_endpoint_number,
-            endpoint: validated_endpoint,
+        Ok(Self::with_validated_endpoint(
+            validated_address,
+            validated_endpoint_number,
+            validated_endpoint,
+        ))
+    }
+
+    const fn with_validated_endpoint(
+        address: Address,
+        endpoint_number: Endpoint,
+        endpoint: HighSpeedBulkOutEndpoint,
+    ) -> Self {
+        Self {
+            address,
+            endpoint_number,
+            endpoint,
             pending_transaction: PendingTransaction::Idle,
-        })
+        }
     }
 
     /// Processes one packet and returns a device response, if this endpoint responds.
@@ -622,7 +634,19 @@ impl HighSpeedIsochronousOutEndpoint {
     ) -> Result<Self, HighSpeedIsochronousEndpointError> {
         validate_isochronous_endpoint(buffer_capacity, maximum_packet_size)?;
         validate_isochronous_transactions(maximum_transactions)?;
-        Ok(Self {
+        Ok(Self::with_validated_configuration(
+            buffer_capacity,
+            maximum_packet_size,
+            maximum_transactions,
+        ))
+    }
+
+    const fn with_validated_configuration(
+        buffer_capacity: usize,
+        maximum_packet_size: usize,
+        maximum_transactions: u8,
+    ) -> Self {
+        Self {
             buffer_capacity,
             maximum_packet_size,
             maximum_transactions,
@@ -631,7 +655,7 @@ impl HighSpeedIsochronousOutEndpoint {
             pending_payloads: Vec::new(),
             burst_dropped: false,
             received_payloads: VecDeque::new(),
-        })
+        }
     }
 
     /// Closes the previous microframe and starts a new DATA PID sequence.
@@ -753,13 +777,25 @@ impl HighSpeedIsochronousInEndpoint {
     ) -> Result<Self, HighSpeedIsochronousEndpointError> {
         validate_isochronous_endpoint(buffer_capacity, maximum_packet_size)?;
         validate_isochronous_transactions(maximum_transactions)?;
-        Ok(Self {
+        Ok(Self::with_validated_configuration(
+            buffer_capacity,
+            maximum_packet_size,
+            maximum_transactions,
+        ))
+    }
+
+    const fn with_validated_configuration(
+        buffer_capacity: usize,
+        maximum_packet_size: usize,
+        maximum_transactions: u8,
+    ) -> Self {
+        Self {
             buffer_capacity,
             maximum_packet_size,
             maximum_transactions,
             remaining_transactions: None,
             pending_payloads: VecDeque::new(),
-        })
+        }
     }
 
     /// Resets the DATA PID sequence at the start of a new microframe.
@@ -790,6 +826,9 @@ impl HighSpeedIsochronousInEndpoint {
     /// short packet. The initial DATA PID announces that actual count, not the descriptor ceiling.
     /// Later enqueues are deferred to the next microframe, including after an empty first poll.
     pub fn next_packet(&mut self) -> Option<UsbPacket> {
+        if self.remaining_transactions == Some(0) {
+            return None;
+        }
         let remaining = *self.remaining_transactions.get_or_insert_with(|| {
             let mut count = 0;
             for payload in self
@@ -804,13 +843,11 @@ impl HighSpeedIsochronousInEndpoint {
             }
             count
         });
-        if remaining == 0 {
-            return None;
-        }
+        // An empty first poll records a zero-length snapshot. Once a burst starts, its count
+        // cannot exceed the queue length because later enqueues only append deferred payloads.
         let payload = self.pending_payloads.pop_front()?;
-        let pid = isochronous_in_pid(remaining, 0);
         self.remaining_transactions = Some(remaining - 1);
-        Some(UsbPacket::data(pid, payload))
+        Some(UsbPacket::data(isochronous_in_pid(remaining), payload))
     }
 
     /// Returns the number of payloads waiting to be transmitted.
@@ -847,23 +884,19 @@ const fn validate_isochronous_transactions(
     Ok(())
 }
 
-const fn isochronous_in_pid(maximum_transactions: u8, transaction: u8) -> DataPid {
-    match (maximum_transactions, transaction) {
-        (1, 0) | (2, 1) | (3, 2) => DataPid::Data0,
-        (2, 0) | (3, 1) => DataPid::Data1,
-        (3, 0) => DataPid::Data2,
-        _ => DataPid::Data0,
-    }
+const fn isochronous_in_pid(remaining_transactions: u8) -> DataPid {
+    // Constructors bound the burst to 1..=3; callers stop before the count reaches zero.
+    [DataPid::Data0, DataPid::Data1, DataPid::Data2][(remaining_transactions - 1) as usize]
 }
 
 const fn isochronous_out_pid(maximum_transactions: u8, transaction: u8) -> DataPid {
-    match (maximum_transactions, transaction) {
-        (1, 0) => DataPid::Data0,
-        (2, 1) => DataPid::Data1,
-        (2, 0) | (3, 0) | (3, 1) => DataPid::Mdata,
-        (3, 2) => DataPid::Data2,
-        _ => DataPid::Data0,
-    }
+    const SEQUENCES: [&[DataPid]; 3] = [
+        &[DataPid::Data0],
+        &[DataPid::Mdata, DataPid::Data1],
+        &[DataPid::Mdata, DataPid::Mdata, DataPid::Data2],
+    ];
+    // Validated descriptors bound the count to 1..=3, and both callers bound the index by it.
+    SEQUENCES[(maximum_transactions - 1) as usize][transaction as usize]
 }
 
 const fn validate_isochronous_payload(
@@ -1276,15 +1309,19 @@ impl HighSpeedBulkInEndpoint {
         ) {
             return Err(HighSpeedBulkInError::NotInToken);
         }
+        Ok(self.in_response())
+    }
+
+    fn in_response(&mut self) -> UsbPacket {
         if self.halted {
-            return Ok(UsbPacket::handshake(HandshakePid::Stall));
+            return UsbPacket::handshake(HandshakePid::Stall);
         }
         match self.pending_payloads.front() {
             Some(payload) => {
                 self.awaiting_ack = true;
-                Ok(UsbPacket::data(self.expected_toggle.pid(), payload.clone()))
+                UsbPacket::data(self.expected_toggle.pid(), payload.clone())
             }
-            None => Ok(UsbPacket::handshake(HandshakePid::Nak)),
+            None => UsbPacket::handshake(HandshakePid::Nak),
         }
     }
 
@@ -1304,10 +1341,14 @@ impl HighSpeedBulkInEndpoint {
         if !self.awaiting_ack || self.pending_payloads.is_empty() {
             return Err(HighSpeedBulkInError::AckWithoutPendingData);
         }
+        self.acknowledge_pending_data();
+        Ok(())
+    }
+
+    fn acknowledge_pending_data(&mut self) {
         drop(self.pending_payloads.pop_front());
         self.awaiting_ack = false;
         self.expected_toggle = self.expected_toggle.next();
-        Ok(())
     }
 
     /// Returns the number of packets waiting to be acknowledged.
@@ -1420,12 +1461,24 @@ impl HighSpeedBulkInDevice {
                 return Err(HighSpeedBulkInDeviceError::Endpoint(endpoint_error));
             }
         };
-        Ok(Self {
-            address: validated_address,
-            endpoint_number: validated_endpoint_number,
-            endpoint: validated_endpoint,
+        Ok(Self::with_validated_endpoint(
+            validated_address,
+            validated_endpoint_number,
+            validated_endpoint,
+        ))
+    }
+
+    const fn with_validated_endpoint(
+        address: Address,
+        endpoint_number: Endpoint,
+        endpoint: HighSpeedBulkInEndpoint,
+    ) -> Self {
+        Self {
+            address,
+            endpoint_number,
+            endpoint,
             pending_transaction: PendingInTransaction::Idle,
-        })
+        }
     }
 
     /// Adds one payload to the configured endpoint's transmit queue.
@@ -1459,7 +1512,7 @@ impl HighSpeedBulkInDevice {
                     return Ok(None);
                 }
                 if *pid == TokenPid::In {
-                    let response = self.endpoint.receive_in_token(packet)?;
+                    let response = self.endpoint.in_response();
                     if matches!(&response.kind, PacketKind::Data { .. }) {
                         self.pending_transaction = PendingInTransaction::AwaitingAck;
                     }
@@ -1472,7 +1525,8 @@ impl HighSpeedBulkInDevice {
                 if self.pending_transaction == PendingInTransaction::AwaitingAck =>
             {
                 self.pending_transaction = PendingInTransaction::Idle;
-                self.endpoint.receive_ack(packet)?;
+                // AwaitingAck is set only by a DATA response and is cleared by halt changes.
+                self.endpoint.acknowledge_pending_data();
                 Ok(None)
             }
             PacketKind::Sof(_) | PacketKind::Data { .. } | PacketKind::Handshake(_) => {
@@ -2310,8 +2364,8 @@ impl ConfiguredHighSpeedBulkEndpoint {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PendingBulkDeviceTransaction {
     Idle,
-    Out(Endpoint),
-    In(Endpoint),
+    Out(usize),
+    In(usize),
 }
 
 /// Routes packet-level High-Speed bulk, interrupt and isochronous traffic for one device.
@@ -2334,12 +2388,16 @@ impl HighSpeedBulkDevice {
     /// # Errors
     /// Returns [`HighSpeedBulkDeviceError::Packet`] for an address above 127.
     pub fn new(address: u8) -> Result<Self, HighSpeedBulkDeviceError> {
-        Ok(Self {
-            address: Address::new(address)?,
+        Ok(Self::with_address(Address::new(address)?))
+    }
+
+    const fn with_address(address: Address) -> Self {
+        Self {
+            address,
             endpoints: Vec::new(),
             pending_transaction: PendingBulkDeviceTransaction::Idle,
             current_microframe: None,
-        })
+        }
     }
 
     /// Configures supported endpoints declared by a selected High-Speed configuration descriptor.
@@ -2402,6 +2460,18 @@ impl HighSpeedBulkDevice {
                 return Err(HighSpeedBulkDeviceError::InvalidConfigurationDescriptor);
             }
         }
+        self.configure_interfaces(&interfaces, buffer_capacity, alternate_settings);
+        Ok(())
+    }
+
+    // The parser validates endpoint fields and packet/transaction limits; the public caller checks
+    // capacity and alternate selections before replacing any state.
+    fn configure_interfaces(
+        &mut self,
+        interfaces: &[super::UsbInterfaceDescriptor],
+        buffer_capacity: usize,
+        alternate_settings: &[(u8, u8)],
+    ) {
         let mut endpoints = Vec::new();
         for interface in interfaces.iter().filter(|interface| {
             let selected_alternate = alternate_settings
@@ -2423,21 +2493,27 @@ impl HighSpeedBulkDevice {
                     (EndpointTransferType::Bulk, EndpointDirection::Out) => {
                         ConfiguredHighSpeedBulkEndpoint::Out {
                             number,
-                            device: HighSpeedBulkOutDevice::new(
-                                self.address.get(),
-                                number.get(),
-                                buffer_capacity,
-                            )?,
+                            device: HighSpeedBulkOutDevice::with_validated_endpoint(
+                                self.address,
+                                number,
+                                HighSpeedBulkOutEndpoint::with_maximum_packet_size(
+                                    buffer_capacity,
+                                    HIGH_SPEED_BULK_MAX_PACKET_SIZE,
+                                ),
+                            ),
                         }
                     }
                     (EndpointTransferType::Bulk, EndpointDirection::In) => {
                         ConfiguredHighSpeedBulkEndpoint::In {
                             number,
-                            device: HighSpeedBulkInDevice::new(
-                                self.address.get(),
-                                number.get(),
-                                buffer_capacity,
-                            )?,
+                            device: HighSpeedBulkInDevice::with_validated_endpoint(
+                                self.address,
+                                number,
+                                HighSpeedBulkInEndpoint::with_validated_capacity(
+                                    buffer_capacity,
+                                    HIGH_SPEED_BULK_MAX_PACKET_SIZE,
+                                ),
+                            ),
                         }
                     }
                     (EndpointTransferType::Interrupt, EndpointDirection::In) => {
@@ -2445,12 +2521,16 @@ impl HighSpeedBulkDevice {
                             descriptor_interrupt_packet_size(endpoint.maximum_packet_size());
                         ConfiguredHighSpeedBulkEndpoint::InterruptIn {
                             number,
-                            device: HighSpeedInterruptInDevice::with_maximum_packet_size(
-                                self.address.get(),
-                                number.get(),
-                                buffer_capacity,
-                                maximum_packet_size,
-                            )?,
+                            device: HighSpeedInterruptInDevice {
+                                device: HighSpeedBulkInDevice::with_validated_endpoint(
+                                    self.address,
+                                    number,
+                                    HighSpeedBulkInEndpoint::with_validated_capacity(
+                                        buffer_capacity,
+                                        maximum_packet_size,
+                                    ),
+                                ),
+                            },
                         }
                     }
                     (EndpointTransferType::Interrupt, EndpointDirection::Out) => {
@@ -2458,12 +2538,16 @@ impl HighSpeedBulkDevice {
                             descriptor_interrupt_packet_size(endpoint.maximum_packet_size());
                         ConfiguredHighSpeedBulkEndpoint::InterruptOut {
                             number,
-                            device: HighSpeedInterruptOutDevice::with_maximum_packet_size(
-                                self.address.get(),
-                                number.get(),
-                                buffer_capacity,
-                                maximum_packet_size,
-                            )?,
+                            device: HighSpeedInterruptOutDevice {
+                                device: HighSpeedBulkOutDevice::with_validated_endpoint(
+                                    self.address,
+                                    number,
+                                    HighSpeedBulkOutEndpoint::with_maximum_packet_size(
+                                        buffer_capacity,
+                                        maximum_packet_size,
+                                    ),
+                                ),
+                            },
                         }
                     }
                     (EndpointTransferType::Isochronous, EndpointDirection::In) => {
@@ -2474,11 +2558,11 @@ impl HighSpeedBulkDevice {
                             descriptor_isochronous_transactions(encoded_packet_size);
                         ConfiguredHighSpeedBulkEndpoint::IsochronousIn {
                             number,
-                            device: HighSpeedIsochronousInEndpoint::new_with_transactions(
+                            device: HighSpeedIsochronousInEndpoint::with_validated_configuration(
                                 buffer_capacity,
                                 maximum_packet_size,
                                 maximum_transactions,
-                            )?,
+                            ),
                         }
                     }
                     (EndpointTransferType::Isochronous, EndpointDirection::Out) => {
@@ -2489,11 +2573,11 @@ impl HighSpeedBulkDevice {
                             descriptor_isochronous_transactions(encoded_packet_size);
                         ConfiguredHighSpeedBulkEndpoint::IsochronousOut {
                             number,
-                            device: HighSpeedIsochronousOutEndpoint::new_with_transactions(
+                            device: HighSpeedIsochronousOutEndpoint::with_validated_configuration(
                                 buffer_capacity,
                                 maximum_packet_size,
                                 maximum_transactions,
-                            )?,
+                            ),
                         }
                     }
                 };
@@ -2503,7 +2587,6 @@ impl HighSpeedBulkDevice {
         self.endpoints = endpoints;
         self.pending_transaction = PendingBulkDeviceTransaction::Idle;
         self.current_microframe = None;
-        Ok(())
     }
 
     /// Closes the previous microframe and starts a newer one, aborting pending tokens.
@@ -2673,9 +2756,9 @@ impl HighSpeedBulkDevice {
     ) -> Result<(), HighSpeedBulkDeviceError> {
         let endpoint = Endpoint::new(endpoint_number)?;
         let clear_pending_transaction = match (direction, self.pending_transaction) {
-            (EndpointDirection::Out, PendingBulkDeviceTransaction::Out(pending_endpoint))
-            | (EndpointDirection::In, PendingBulkDeviceTransaction::In(pending_endpoint)) => {
-                pending_endpoint == endpoint
+            (EndpointDirection::Out, PendingBulkDeviceTransaction::Out(index))
+            | (EndpointDirection::In, PendingBulkDeviceTransaction::In(index)) => {
+                self.endpoints[index].matches(endpoint, direction)
             }
             _ => false,
         };
@@ -2730,136 +2813,96 @@ impl HighSpeedBulkDevice {
         &mut self,
         packet: &UsbPacket,
     ) -> Result<Option<UsbPacket>, HighSpeedBulkDeviceError> {
-        match &packet.kind {
+        let previous = std::mem::replace(
+            &mut self.pending_transaction,
+            PendingBulkDeviceTransaction::Idle,
+        );
+        let index = match &packet.kind {
             PacketKind::Token {
                 pid,
                 address,
                 endpoint,
             } => {
-                self.pending_transaction = PendingBulkDeviceTransaction::Idle;
                 if *address != self.address {
                     return Ok(None);
                 }
-                match pid {
-                    TokenPid::Out => {
-                        let Some(configured) = self.endpoint_mut(*endpoint, EndpointDirection::Out)
-                        else {
-                            return Ok(None);
-                        };
-                        let response = match configured {
-                            ConfiguredHighSpeedBulkEndpoint::Out { device, .. } => {
-                                device.handle_packet(packet)?
-                            }
-                            ConfiguredHighSpeedBulkEndpoint::InterruptOut { device, .. } => {
-                                device.handle_packet(packet)?
-                            }
-                            ConfiguredHighSpeedBulkEndpoint::IsochronousOut { .. } => None,
-                            _ => return Ok(None),
-                        };
-                        self.pending_transaction = PendingBulkDeviceTransaction::Out(*endpoint);
-                        Ok(response)
-                    }
-                    TokenPid::In => {
-                        let Some(configured) = self.endpoint_mut(*endpoint, EndpointDirection::In)
-                        else {
-                            return Ok(None);
-                        };
-                        let is_isochronous = matches!(
-                            configured,
-                            ConfiguredHighSpeedBulkEndpoint::IsochronousIn { .. }
-                        );
-                        let response = match configured {
-                            ConfiguredHighSpeedBulkEndpoint::In { device, .. } => {
-                                device.handle_packet(packet)?
-                            }
-                            ConfiguredHighSpeedBulkEndpoint::InterruptIn { device, .. } => {
-                                device.handle_packet(packet)?
-                            }
-                            ConfiguredHighSpeedBulkEndpoint::IsochronousIn { device, .. } => {
-                                device.next_packet()
-                            }
-                            ConfiguredHighSpeedBulkEndpoint::Out { .. }
-                            | ConfiguredHighSpeedBulkEndpoint::InterruptOut { .. }
-                            | ConfiguredHighSpeedBulkEndpoint::IsochronousOut { .. } => {
-                                return Ok(None);
-                            }
-                        };
-                        if !is_isochronous
-                            && matches!(
-                                response.as_ref().map(|response| &response.kind),
-                                Some(PacketKind::Data { .. })
-                            )
-                        {
-                            self.pending_transaction = PendingBulkDeviceTransaction::In(*endpoint);
-                        }
-                        Ok(response)
-                    }
-                    TokenPid::Ping => match self.endpoint_mut(*endpoint, EndpointDirection::Out) {
-                        Some(ConfiguredHighSpeedBulkEndpoint::Out { device, .. }) => {
-                            device.handle_packet(packet).map_err(Into::into)
-                        }
-                        _ => Ok(None),
-                    },
-                    TokenPid::Setup => Ok(None),
+                let direction = match pid {
+                    TokenPid::Out | TokenPid::Ping => EndpointDirection::Out,
+                    TokenPid::In => EndpointDirection::In,
+                    TokenPid::Setup => return Ok(None),
+                };
+                let Some(index) = self.endpoints.iter().position(|configured| {
+                    configured.matches(*endpoint, direction)
+                        && (*pid != TokenPid::Ping
+                            || matches!(configured, ConfiguredHighSpeedBulkEndpoint::Out { .. }))
+                }) else {
+                    return Ok(None);
+                };
+                if *pid == TokenPid::Out {
+                    self.pending_transaction = PendingBulkDeviceTransaction::Out(index);
                 }
+                index
             }
-            PacketKind::Data { .. } => {
-                let current_transaction = std::mem::replace(
-                    &mut self.pending_transaction,
-                    PendingBulkDeviceTransaction::Idle,
-                );
-                match current_transaction {
-                    PendingBulkDeviceTransaction::Out(endpoint) => {
-                        match self.endpoint_mut(endpoint, EndpointDirection::Out) {
-                            Some(ConfiguredHighSpeedBulkEndpoint::Out { device, .. }) => {
-                                device.handle_packet(packet).map_err(Into::into)
-                            }
-                            Some(ConfiguredHighSpeedBulkEndpoint::InterruptOut {
-                                device, ..
-                            }) => device.handle_packet(packet).map_err(Into::into),
-                            Some(ConfiguredHighSpeedBulkEndpoint::IsochronousOut {
-                                device,
-                                ..
-                            }) => {
-                                device.receive_data_packet(packet)?;
-                                Ok(None)
-                            }
-                            _ => Ok(None),
-                        }
-                    }
-                    PendingBulkDeviceTransaction::Idle | PendingBulkDeviceTransaction::In(_) => {
-                        Ok(None)
-                    }
+            PacketKind::Data { .. } => match previous {
+                PendingBulkDeviceTransaction::Out(index) => index,
+                PendingBulkDeviceTransaction::Idle | PendingBulkDeviceTransaction::In(_) => {
+                    return Ok(None);
                 }
-            }
-            PacketKind::Handshake(HandshakePid::Ack) => {
-                let current_transaction = std::mem::replace(
-                    &mut self.pending_transaction,
-                    PendingBulkDeviceTransaction::Idle,
-                );
-                match current_transaction {
-                    PendingBulkDeviceTransaction::In(endpoint) => {
-                        match self.endpoint_mut(endpoint, EndpointDirection::In) {
-                            Some(ConfiguredHighSpeedBulkEndpoint::In { device, .. }) => {
-                                device.handle_packet(packet).map_err(Into::into)
-                            }
-                            Some(ConfiguredHighSpeedBulkEndpoint::InterruptIn {
-                                device, ..
-                            }) => device.handle_packet(packet).map_err(Into::into),
-                            Some(ConfiguredHighSpeedBulkEndpoint::IsochronousIn { .. }) => Ok(None),
-                            _ => Ok(None),
-                        }
-                    }
-                    PendingBulkDeviceTransaction::Idle | PendingBulkDeviceTransaction::Out(_) => {
-                        Ok(None)
-                    }
+            },
+            PacketKind::Handshake(HandshakePid::Ack) => match previous {
+                PendingBulkDeviceTransaction::In(index) => index,
+                PendingBulkDeviceTransaction::Idle | PendingBulkDeviceTransaction::Out(_) => {
+                    return Ok(None);
                 }
-            }
-            PacketKind::Sof(_) | PacketKind::Handshake(_) => {
-                self.pending_transaction = PendingBulkDeviceTransaction::Idle;
+            },
+            PacketKind::Sof(_) | PacketKind::Handshake(_) => return Ok(None),
+        };
+        // Endpoint storage is append-only between configurations. Replacement and microframe
+        // boundaries clear pending state, so DATA/ACK retain the exact endpoint selected by a token.
+        let configured = &mut self.endpoints[index];
+        let is_isochronous = matches!(
+            configured,
+            ConfiguredHighSpeedBulkEndpoint::IsochronousIn { .. }
+        );
+        let response = match configured {
+            ConfiguredHighSpeedBulkEndpoint::Out { device, .. } => device
+                .handle_packet(packet)
+                .map_err(HighSpeedBulkDeviceError::from),
+            ConfiguredHighSpeedBulkEndpoint::InterruptOut { device, .. } => device
+                .handle_packet(packet)
+                .map_err(HighSpeedBulkDeviceError::from),
+            ConfiguredHighSpeedBulkEndpoint::In { device, .. } => device
+                .handle_packet(packet)
+                .map_err(HighSpeedBulkDeviceError::from),
+            ConfiguredHighSpeedBulkEndpoint::InterruptIn { device, .. } => device
+                .handle_packet(packet)
+                .map_err(HighSpeedBulkDeviceError::from),
+            ConfiguredHighSpeedBulkEndpoint::IsochronousOut { device, .. } => {
+                if matches!(packet.kind, PacketKind::Data { .. }) {
+                    device.receive_data_packet(packet)?;
+                }
                 Ok(None)
             }
+            ConfiguredHighSpeedBulkEndpoint::IsochronousIn { device, .. } => {
+                Ok(device.next_packet())
+            }
+        }?;
+        if !is_isochronous
+            && matches!(
+                packet.kind,
+                PacketKind::Token {
+                    pid: TokenPid::In,
+                    ..
+                }
+            )
+            && matches!(
+                response.as_ref().map(|response| &response.kind),
+                Some(PacketKind::Data { .. })
+            )
+        {
+            self.pending_transaction = PendingBulkDeviceTransaction::In(index);
         }
+        Ok(response)
     }
 
     fn endpoint_is_configured(&self, endpoint: Endpoint, direction: EndpointDirection) -> bool {
@@ -2931,21 +2974,35 @@ impl HighSpeedControlDevice {
     /// Creates a control device with a 64-byte endpoint zero at `address`.
     ///
     /// # Errors
-    /// Returns [`HighSpeedControlDeviceError::Packet`] for an address outside `0..=127` or
-    /// [`HighSpeedControlDeviceError::Device`] if endpoint zero cannot be configured.
+    /// Returns [`HighSpeedControlDeviceError::Packet`] for an address outside `0..=127`.
     pub fn new(address: u8) -> Result<Self, HighSpeedControlDeviceError> {
         let address = Address::new(address)?;
-        let endpoint_zero = Endpoint::new(0)?;
         let mut device = super::FullSpeedDevice::new(address);
-        device.configure_endpoint(endpoint_zero, EndpointDirection::Out, 64)?;
-        device.configure_endpoint(endpoint_zero, EndpointDirection::In, 64)?;
+        // A fresh device has no duplicates, and High-Speed endpoint zero always uses 64 bytes.
+        for direction in [EndpointDirection::Out, EndpointDirection::In] {
+            device.endpoints.push(super::ConfiguredEndpoint {
+                number: super::CONTROL_ENDPOINT,
+                endpoint: super::FullSpeedEndpoint {
+                    direction,
+                    maximum_packet_size: 64,
+                    next_pid: super::DataToggle::Zero,
+                    halted: false,
+                    transmit_queue: VecDeque::new(),
+                    pending_in: None,
+                    received_out: Vec::new(),
+                },
+            });
+        }
         Ok(Self { device })
     }
 
     /// Configures the device and its indexed High-Speed configuration descriptors.
     ///
     /// The descriptor must advertise USB 2.0 or newer and a 64-byte endpoint-zero maximum packet
-    /// size. Configuration indices follow the supplied order.
+    /// size. Configuration indices follow the supplied order. Successful installation unconfigures
+    /// the device, clears selected alternates and cancels pending packet routing and control transfers,
+    /// including queued status actions and endpoint-zero data. The address is retained. Failed
+    /// validation leaves descriptors and pending transfers unchanged.
     ///
     /// # Errors
     /// Returns [`HighSpeedControlDeviceError::InvalidDeviceDescriptor`] for a pre-USB-2.0 device or
@@ -2968,6 +3025,8 @@ impl HighSpeedControlDevice {
     }
 
     /// Configures one High-Speed configuration descriptor.
+    ///
+    /// Replacement has the same cancellation behavior as [`Self::configure_configuration_descriptors`].
     ///
     /// # Errors
     /// Returns the same descriptor errors as
@@ -3022,28 +3081,6 @@ impl HighSpeedControlDevice {
     ) -> Result<Option<UsbPacket>, super::DeviceError> {
         self.device.handle_packet(packet)
     }
-
-    fn endpoint_halted(
-        &self,
-        endpoint: Endpoint,
-        direction: EndpointDirection,
-    ) -> Result<bool, super::DeviceError> {
-        self.device.endpoint_halted(endpoint, direction).ok_or(
-            super::DeviceError::EndpointNotConfigured {
-                endpoint,
-                direction,
-            },
-        )
-    }
-
-    fn set_endpoint_halted(
-        &mut self,
-        endpoint: Endpoint,
-        direction: EndpointDirection,
-        halted: bool,
-    ) -> Result<(), super::DeviceError> {
-        self.device.set_endpoint_halted(endpoint, direction, halted)
-    }
 }
 
 impl super::UsbPacketBus for HighSpeedControlDevice {
@@ -3082,7 +3119,7 @@ struct ActiveHighSpeedConfiguration {
 pub struct HighSpeedDevice {
     control: HighSpeedControlDevice,
     endpoint_runtime: HighSpeedBulkDevice,
-    configuration_descriptors: Vec<Vec<u8>>,
+    configuration_descriptors: Vec<(u8, Vec<super::UsbInterfaceDescriptor>)>,
     endpoint_buffer_capacity: usize,
     active_configuration: Option<ActiveHighSpeedConfiguration>,
     pending_transaction: Option<PendingHighSpeedDeviceTransaction>,
@@ -3099,7 +3136,7 @@ impl HighSpeedDevice {
         if endpoint_buffer_capacity == 0 {
             return Err(HighSpeedBulkDeviceError::InvalidBufferCapacity.into());
         }
-        let endpoint_runtime = HighSpeedBulkDevice::new(address)?;
+        let endpoint_runtime = HighSpeedBulkDevice::with_address(control.address());
         Ok(Self {
             control,
             endpoint_runtime,
@@ -3112,6 +3149,12 @@ impl HighSpeedDevice {
 
     /// Configures the device descriptor and indexed High-Speed configuration descriptors.
     ///
+    /// Successful installation unconfigures the device, clears selected alternates, discards the
+    /// non-control endpoint runtime and cancels pending packet routing and control transfers. Queued
+    /// or in-flight endpoint-zero data and status actions are discarded, so stale DATA/ACK packets
+    /// cannot apply requests validated against the old descriptors. The address is retained. Failed
+    /// validation leaves descriptors, endpoint runtime and all pending transfers unchanged.
+    ///
     /// # Errors
     /// Returns descriptor validation errors from [`HighSpeedDeviceError`].
     pub fn configure_configuration_descriptors(
@@ -3119,24 +3162,25 @@ impl HighSpeedDevice {
         device_descriptor: [u8; 18],
         configuration_descriptors: Vec<Vec<u8>>,
     ) -> Result<(), HighSpeedDeviceError> {
-        let mut probe = HighSpeedBulkDevice::new(self.address().get())?;
+        let mut parsed_configurations = Vec::with_capacity(configuration_descriptors.len());
         for descriptor in &configuration_descriptors {
-            probe.configure_from_configuration_descriptor_with_alternates(
-                descriptor,
-                self.endpoint_buffer_capacity,
-                &[],
-            )?;
+            let interfaces =
+                super::parse_configuration_interfaces(descriptor, super::DescriptorSpeed::High)
+                    .map_err(|_| HighSpeedBulkDeviceError::InvalidConfigurationDescriptor)?;
+            parsed_configurations.push((descriptor[5], interfaces));
         }
-        self.control.configure_configuration_descriptors(
-            device_descriptor,
-            configuration_descriptors.clone(),
-        )?;
-        self.configuration_descriptors = configuration_descriptors;
+        self.control
+            .configure_configuration_descriptors(device_descriptor, configuration_descriptors)?;
+        self.pending_transaction = None;
+        self.configuration_descriptors = parsed_configurations;
         self.active_configuration = None;
-        self.refresh_active_endpoints()
+        self.refresh_active_endpoints();
+        Ok(())
     }
 
     /// Configures one High-Speed configuration descriptor.
+    ///
+    /// Replacement has the same cancellation behavior as [`Self::configure_configuration_descriptors`].
     ///
     /// # Errors
     /// Returns the same descriptor errors as [`Self::configure_configuration_descriptors`].
@@ -3217,19 +3261,29 @@ impl HighSpeedDevice {
         let endpoint = Endpoint::new(endpoint_number).map_err(HighSpeedBulkDeviceError::from)?;
         self.endpoint_runtime
             .set_halted(endpoint_number, direction, halted)?;
-        self.control
-            .set_endpoint_halted(endpoint, direction, halted)?;
+        // Both runtimes derive these entries from the same validated active descriptors.
+        // The runtime call above retains all public missing-endpoint/isochronous validation.
+        for status in self
+            .control
+            .device
+            .descriptor_endpoint_status
+            .iter_mut()
+            .filter(|status| status.number == endpoint && status.direction == direction)
+        {
+            status.halted = halted;
+        }
         Ok(())
     }
 
     /// Asserts a packet-level bus reset and clears the active configuration.
     ///
     /// # Errors
-    /// Returns an error if the reset endpoint runtime cannot be constructed.
+    /// This operation is infallible; the result is retained for packet-bus compatibility.
     pub fn bus_reset(&mut self) -> Result<(), HighSpeedDeviceError> {
         self.control.bus_reset();
         self.pending_transaction = None;
-        self.refresh_active_endpoints()
+        self.refresh_active_endpoints();
+        Ok(())
     }
 
     /// Processes one decoded host packet on endpoint zero or an active non-control endpoint.
@@ -3240,7 +3294,7 @@ impl HighSpeedDevice {
         &mut self,
         packet: &UsbPacket,
     ) -> Result<Option<UsbPacket>, HighSpeedDeviceError> {
-        match &packet.kind {
+        let transaction = match &packet.kind {
             PacketKind::Token {
                 address, endpoint, ..
             } => {
@@ -3248,94 +3302,93 @@ impl HighSpeedDevice {
                 if *address != self.address() {
                     return Ok(None);
                 }
-                if endpoint.get() == 0 {
-                    self.pending_transaction = Some(PendingHighSpeedDeviceTransaction::Control);
-                    let response = self.control.handle_packet(packet)?;
-                    self.refresh_active_endpoints()?;
-                    self.sync_endpoint_halts()?;
-                    Ok(response)
+                let selected = if endpoint.get() == 0 {
+                    PendingHighSpeedDeviceTransaction::Control
                 } else {
-                    self.pending_transaction = Some(PendingHighSpeedDeviceTransaction::Endpoint);
-                    self.endpoint_runtime
-                        .handle_packet(packet)
-                        .map_err(Into::into)
-                }
+                    PendingHighSpeedDeviceTransaction::Endpoint
+                };
+                self.pending_transaction = Some(selected);
+                selected
             }
             PacketKind::Data { .. } | PacketKind::Handshake(HandshakePid::Ack) => {
-                let Some(transaction) = self.pending_transaction.take() else {
+                let Some(pending) = self.pending_transaction.take() else {
                     return Ok(None);
                 };
-                match transaction {
-                    PendingHighSpeedDeviceTransaction::Control => {
-                        let response = self.control.handle_packet(packet)?;
-                        self.refresh_active_endpoints()?;
-                        self.sync_endpoint_halts()?;
-                        Ok(response)
-                    }
-                    PendingHighSpeedDeviceTransaction::Endpoint => self
-                        .endpoint_runtime
-                        .handle_packet(packet)
-                        .map_err(Into::into),
-                }
+                pending
             }
             PacketKind::Sof(_) | PacketKind::Handshake(_) => {
                 self.pending_transaction = None;
-                Ok(None)
+                return Ok(None);
+            }
+        };
+        match transaction {
+            PendingHighSpeedDeviceTransaction::Control => {
+                let response = self.control.handle_packet(packet)?;
+                self.refresh_active_endpoints();
+                self.sync_endpoint_halts();
+                Ok(response)
+            }
+            PendingHighSpeedDeviceTransaction::Endpoint => self
+                .endpoint_runtime
+                .handle_packet(packet)
+                .map_err(Into::into),
+        }
+    }
+
+    fn sync_endpoint_halts(&mut self) {
+        // Status entries and runtime endpoints come from the same active configuration/alternates.
+        for status in &self.control.device.descriptor_endpoint_status {
+            for configured in self
+                .endpoint_runtime
+                .endpoints
+                .iter_mut()
+                .filter(|configured| configured.matches(status.number, status.direction))
+            {
+                match configured {
+                    ConfiguredHighSpeedBulkEndpoint::Out { device, .. } => {
+                        device.set_halted(status.halted)
+                    }
+                    ConfiguredHighSpeedBulkEndpoint::InterruptOut { device, .. } => {
+                        device.set_halted(status.halted)
+                    }
+                    ConfiguredHighSpeedBulkEndpoint::In { device, .. } => {
+                        device.set_halted(status.halted)
+                    }
+                    ConfiguredHighSpeedBulkEndpoint::InterruptIn { device, .. } => {
+                        device.set_halted(status.halted)
+                    }
+                    ConfiguredHighSpeedBulkEndpoint::IsochronousOut { .. }
+                    | ConfiguredHighSpeedBulkEndpoint::IsochronousIn { .. } => {}
+                }
             }
         }
     }
 
-    fn sync_endpoint_halts(&mut self) -> Result<(), HighSpeedDeviceError> {
-        let endpoints: Vec<(Endpoint, EndpointDirection)> = self
-            .endpoint_runtime
-            .endpoints
-            .iter()
-            .filter_map(|configured| match configured {
-                ConfiguredHighSpeedBulkEndpoint::Out { number, .. }
-                | ConfiguredHighSpeedBulkEndpoint::InterruptOut { number, .. } => {
-                    Some((*number, EndpointDirection::Out))
-                }
-                ConfiguredHighSpeedBulkEndpoint::In { number, .. }
-                | ConfiguredHighSpeedBulkEndpoint::InterruptIn { number, .. } => {
-                    Some((*number, EndpointDirection::In))
-                }
-                ConfiguredHighSpeedBulkEndpoint::IsochronousOut { .. }
-                | ConfiguredHighSpeedBulkEndpoint::IsochronousIn { .. } => None,
-            })
-            .collect();
-        for (endpoint, direction) in endpoints {
-            let halted = self.control.endpoint_halted(endpoint, direction)?;
-            self.endpoint_runtime
-                .set_halted(endpoint.get(), direction, halted)?;
-        }
-        Ok(())
-    }
-
-    fn refresh_active_endpoints(&mut self) -> Result<(), HighSpeedDeviceError> {
+    fn refresh_active_endpoints(&mut self) {
         let state = ActiveHighSpeedConfiguration {
             address: self.control.address(),
             configuration: self.control.selected_configuration(),
             interface_alternates: self.control.interface_alternate_settings().to_vec(),
         };
         if self.active_configuration.as_ref() == Some(&state) {
-            return Ok(());
+            return;
         }
-        let mut endpoint_runtime = HighSpeedBulkDevice::new(state.address.get())?;
-        if state.configuration != 0 {
-            let descriptor = self
-                .configuration_descriptors
-                .iter()
-                .find(|descriptor| descriptor.get(5) == Some(&state.configuration))
-                .ok_or(HighSpeedBulkDeviceError::InvalidConfigurationDescriptor)?;
-            endpoint_runtime.configure_from_configuration_descriptor_with_alternates(
-                descriptor,
+        let mut endpoint_runtime = HighSpeedBulkDevice::with_address(state.address);
+        // Control requests select only configurations and alternates validated at installation.
+        // Configuration zero has no matching descriptor and therefore leaves the runtime empty.
+        for (_, interfaces) in self
+            .configuration_descriptors
+            .iter()
+            .filter(|(value, _)| *value == state.configuration)
+        {
+            endpoint_runtime.configure_interfaces(
+                interfaces,
                 self.endpoint_buffer_capacity,
                 &state.interface_alternates,
-            )?;
+            );
         }
         self.endpoint_runtime = endpoint_runtime;
         self.active_configuration = Some(state);
-        Ok(())
     }
 }
 
@@ -3598,10 +3651,15 @@ impl HighSpeedHost {
             .and_then(|schedule| schedule.next_in_pid);
         if transfer_type == PeriodicTransferType::Isochronous {
             // A failed isochronous exchange must not become an implicit retry in this microframe.
-            self.record_periodic_transfer(key, microframe);
-            if let Some(schedule) = self.periodic_transfers.get_mut(&key) {
-                schedule.transactions = maximum_transactions;
-            }
+            self.periodic_transfers.insert(
+                key,
+                PeriodicTransferSchedule {
+                    microframe,
+                    transactions: maximum_transactions,
+                    next_in_pid: None,
+                },
+            );
+            self.record_microframe(microframe);
         }
         bus.set_high_speed_microframe(microframe.ordinal());
         let response = match (transfer_type, transfer) {
@@ -3631,13 +3689,17 @@ impl HighSpeedHost {
                         match packet.kind {
                             PacketKind::Data { pid, payload } if valid_pid => {
                                 if pid != DataPid::Data0 && payload.len() == maximum_packet_size {
-                                    if let Some(schedule) = self.periodic_transfers.get_mut(&key) {
-                                        schedule.transactions = transaction_index + 1;
-                                        schedule.next_in_pid = Some(match pid {
-                                            DataPid::Data2 => DataPid::Data1,
-                                            _ => DataPid::Data0,
-                                        });
-                                    }
+                                    self.periodic_transfers.insert(
+                                        key,
+                                        PeriodicTransferSchedule {
+                                            microframe,
+                                            transactions: transaction_index + 1,
+                                            next_in_pid: Some(match pid {
+                                                DataPid::Data2 => DataPid::Data1,
+                                                _ => DataPid::Data0,
+                                            }),
+                                        },
+                                    );
                                 }
                                 super::HostTransactionResponse::IsochronousData(payload)
                             }
@@ -3657,9 +3719,14 @@ impl HighSpeedHost {
         } else if direction == super::EndpointDirection::Out
             && response == super::HostTransactionResponse::IsochronousOut
         {
-            if let Some(schedule) = self.periodic_transfers.get_mut(&key) {
-                schedule.transactions = transaction_index + 1;
-            }
+            self.periodic_transfers.insert(
+                key,
+                PeriodicTransferSchedule {
+                    microframe,
+                    transactions: transaction_index + 1,
+                    next_in_pid: None,
+                },
+            );
         }
         if direction == super::EndpointDirection::In {
             if let Some(length) = periodic_response_payload_length(&response)

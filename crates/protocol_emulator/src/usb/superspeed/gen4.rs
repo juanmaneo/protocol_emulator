@@ -266,16 +266,13 @@ pub fn correct_rs_fec(block: &mut [u16; 504]) -> Result<usize, Gen4Error> {
             locations.push(location);
         }
     }
-    if positions.len() != degree {
-        return Err(Gen4Error::RsUncorrectable);
-    }
-
     let magnitudes = solve_error_magnitudes(&locations, &syndromes);
     let mut corrected = *block;
     for (position, magnitude) in positions.iter().copied().zip(magnitudes) {
         corrected[position] ^= magnitude;
     }
-    if rs_syndromes(&corrected).iter().any(|&value| value != 0) {
+    // Validate the tentative word before committing, even when only some locator roots exist.
+    if rs_syndromes(&corrected).iter().any(|&value| value != 0) || positions.len() != degree {
         return Err(Gen4Error::RsUncorrectable);
     }
     *block = corrected;

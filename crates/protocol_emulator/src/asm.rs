@@ -8,13 +8,7 @@
 
 use std::collections::HashMap;
 
-use crate::isa::{AluOp, Cond, Dst, EncodeError, IMEM_WORDS, Instr, MEM_WORDS, NUM_REGS, Src};
-
-const MAX_ADDRESS: u32 = IMEM_WORDS as u32 - 1;
-const MAX_MEM_ADDRESS: u32 = MEM_WORDS as u32 - 1;
-const MAX_PIN: u32 = 7;
-const MAX_IMMEDIATE: u32 = 0xFF;
-const MAX_DELAY: u32 = 0xFFF;
+use crate::isa::{AluOp, Cond, Dst, Encoding, Field, IMEM_WORDS, Src, THREE_BIT_VALUES};
 
 /// Holds one assembled word and the statement it came from.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -186,24 +180,18 @@ fn alu_op(mnemonic: &str) -> Option<AluOp> {
 fn encode(mnemonic: &str, ops: &[&str], labels: &Labels) -> Result<u16, String> {
     if mnemonic == ".word" {
         return match ops {
-            [value] => Ok(number(value, 0xFFFF, "word")? as u16),
+            [value] => Ok(number::<16>(value, "word")?.value()),
             _ => Err(usage_error(mnemonic)),
         };
     }
-    let instr = encode_instr(mnemonic, ops, labels)?;
-    instr.encode().map_err(encode_failure)
-}
-
-/// Describes a field that does not fit in its bits, as the assembler reports it.
-fn encode_failure(error: EncodeError) -> String {
-    error.to_string()
+    Ok(encode_instr(mnemonic, ops, labels)?.encode())
 }
 
 /// Builds the instruction for `mnemonic` from its operands, which are already split and trimmed.
-fn encode_instr(mnemonic: &str, ops: &[&str], labels: &Labels) -> Result<Instr, String> {
+fn encode_instr(mnemonic: &str, ops: &[&str], labels: &Labels) -> Result<Encoding, String> {
     if let Some(op) = alu_op(mnemonic) {
         return match ops {
-            [source, destination, a, b] => Ok(Instr::Alu {
+            [source, destination, a, b] => Ok(Encoding::Alu {
                 op,
                 src: named(&SOURCES, source, "source")?,
                 dst: named(&DESTINATIONS, destination, "destination")?,
@@ -214,31 +202,31 @@ fn encode_instr(mnemonic: &str, ops: &[&str], labels: &Labels) -> Result<Instr, 
         };
     }
     Ok(match (mnemonic, ops) {
-        ("nop", []) => Instr::Nop,
-        ("ldi", [reg, imm]) => Instr::Ldi {
+        ("nop", []) => Encoding::Nop,
+        ("ldi", [reg, imm]) => Encoding::Ldi {
             reg: register(reg)?,
-            imm: number(imm, MAX_IMMEDIATE, "immediate")? as u8,
+            imm: number::<8>(imm, "immediate")?.value() as u8,
         },
-        ("ld", [reg, addr]) => Instr::Load {
+        ("ld", [reg, addr]) => Encoding::Load {
             reg: register(reg)?,
-            addr: number(addr, MAX_MEM_ADDRESS, "address")? as u8,
+            addr: number(addr, "address")?,
         },
-        ("st", [reg, addr]) => Instr::Store {
+        ("st", [reg, addr]) => Encoding::Store {
             reg: register(reg)?,
-            addr: number(addr, MAX_MEM_ADDRESS, "address")? as u8,
+            addr: number(addr, "address")?,
         },
-        ("out", [reg]) => Instr::Out {
-            reg: register(reg)?,
-        },
-        ("in", [reg]) => Instr::In {
+        ("out", [reg]) => Encoding::Out {
             reg: register(reg)?,
         },
-        ("wait", [sense, pin]) => Instr::Wait {
+        ("in", [reg]) => Encoding::In {
+            reg: register(reg)?,
+        },
+        ("wait", [sense, pin]) => Encoding::Wait {
             high: level(sense)?,
-            pin: number(pin, MAX_PIN, "pin")? as u8,
+            pin: number(pin, "pin")?,
         },
-        ("dly", [cycles]) => Instr::Dly {
-            cycles: number(cycles, MAX_DELAY, "delay")? as u16,
+        ("dly", [cycles]) => Encoding::Dly {
+            cycles: number(cycles, "delay")?,
         },
         ("jmp", [addr]) => jump(Cond::Always, addr, labels)?,
         ("jz", [addr]) => jump(Cond::Zero, addr, labels)?,
@@ -253,19 +241,19 @@ fn encode_instr(mnemonic: &str, ops: &[&str], labels: &Labels) -> Result<Instr, 
 
 /// Builds a jump on `cond` to `addr`. The pin field is zero, because only the pin conditions read
 /// it.
-fn jump(cond: Cond, addr: &str, labels: &Labels) -> Result<Instr, String> {
-    Ok(Instr::Jmp {
+fn jump(cond: Cond, addr: &str, labels: &Labels) -> Result<Encoding, String> {
+    Ok(Encoding::Jmp {
         cond,
-        pin: 0,
+        pin: THREE_BIT_VALUES[0],
         addr: target(addr, labels)?,
     })
 }
 
 /// Builds a jump on `cond` to `addr`, with the pin field set from the pin operand.
-fn pin_jump(cond: Cond, pin: &str, addr: &str, labels: &Labels) -> Result<Instr, String> {
-    Ok(Instr::Jmp {
+fn pin_jump(cond: Cond, pin: &str, addr: &str, labels: &Labels) -> Result<Encoding, String> {
+    Ok(Encoding::Jmp {
         cond,
-        pin: number(pin, MAX_PIN, "pin")? as u8,
+        pin: number(pin, "pin")?,
         addr: target(addr, labels)?,
     })
 }
@@ -282,28 +270,24 @@ fn usage_error(mnemonic: &str) -> String {
 }
 
 /// Parses a register name from `r0` to `r7`, ignoring case.
-fn register(text: &str) -> Result<u8, String> {
+fn register(text: &str) -> Result<Field<3>, String> {
     text.to_ascii_lowercase()
         .strip_prefix('r')
         .and_then(|digits| digits.parse::<u8>().ok())
-        .filter(|&reg| usize::from(reg) < NUM_REGS)
+        .and_then(|reg| Field::new(usize::from(reg)))
         .ok_or_else(|| format!("bad register {text:?}, expected r0..r7"))
 }
 
-/// Parses a decimal or `0x` hexadecimal number that is at most `max`. `what` names the field in
-/// the error.
-fn number(text: &str, max: u32, what: &str) -> Result<u32, String> {
+/// Parses and validates a decimal or hexadecimal field; `what` names it in an error.
+fn number<const BITS: u32>(text: &str, what: &str) -> Result<Field<BITS>, String> {
     let lower = text.to_ascii_lowercase();
     let parsed = match lower.strip_prefix("0x") {
         Some(hex) => u32::from_str_radix(hex, 16),
         None => lower.parse::<u32>(),
     };
     let value = parsed.map_err(|_| format!("bad {what} {text:?}"))?;
-    if value <= max {
-        Ok(value)
-    } else {
-        Err(format!("{what} {value} out of range 0..={max}"))
-    }
+    Field::new(value as usize)
+        .ok_or_else(|| format!("{what} {value} out of range 0..={}", Field::<BITS>::MAX))
 }
 
 /// Parses the level of a WAIT, which is `high` or `low`.
@@ -329,16 +313,11 @@ fn named<T: Copy>(table: &[(&str, T)], text: &str, what: &str) -> Result<T, Stri
 }
 
 /// Resolves a jump target, which is a label or a literal address below `IMEM_WORDS`.
-fn target(text: &str, labels: &Labels) -> Result<u8, String> {
-    let address = match labels.get(&text.to_ascii_lowercase()) {
-        Some(&address) => address,
-        None => number(text, MAX_ADDRESS, "address")? as usize,
-    };
-    if address < IMEM_WORDS {
-        Ok(address as u8)
-    } else {
-        Err(format!(
-            "label {text:?} at address {address} is past the end of instruction memory"
-        ))
+fn target(text: &str, labels: &Labels) -> Result<Field<6>, String> {
+    match labels.get(&text.to_ascii_lowercase()) {
+        Some(&address) => Field::new(address).ok_or_else(|| {
+            format!("label {text:?} at address {address} is past the end of instruction memory")
+        }),
+        None => number(text, "address"),
     }
 }

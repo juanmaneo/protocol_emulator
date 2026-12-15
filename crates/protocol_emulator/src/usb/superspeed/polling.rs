@@ -389,18 +389,18 @@ impl Gen1HostPolling {
         now: Duration,
         codeword: CodeWord10,
     ) -> Result<Gen1PollingInput<Gen1TrainingEvent>, Gen1HostPollingError> {
-        self.require_state(
-            Gen1PollingOperation::ReceiveTraining,
-            matches!(
-                self.phase,
-                Phase::Active { .. } | Phase::Configuration { .. }
-            ),
-        )?;
-        self.check_time(now)?;
-        if let Some(transition) = self.update_time(now) {
-            return Ok(Gen1PollingInput::TimedOut(transition));
+        // Wrong-state calls reach the dispatch error without checking or advancing time.
+        // On a valid state, update_time either preserves the phase or returns a timeout here.
+        if matches!(
+            self.phase,
+            Phase::Active { .. } | Phase::Configuration { .. }
+        ) {
+            self.check_time(now)?;
+            if let Some(transition) = self.update_time(now) {
+                return Ok(Gen1PollingInput::TimedOut(transition));
+            }
+            self.check_coding()?;
         }
-        self.check_coding()?;
         let result = match &mut self.phase {
             Phase::Active { receiver, coding } => coding
                 .receive(codeword)
@@ -431,15 +431,13 @@ impl Gen1HostPolling {
         &mut self,
         now: Duration,
     ) -> Result<Option<Gen1PollingTransition>, Gen1HostPollingError> {
-        self.require_state(
-            Gen1PollingOperation::Ts2Transmitted,
-            matches!(self.phase, Phase::Configuration { .. }),
-        )?;
-        self.check_time(now)?;
-        if let Some(transition) = self.update_time(now) {
-            return Ok(Some(transition));
+        if matches!(self.phase, Phase::Configuration { .. }) {
+            self.check_time(now)?;
+            if let Some(transition) = self.update_time(now) {
+                return Ok(Some(transition));
+            }
+            self.check_coding()?;
         }
-        self.check_coding()?;
         match &mut self.phase {
             Phase::Configuration { handshake, .. } => handshake.ts2_transmitted(),
             _ => return Err(self.invalid_state(Gen1PollingOperation::Ts2Transmitted)),
@@ -465,16 +463,14 @@ impl Gen1HostPolling {
         codeword: CodeWord10,
         context: Gen1IdleContext,
     ) -> Result<Gen1PollingInput<Symbol>, Gen1HostPollingError> {
-        self.require_state(
-            Gen1PollingOperation::ReceiveIdle,
-            matches!(self.phase, Phase::Idle { .. }),
-        )?;
-        self.check_time(now)?;
-        self.check_idle_controls()?;
-        if let Some(transition) = self.update_time(now) {
-            return Ok(Gen1PollingInput::TimedOut(transition));
+        if matches!(self.phase, Phase::Idle { .. }) {
+            self.check_time(now)?;
+            self.check_idle_controls()?;
+            if let Some(transition) = self.update_time(now) {
+                return Ok(Gen1PollingInput::TimedOut(transition));
+            }
+            self.check_coding()?;
         }
-        self.check_coding()?;
         let result = match &mut self.phase {
             Phase::Idle { handshake, .. } => handshake.receive(codeword, context),
             _ => return Err(self.invalid_state(Gen1PollingOperation::ReceiveIdle)),
@@ -501,16 +497,14 @@ impl Gen1HostPolling {
         &mut self,
         now: Duration,
     ) -> Result<Option<Gen1PollingTransition>, Gen1HostPollingError> {
-        self.require_state(
-            Gen1PollingOperation::IdleTransmitted,
-            matches!(self.phase, Phase::Idle { .. }),
-        )?;
-        self.check_time(now)?;
-        self.check_idle_controls()?;
-        if let Some(transition) = self.update_time(now) {
-            return Ok(Some(transition));
+        if matches!(self.phase, Phase::Idle { .. }) {
+            self.check_time(now)?;
+            self.check_idle_controls()?;
+            if let Some(transition) = self.update_time(now) {
+                return Ok(Some(transition));
+            }
+            self.check_coding()?;
         }
-        self.check_coding()?;
         match &mut self.phase {
             Phase::Idle { handshake, .. } => handshake.idle_transmitted(),
             _ => return Err(self.invalid_state(Gen1PollingOperation::IdleTransmitted)),
@@ -606,8 +600,7 @@ impl Gen1HostPolling {
     ///
     /// # Errors
     /// Returns [`Gen1HostPollingError::InvalidState`] outside Idle/U0,
-    /// [`Gen1HostPollingError::CodingStateLost`] after an 8b/10b error, or
-    /// [`Gen1HostPollingError::Idle`] if the underlying handoff rejects its state.
+    /// [`Gen1HostPollingError::CodingStateLost`] after an 8b/10b error.
     pub fn into_coding_state(
         self,
     ) -> Result<(Decoder, Gen1Scrambler, Gen1IdleScrambling), Gen1HostPollingError> {
@@ -623,10 +616,14 @@ impl Gen1HostPolling {
                 scrambling,
                 ..
             } => {
-                if let Some(error) = self.coding_error {
-                    return Err(Gen1HostPollingError::CodingStateLost(error));
-                }
-                let (decoder, descrambler) = handshake.into_coding_state()?;
+                // Idle receives mirror every coding failure into both error latches, and U0
+                // retains that handshake unchanged. Let its handoff perform the single check.
+                let (decoder, descrambler) =
+                    handshake.into_coding_state().map_err(|error| match error {
+                        Gen1IdleError::Codec(cause) | Gen1IdleError::CodingStateLost(cause) => {
+                            Gen1HostPollingError::CodingStateLost(cause)
+                        }
+                    })?;
                 Ok((decoder, descrambler, scrambling))
             }
             _ => Err(Gen1HostPollingError::InvalidState {

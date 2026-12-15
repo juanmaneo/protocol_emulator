@@ -84,6 +84,273 @@ fn enumerated_device() -> (HighSpeedHost, HighSpeedDevice, Address) {
 }
 
 #[test]
+fn descriptor_replacement_cancels_only_successful_installation_status() {
+    let address = Address::new(7).expect("address fits");
+    for request in [
+        SetupPacket::new(0, 9, 1, 0, 0),
+        SetupPacket::new(1, 11, 1, 0, 0),
+        SetupPacket::new(0, 5, 9, 0, 0),
+        SetupPacket::new(2, 3, 0, 0x81, 0),
+        SetupPacket::new(2, 1, 0, 0x81, 0),
+        SetupPacket::new(0, 3, 1, 0, 0),
+    ] {
+        for status_started in [true, false] {
+            for expected in [
+                Ok(()),
+                Err(HighSpeedDeviceError::Bulk(
+                    HighSpeedBulkDeviceError::InvalidConfigurationDescriptor,
+                )),
+                Err(HighSpeedDeviceError::Control(
+                    HighSpeedControlDeviceError::Device(DeviceError::InvalidDeviceDescriptor),
+                )),
+            ] {
+                let mut original = configuration(&[(0x81, 3, 8, 1)]);
+                original[7] |= 0x20;
+                original.extend_from_slice(&[9, 4, 0, 1, 1, 0xff, 0, 0, 0, 7, 5, 0x82, 3, 8, 0, 1]);
+                let length = u16::try_from(original.len()).expect("descriptor length fits");
+                original[2..4].copy_from_slice(&length.to_le_bytes());
+                let mut device = HighSpeedDevice::new(7, 2).expect("device capacity fits");
+                device
+                    .configure_descriptors(device_descriptor(), original)
+                    .expect("old alternates are valid");
+                let mut host = HighSpeedHost::new();
+                host.set_configuration(&mut device, address, 1)
+                    .expect("old configuration activates");
+                if request.request_type() == 2 && request.request() == 1 {
+                    host.set_endpoint_halt(
+                        &mut device,
+                        address,
+                        Endpoint::new(1).expect("endpoint fits"),
+                        EndpointDirection::In,
+                    )
+                    .expect("clear-halt fixture starts halted");
+                }
+                assert_eq!(
+                    device.handle_packet(&token(TokenPid::Setup, 7, 0)),
+                    Ok(None)
+                );
+                assert_eq!(
+                    device.handle_packet(&UsbPacket::data(
+                        DataPid::Data0,
+                        request.to_bytes().to_vec()
+                    )),
+                    Ok(Some(handshake(HandshakePid::Ack))),
+                    "the old request must queue its status action"
+                );
+                if status_started {
+                    assert_eq!(
+                        device.handle_packet(&token(TokenPid::In, 7, 0)),
+                        Ok(Some(UsbPacket::data(DataPid::Data1, vec![]))),
+                        "the old status packet must await ACK"
+                    );
+                }
+                let mut replacement = configuration(&[(0x83, 3, 8, 1)]);
+                replacement[5] = 2;
+                let mut descriptor = device_descriptor();
+                match &expected {
+                    Err(HighSpeedDeviceError::Bulk(_)) => replacement[5] = 0,
+                    Err(HighSpeedDeviceError::Control(_)) => descriptor[0] = 0,
+                    _ => {}
+                }
+                assert_eq!(
+                    device.configure_configuration_descriptors(descriptor, vec![replacement]),
+                    expected,
+                    "replacement must finish both validation layers before changing pending state"
+                );
+                assert_eq!(
+                    device.address(),
+                    address,
+                    "replacement preserves the address"
+                );
+                match expected {
+                    Ok(()) => {
+                        assert_eq!(
+                            device.handle_packet(&handshake(HandshakePid::Ack)),
+                            Ok(None),
+                            "the wrapper must discard obsolete ACK routing"
+                        );
+                        assert_eq!(
+                            device.endpoint_count(),
+                            0,
+                            "replacement deconfigures the runtime"
+                        );
+                        assert_eq!(
+                            device.handle_packet(&token(TokenPid::In, 7, 0)),
+                            Ok(Some(handshake(HandshakePid::Nak))),
+                            "the shared control model must discard queued and in-flight status packets"
+                        );
+                        assert_eq!(
+                            host.get_configuration(&mut device, address)
+                                .expect("fresh SETUP works"),
+                            0
+                        );
+                        assert_eq!(
+                            host.get_device_status(&mut device, address)
+                                .expect("new device status is readable"),
+                            0,
+                            "stale remote-wakeup actions must not apply"
+                        );
+                        assert_eq!(
+                            host.get_interface(&mut device, address, 0),
+                            Err(StandardRequestError::UnexpectedResponse(
+                                HostTransactionResponse::Stall
+                            )),
+                            "the old alternate must not be reinstated"
+                        );
+                        host.set_configuration(&mut device, address, 2)
+                            .expect("new configuration activates");
+                        assert_eq!(
+                            host.get_interface(&mut device, address, 0)
+                                .expect("new alternate is readable"),
+                            0
+                        );
+                        device
+                            .enqueue_in_payload(3, &[9])
+                            .expect("new runtime matches the replacement descriptor");
+                    }
+                    Err(_) => {
+                        if !status_started {
+                            assert_eq!(
+                                device.handle_packet(&token(TokenPid::In, 7, 0)),
+                                Ok(Some(UsbPacket::data(DataPid::Data1, vec![]))),
+                                "failed replacement retains queued status data"
+                            );
+                        }
+                        assert_eq!(
+                            device.handle_packet(&handshake(HandshakePid::Ack)),
+                            Ok(None),
+                            "failed replacement retains both layers of ACK routing"
+                        );
+                        let retained_address = device.address();
+                        assert_eq!(
+                            retained_address,
+                            if request.request() == 5 {
+                                Address::new(9).expect("replacement address fits")
+                            } else {
+                                address
+                            },
+                            "only a retained SET_ADDRESS may change the address"
+                        );
+                        assert_eq!(
+                            host.get_configuration(&mut device, retained_address)
+                                .expect("old configuration is readable"),
+                            1
+                        );
+                        assert_eq!(
+                            host.get_interface(&mut device, retained_address, 0)
+                                .expect("old alternate is readable"),
+                            u8::from(request.request() == 11),
+                            "the old action must still complete against the old descriptors"
+                        );
+                        assert_eq!(
+                            host.get_device_status(&mut device, retained_address)
+                                .expect("old device status is readable"),
+                            if request.request_type() == 0 && request.request() == 3 {
+                                2
+                            } else {
+                                0
+                            },
+                            "failed replacement retains the remote-wakeup action"
+                        );
+                        if request.request_type() == 2 {
+                            assert_eq!(
+                                host.get_endpoint_status(
+                                    &mut device,
+                                    retained_address,
+                                    Endpoint::new(1).expect("endpoint fits"),
+                                    EndpointDirection::In,
+                                )
+                                .expect("old endpoint status is readable"),
+                                u16::from(request.request() == 3),
+                                "failed replacement retains the descriptor halt target"
+                            );
+                        }
+                        host.set_interface(&mut device, retained_address, 0, 0)
+                            .expect("subsequent SETUP works");
+                        device
+                            .enqueue_in_payload(1, &[9])
+                            .expect("failed replacement preserves the old runtime");
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn descriptor_replacement_cancels_pending_setup_data_only_on_success() {
+    let address = Address::new(7).expect("address fits");
+    let request = SetupPacket::new(0, 9, 1, 0, 0);
+    for replacement_succeeds in [true, false] {
+        let mut device = HighSpeedDevice::new(7, 2).expect("device capacity fits");
+        device
+            .configure_descriptors(device_descriptor(), mixed_configuration())
+            .expect("original descriptor is valid");
+        assert_eq!(
+            device.handle_packet(&token(TokenPid::Setup, 7, 0)),
+            Ok(None)
+        );
+        let mut descriptor = device_descriptor();
+        if !replacement_succeeds {
+            descriptor[0] = 0;
+        }
+        let mut replacement = configuration(&[(0x83, 3, 8, 1)]);
+        replacement[5] = 2;
+        let result = device.configure_descriptors(descriptor, replacement);
+        let stale = UsbPacket::data(DataPid::Data0, request.to_bytes().to_vec());
+        let mut host = HighSpeedHost::new();
+        if replacement_succeeds {
+            result.expect("valid replacement installs");
+            assert_eq!(
+                device.handle_packet(&stale),
+                Ok(None),
+                "replacement cancels both wrapper and endpoint-zero SETUP routing"
+            );
+            assert_eq!(
+                device.handle_packet(&token(TokenPid::In, 7, 0)),
+                Ok(Some(handshake(HandshakePid::Nak))),
+                "stale SETUP data must not queue an old status action"
+            );
+            assert_eq!(
+                host.get_configuration(&mut device, address)
+                    .expect("new SETUP works"),
+                0
+            );
+            host.set_configuration(&mut device, address, 2)
+                .expect("replacement configuration activates");
+            device
+                .enqueue_in_payload(3, &[1])
+                .expect("replacement runtime is available");
+        } else {
+            assert_eq!(
+                result,
+                Err(HighSpeedDeviceError::Control(
+                    HighSpeedControlDeviceError::Device(DeviceError::InvalidDeviceDescriptor)
+                ))
+            );
+            assert_eq!(
+                device.handle_packet(&stale),
+                Ok(Some(handshake(HandshakePid::Ack))),
+                "failed replacement preserves both SETUP routing layers"
+            );
+            assert_eq!(
+                device.handle_packet(&token(TokenPid::In, 7, 0)),
+                Ok(Some(UsbPacket::data(DataPid::Data1, vec![])))
+            );
+            assert_eq!(
+                device.handle_packet(&handshake(HandshakePid::Ack)),
+                Ok(None)
+            );
+            assert_eq!(
+                host.get_configuration(&mut device, address)
+                    .expect("old descriptor and pending action survive"),
+                1
+            );
+        }
+    }
+}
+
+#[test]
 fn interrupt_endpoint_constructors_reject_empty_queues() {
     assert_eq!(
         HighSpeedInterruptOutEndpoint::new(0).expect_err("OUT needs a receive slot"),
@@ -1266,4 +1533,287 @@ fn periodic_oversized_in_responses_retain_limits_and_consume_the_opportunity() {
         );
         assert_eq!(bus.sent.len(), sent_before, "not-due call sends no traffic");
     }
+}
+
+#[test]
+fn runtime_invalid_out_data_preserves_error_identity_and_consumes_the_token() {
+    for (endpoint, maximum) in [(1, 512), (2, 8)] {
+        for (pid, payload, expected) in [
+            (
+                DataPid::Mdata,
+                vec![],
+                HighSpeedBulkOutError::UnsupportedDataPid(DataPid::Mdata),
+            ),
+            (
+                DataPid::Data0,
+                vec![0; maximum + 1],
+                HighSpeedBulkOutError::PayloadTooLarge {
+                    length: maximum + 1,
+                    maximum,
+                },
+            ),
+        ] {
+            let mut device = runtime();
+            assert_eq!(
+                device.handle_packet(&token(TokenPid::Out, 7, endpoint)),
+                Ok(None),
+                "OUT token must select the configured endpoint"
+            );
+            assert_eq!(
+                device.handle_packet(&UsbPacket::data(pid, payload)),
+                Err(HighSpeedBulkDeviceError::OutEndpoint(
+                    HighSpeedBulkOutDeviceError::Endpoint(expected)
+                )),
+                "runtime must retain bulk and interrupt payload validation errors"
+            );
+            assert_eq!(
+                device.handle_packet(&UsbPacket::data(DataPid::Data0, vec![9])),
+                Ok(None),
+                "a rejected DATA packet still consumes the pending OUT token"
+            );
+            device
+                .handle_packet(&token(TokenPid::Out, 7, endpoint))
+                .expect("a new OUT token must recover from rejected data");
+            assert_eq!(
+                device.handle_packet(&UsbPacket::data(DataPid::Data0, vec![9])),
+                Ok(Some(handshake(if endpoint == 1 {
+                    HandshakePid::Nyet
+                } else {
+                    HandshakePid::Ack
+                }))),
+                "rejected data must neither advance the toggle nor occupy the receive queue"
+            );
+            assert_eq!(
+                device.pop_received_payload(endpoint),
+                Ok(Some(vec![9])),
+                "only the recovered transaction is delivered"
+            );
+        }
+    }
+}
+
+#[test]
+fn pending_runtime_endpoints_survive_append_but_not_configuration_replacement() {
+    let mut device = HighSpeedBulkDevice::new(7).expect("address fits");
+    device.configure_bulk_out_endpoint(1, 2).expect("OUT fits");
+    device.configure_bulk_in_endpoint(1, 2).expect("IN fits");
+    device
+        .enqueue_in_payload(1, &[4])
+        .expect("IN queue has room");
+    device
+        .handle_packet(&token(TokenPid::Out, 7, 1))
+        .expect("OUT selects its endpoint");
+    device
+        .configure_bulk_out_endpoint(2, 1)
+        .expect("append OUT");
+    assert_eq!(
+        device.handle_packet(&UsbPacket::data(DataPid::Data0, vec![3])),
+        Ok(Some(handshake(HandshakePid::Ack))),
+        "appending another endpoint must not invalidate the selected OUT endpoint"
+    );
+    assert_eq!(device.pop_received_payload(1), Ok(Some(vec![3])));
+    assert_eq!(device.pop_received_payload(2), Ok(None));
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(UsbPacket::data(DataPid::Data0, vec![4])))
+    );
+    device.configure_bulk_in_endpoint(2, 1).expect("append IN");
+    device
+        .enqueue_in_payload(2, &[5])
+        .expect("new IN queue has room");
+    assert_eq!(
+        device.handle_packet(&handshake(HandshakePid::Ack)),
+        Ok(None)
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 1)),
+        Ok(Some(handshake(HandshakePid::Nak))),
+        "ACK must retire the original endpoint's DATA after an append"
+    );
+    assert_eq!(
+        device.handle_packet(&token(TokenPid::In, 7, 2)),
+        Ok(Some(UsbPacket::data(DataPid::Data0, vec![5]))),
+        "ACK must not retire another endpoint's queue"
+    );
+
+    for pending_in in [false, true] {
+        device
+            .handle_packet(&token(
+                if pending_in {
+                    TokenPid::In
+                } else {
+                    TokenPid::Out
+                },
+                7,
+                2,
+            ))
+            .expect("select the endpoint that will be replaced");
+        device
+            .configure_from_configuration_descriptor(&mixed_configuration(), 1)
+            .expect("replacement configuration is valid");
+        device
+            .enqueue_in_payload(2, &[6])
+            .expect("replacement IN queue is empty");
+        let stale_completion = if pending_in {
+            handshake(HandshakePid::Ack)
+        } else {
+            UsbPacket::data(DataPid::Data0, vec![7])
+        };
+        assert_eq!(
+            device.handle_packet(&stale_completion),
+            Ok(None),
+            "configuration replacement must invalidate the old endpoint index"
+        );
+        assert_eq!(device.pop_received_payload(2), Ok(None));
+        assert_eq!(
+            device.handle_packet(&token(TokenPid::In, 7, 2)),
+            Ok(Some(UsbPacket::data(DataPid::Data0, vec![6]))),
+            "stale completions must not touch the replacement queue or toggle"
+        );
+    }
+}
+
+#[test]
+fn isochronous_in_snapshot_defers_late_payloads_and_retains_unpolled_data() {
+    for maximum in 1..=3 {
+        for count in 1..=maximum {
+            let mut endpoint = HighSpeedIsochronousInEndpoint::new_with_transactions(4, 8, maximum)
+                .expect("validated transaction ceiling");
+            assert_eq!(
+                endpoint.next_packet(),
+                None,
+                "first empty poll closes the burst"
+            );
+            for byte in 0..count {
+                endpoint
+                    .enqueue_payload(vec![byte; 8])
+                    .expect("queue has room");
+            }
+            assert_eq!(
+                endpoint.next_packet(),
+                None,
+                "late data waits for a new microframe"
+            );
+            endpoint.begin_microframe();
+            let expected_pids: &[DataPid] = match count {
+                1 => &[DataPid::Data0],
+                2 => &[DataPid::Data1, DataPid::Data0],
+                _ => &[DataPid::Data2, DataPid::Data1, DataPid::Data0],
+            };
+            for (index, pid) in expected_pids.iter().enumerate() {
+                assert_eq!(
+                    endpoint.next_packet(),
+                    Some(UsbPacket::data(
+                        *pid,
+                        vec![u8::try_from(index).expect("index fits"); 8]
+                    )),
+                    "PID announces the actual snapshot, not the descriptor maximum"
+                );
+                if index == 0 {
+                    endpoint
+                        .enqueue_payload(vec![9; 8])
+                        .expect("late payload fits");
+                }
+            }
+            assert_eq!(
+                endpoint.next_packet(),
+                None,
+                "late enqueue cannot extend the snapshot"
+            );
+            endpoint.begin_microframe();
+            assert_eq!(
+                endpoint.next_packet(),
+                Some(UsbPacket::data(DataPid::Data0, vec![9; 8])),
+                "deferred payload starts its own burst"
+            );
+            endpoint.begin_microframe();
+            endpoint
+                .enqueue_payload(vec![1; 8])
+                .expect("first retained payload fits");
+            endpoint
+                .enqueue_payload(vec![2; 8])
+                .expect("second retained payload fits");
+            endpoint
+                .next_packet()
+                .expect("first retained payload is available");
+            endpoint.begin_microframe();
+            assert_eq!(
+                endpoint.next_packet(),
+                Some(UsbPacket::data(DataPid::Data0, vec![2; 8])),
+                "a microframe boundary preserves payloads that were never polled"
+            );
+        }
+    }
+}
+
+#[test]
+fn cached_configurations_preserve_status_and_reset_queues_across_transfer_types() {
+    let mut device = HighSpeedDevice::new(0, 2).expect("device capacity fits");
+    let mut descriptor = device_descriptor();
+    descriptor[17] = 2;
+    let mut interrupt = configuration(&[(1, 3, 8, 1), (0x81, 3, 8, 1)]);
+    interrupt[5] = 2;
+    device
+        .configure_configuration_descriptors(
+            descriptor,
+            vec![configuration(&[(1, 1, 8, 1), (0x81, 1, 8, 1)]), interrupt],
+        )
+        .expect("same addresses may have different types in separate configurations");
+    let mut host = HighSpeedHost::new();
+    let address = Address::new(7).expect("address fits");
+    let endpoint = Endpoint::new(1).expect("endpoint fits");
+    host.enumerate(&mut device, address)
+        .expect("first configuration enumerates");
+    device
+        .enqueue_in_payload(1, &[1])
+        .expect("isochronous queue has room");
+    host.get_device_status(&mut device, address)
+        .expect("non-isochronous status entries must not halt active isochronous endpoints");
+    assert_eq!(
+        device.set_halted(1, EndpointDirection::In, true),
+        Err(HighSpeedDeviceError::Bulk(
+            HighSpeedBulkDeviceError::IsochronousEndpointCannotHalt {
+                endpoint: 1,
+                direction: EndpointDirection::In,
+            }
+        )),
+        "cached descriptors must retain the active transfer type"
+    );
+    host.set_configuration(&mut device, address, 2)
+        .expect("activate interrupt configuration");
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, endpoint, HighSpeedMicroframe::new(0)),
+        Ok(Some(HostTransactionResponse::Nak)),
+        "configuration replacement discards the old isochronous queue"
+    );
+    device
+        .set_halted(1, EndpointDirection::In, true)
+        .expect("interrupt can halt");
+    host.clear_endpoint_halt(&mut device, address, endpoint, EndpointDirection::In)
+        .expect("control status clears the runtime halt");
+    device
+        .enqueue_in_payload(1, &[2])
+        .expect("interrupt queue has room");
+    assert_eq!(
+        device.configure_descriptors(device_descriptor(), vec![9, 2]),
+        Err(HighSpeedDeviceError::Bulk(
+            HighSpeedBulkDeviceError::InvalidConfigurationDescriptor
+        )),
+        "failed descriptor installation retains the active parsed configuration"
+    );
+    assert_eq!(
+        host.poll_interrupt_in(&mut device, address, endpoint, HighSpeedMicroframe::new(1)),
+        Ok(Some(HostTransactionResponse::Data(vec![2]))),
+        "failed installation preserves queues, toggles and control status"
+    );
+    host.set_configuration(&mut device, address, 1)
+        .expect("reactivate isochronous configuration");
+    device
+        .enqueue_in_payload(1, &[3])
+        .expect("new isochronous queue has room");
+    assert_eq!(
+        host.poll_isochronous_in(&mut device, address, endpoint, HighSpeedMicroframe::new(2)),
+        Ok(Some(HostTransactionResponse::IsochronousData(vec![3]))),
+        "the parsed isochronous configuration remains reusable"
+    );
 }

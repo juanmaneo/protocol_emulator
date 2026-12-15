@@ -392,24 +392,27 @@ fn recognize_prefix(symbols: &[Symbol]) -> Result<Prefix, OrderedSetError> {
             return Err(OrderedSetError::InvalidSymbol { index, symbol });
         }
     }
-    for (candidate, layout) in candidates.into_iter().zip(layouts) {
-        if candidate {
-            if symbols.len() < layout.symbol_count() {
-                return Ok(Prefix::Incomplete {
-                    expected: layout.symbol_count(),
-                });
-            }
-            let ordered_set = match (layout, symbols.get(5)) {
-                (Gen1OrderedSet::Ts1(_), Some(Symbol::Data(bits))) => {
-                    Gen1OrderedSet::Ts1(LinkConfiguration::from_bits(*bits))
-                }
-                (Gen1OrderedSet::Ts2(_), Some(Symbol::Data(bits))) => {
-                    Gen1OrderedSet::Ts2(LinkConfiguration::from_bits(*bits))
-                }
-                _ => layout,
-            };
-            return Ok(Prefix::Complete(ordered_set));
-        }
+    // Initially all layouts survive; each symbol either preserves a candidate or returns above.
+    // Thus if the first three candidates are gone, TSEQ must be the surviving layout.
+    let layout = match candidates {
+        [true, _, _, _] => layouts[0],
+        [false, true, _, _] => layouts[1],
+        [false, false, true, _] => layouts[2],
+        _ => layouts[3],
+    };
+    if symbols.len() < layout.symbol_count() {
+        return Ok(Prefix::Incomplete {
+            expected: layout.symbol_count(),
+        });
     }
-    Err(OrderedSetError::InvalidLength(symbols.len()))
+    let ordered_set = match (layout, symbols.get(5)) {
+        (Gen1OrderedSet::Ts1(_), Some(Symbol::Data(bits))) => {
+            Gen1OrderedSet::Ts1(LinkConfiguration::from_bits(*bits))
+        }
+        (Gen1OrderedSet::Ts2(_), Some(Symbol::Data(bits))) => {
+            Gen1OrderedSet::Ts2(LinkConfiguration::from_bits(*bits))
+        }
+        _ => layout,
+    };
+    Ok(Prefix::Complete(ordered_set))
 }
