@@ -127,7 +127,8 @@ public:
         case OpKind::Read:
             out_ = MatrixOutput{
                 .valid = true,
-                .data = detail::relu(mac_busy ? mac_value.at(read_row_) : acc_.at(read_row_))};
+                .data = detail::relu(mac_busy ? mac_value.at(read_row_) : acc_.at(read_row_)),
+            };
             read_row_ = (read_row_ + 1) % kMatrixDim;
             if (0 == read_row_) {
                 acc_ = {};

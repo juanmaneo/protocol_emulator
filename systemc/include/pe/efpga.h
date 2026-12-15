@@ -244,10 +244,14 @@ template <>
 struct ErrorMessages<FabricError> {
     static constexpr auto kTable = std::to_array<Message<FabricError>>({
         {.kind = FabricError::LutOutOfRange, .text = "LUT is not one of the fabric's LUTs"},
-        {.kind = FabricError::ExtOutputOutOfRange,
-         .text = "external output is not one of the fabric's outputs"},
-        {.kind = FabricError::IntOutputOutOfRange,
-         .text = "internal output is not one of the serial client's outputs"},
+        {
+            .kind = FabricError::ExtOutputOutOfRange,
+            .text = "external output is not one of the fabric's outputs",
+        },
+        {
+            .kind = FabricError::IntOutputOutOfRange,
+            .text = "internal output is not one of the serial client's outputs",
+        },
         {.kind = FabricError::BusLineOutOfRange, .text = "bus line does not exist"},
     });
 };

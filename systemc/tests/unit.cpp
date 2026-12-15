@@ -679,19 +679,27 @@ constexpr auto kTests = std::to_array<TestCase>({
         .name = "datapath: every byte matches the reference",
         .run = alu_matches_the_reference_for_every_byte,
     },
-    {.name = "bounds: invalid SRAM addresses panic",
-     .run = pe::test::sram_bounds_panic_instead_of_throwing},
-    {.name = "bounds: invalid register indices panic",
-     .run = pe::test::register_bounds_panic_instead_of_throwing},
-    {.name = "bounds: valid SRAM and register addresses",
-     .run = pe::test::valid_addresses_retain_their_values},
+    {
+        .name = "bounds: invalid SRAM addresses panic",
+        .run = pe::test::sram_bounds_panic_instead_of_throwing,
+    },
+    {
+        .name = "bounds: invalid register indices panic",
+        .run = pe::test::register_bounds_panic_instead_of_throwing,
+    },
+    {
+        .name = "bounds: valid SRAM and register addresses",
+        .run = pe::test::valid_addresses_retain_their_values,
+    },
     {.name = "brick: address map", .run = pe::test::address_map_follows_the_spec},
     {
         .name = "brick: LD and ST decode with memory",
         .run = pe::test::load_and_store_decode_with_memory,
     },
-    {.name = "brick: three-client SRAM round robin",
-     .run = pe::test::shared_sram_grants_round_robin},
+    {
+        .name = "brick: three-client SRAM round robin",
+        .run = pe::test::shared_sram_grants_round_robin,
+    },
     {
         .name = "brick: SRAM response latency",
         .run = pe::test::shared_sram_responds_two_clocks_after_a_grant,
@@ -700,8 +708,10 @@ constexpr auto kTests = std::to_array<TestCase>({
         .name = "brick: CPU matches the machine without memory",
         .run = pe::test::brick_cpu_matches_the_machine_without_memory,
     },
-    {.name = "brick: CPU accesses one SRAM without aliasing",
-     .run = pe::test::ld_and_st_use_shared_sram},
+    {
+        .name = "brick: CPU accesses one SRAM without aliasing",
+        .run = pe::test::ld_and_st_use_shared_sram,
+    },
     {.name = "brick: single-client eTPU matrix job", .run = pe::test::single_etpu_matmul_runs},
     {
         .name = "brick: eFPGA serial client shares SRAM",
