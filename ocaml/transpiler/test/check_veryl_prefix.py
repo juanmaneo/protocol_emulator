@@ -118,6 +118,9 @@ def check_production(transpiler: Path, *, work: Path, root: Path) -> None:
             "veryl",
             str(sources),
             *map(str, sorted(rtl.glob("*.sv"))),
+            str(
+                root / "systemverilog/tiny_tapeout/tt_um_protocol_emulator.sv"
+            ),
         ],
         cwd=root,
     )

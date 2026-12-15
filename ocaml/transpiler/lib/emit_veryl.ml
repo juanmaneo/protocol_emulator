@@ -509,6 +509,28 @@ let error_call scope (arguments : expr list) : string =
   | [] -> "$error;"
   | several -> "$error(" ^ String.concat ", " (List.map argument several) ^ ");"
 
+(* Keep time-zero guards procedural. Literal-only arguments cannot acquire different name or
+   expression semantics when copied into inline SystemVerilog. *)
+let initial_fatal_call (arguments : expr list) : string =
+  let invalid () =
+    fail "initial $fatal requires literal severity 0, 1 or 2 and one string literal message"
+  in
+  match arguments with
+  | [ severity; message ] ->
+      let severity_text = match severity with
+        | Number ("0" | "1" | "2" as text) -> text
+        | Number _ | String_lit _ | Name _ | Index _ | Part _ | Indexed _ | Unary _ | Binary _
+        | Conditional _ | Concat _ | Replicate _ | Cast _ | Call _ -> invalid ()
+      in
+      let message_text = match message with
+        | String_lit text -> text
+        | Number _ | Name _ | Index _ | Part _ | Indexed _ | Unary _ | Binary _
+        | Conditional _ | Concat _ | Replicate _ | Cast _ | Call _ -> invalid ()
+      in
+      if has_substring message_text "}}}" then fail "the text of $fatal contains }}}, which ends an embed";
+      "initial $fatal(" ^ severity_text ^ ", " ^ message_text ^ ");"
+  | [] | [ _ ] | _ :: _ :: _ :: _ -> invalid ()
+
 let rec stmt_lines scope context level (s : stmt) : string list =
   let pad = indentation level in
   match s with
@@ -748,10 +770,14 @@ and item_lines scope level (item : item) : string list =
           List.concat_map (item_lines scope (level + 1)) body;
           [ pad ^ "}" ];
         ]
-  | System_item { comments; name; arguments; _ } ->
-      if name <> "$error" then fail "system task %s in a module body is not supported" name;
+  | System_item { comments; task; arguments; _ } ->
+      let call = match task with
+        | Initial_fatal -> initial_fatal_call arguments
+        | Elaboration_task "$error" -> error_call scope arguments
+        | Elaboration_task name -> fail "system task %s in a module body is not supported" name
+      in
       comment_lines level comments
-      @ [ pad ^ "embed (inline) sv{{{"; indentation (level + 1) ^ error_call scope arguments; pad ^ "}}}" ]
+      @ [ pad ^ "embed (inline) sv{{{"; indentation (level + 1) ^ call; pad ^ "}}}" ]
 
 and generate_arms (condition : expr) (then_branch : branch) (else_branch : branch option) =
   let first = (Some condition, then_branch) in

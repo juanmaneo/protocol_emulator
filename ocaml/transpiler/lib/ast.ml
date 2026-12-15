@@ -91,6 +91,10 @@ type stmt =
   | Null_stmt
   | Comment_stmt of string list  (** The comments written before a statement. *)
 
+type system_task =
+  | Elaboration_task of string
+  | Initial_fatal
+
 type item =
   | Decl_item of decl
   | Assign_item of {
@@ -144,7 +148,7 @@ type item =
   | System_item of {
       id : int;
       comments : string list;
-      name : string;
+      task : system_task;
       arguments : expr list;
     }
 

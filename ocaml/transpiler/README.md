@@ -16,8 +16,8 @@ functional equivalence; use the target HDL compiler and the project's simulation
 From the `ocaml/` directory:
 
 ```sh
-DUNE_BUILD_DIR=../target/dune/ocaml dune build ./transpiler
-DUNE_BUILD_DIR=../target/dune/ocaml dune runtest ./transpiler
+dune build --build-dir "$PWD/../target/dune/ocaml" ./transpiler
+dune runtest --build-dir "$PWD/../target/dune/ocaml" ./transpiler
 ```
 
 The tests cover parsing, elaboration, emitted source, explicit rejection of unsupported constructs,
@@ -71,13 +71,42 @@ part selects, selects after a part select, and continuous packed-word writes rem
 explicitly rejected. Boolean lowering retains its existing four-state limitations;
 this increment does not establish unknown-control or one-bit Z equivalence.
 
-The canonical `pe_nibble` probe now gets past its packed-port declarations and stops at
-`generate blocks other than clocked for loops are not supported`. This is not a full
-nibble translation: general generates, combinational cases and packed-word writes still
-need lowering. The [packed-view gate](../../spade/test/README.md#packed-nibble-views)
+The canonical `pe_nibble` probe now specializes its conditional generates and stops at
+`always_comb blocks are not supported yet`. This is not a full nibble translation:
+general generate loops, combinational cases and packed-word writes still need lowering. The [packed-view gate](../../spade/test/README.md#packed-nibble-views)
 compiles a bounded projection using unchanged canonical declarations and shift wiring,
 compares it with native RTL and the real nibble's public register view, and checks
 existing leaf regeneration and a reversed-word-order mutation.
+
+## Spade conditional generates
+
+Constant `if`/`else` generate branches and explicit generate blocks specialize to the
+selected scope. Local declarations can shadow parent names; sibling locals and register
+drivers stay distinct. Parameters and local parameters capture their defining scope.
+Only selected branches contribute drivers and clocks. The existing bounded clocked
+`for` subset may occur inside them; general generate loops remain unsupported.
+
+Conditions accept a checked subset of known nonnegative constants: logical negation,
+positive literals, parameters, comparisons, logical/bitwise binary operators, checked
+`+`, `-`, `*`, `/`, `%`, `$clog2`, and restricted size casts and ternaries. Arithmetic
+that overflows, wraps, divides by zero, or requires unsupported signed, X/Z or
+context-dependent semantics is rejected. Constant division and remainder are also
+available in ordinary dimension expressions for nonnegative operands. Parameter
+overrides and hierarchical references to generated scopes are not supported. Generate
+label collisions are checked conservatively, including labels of inactive alternatives.
+
+[The conditional-generate gate](../../spade/test/README.md#conditional-generates)
+checks both choices through the public CLI and real Spade, with native RTL and independent
+sequential expectations; it is not a full CPU or brick equivalence test. The current
+`br_brick` probe stops at `continuous packed word writes are not supported`; this precedes
+its child-parameter and composition blockers.
+
+The shared parser accepts only the single-statement `initial $fatal(...)` form for the
+Veryl diagnostic path. Spade still rejects an active initial fatal or elaboration task,
+including inside a selected generate scope. A constant-inactive supported guard can be
+eliminated, but unknown initial forms (assignments, blocks, delays or other tasks) are
+rejected during parsing even in inactive branches. The AST retains explicit system items;
+it does not silently discard initial behavior.
 
 ## Working on generated HDL
 

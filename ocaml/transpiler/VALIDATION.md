@@ -91,6 +91,59 @@ changes in dependent generated files were also regenerated; the orphan
 
 ## Veryl lowering and regression coverage
 
+### Concurrent RTL integration (2026-12-15)
+
+Regenerated from all current `systemverilog/rtl/*.sv` inputs plus the production
+`systemverilog/tiny_tapeout/tt_um_protocol_emulator.sv`, using the public OCaml CLI,
+then `veryl fmt` twice, `veryl fmt --check`, `veryl check` and `veryl build` with
+Veryl 0.23.0. The changed checked-in sources are `br_brick.veryl`,
+`br_cascade_edge.veryl`, `usb_ulpi_fs_packet_buffer.veryl` and
+`tt_um_protocol_emulator.veryl`. No generated HDL was hand-edited and no lowering
+approximation or new unsupported-construct exemption was needed.
+
+The existing RTL-directory discovery already includes both new leaf modules.
+The xtask generation list and public source-parity list now also include the
+Tiny Tapeout wrapper, which lives outside that directory. `Veryl.toml` already
+uses directory discovery; `veryl build` regenerated its ignored SV output and
+`protocol_emulator.f` automatically. The retained `pe_carry_hop.veryl` helper was
+not deleted or changed.
+
+Evidence is under
+[`target/veryl-concurrent-integration-20261215-sol/`](../../target/veryl-concurrent-integration-20261215-sol/).
+[`input.sha256`](../../target/veryl-concurrent-integration-20261215-sol/input.sha256)
+records the 29 production inputs; the integration runner additionally records its
+unchanged benches and functional SRAM models in `integration-input.sha256`.
+
+| Command/check | Observed result | Log in that directory |
+| --- | --- | --- |
+| Dune build and `dune runtest --force ... ./transpiler` | PASS; all four transpiler suites | Terminal output |
+| `scripts/hdl_check.sh` with the extracted Spade executable on `PATH` | PASS, exit 0; Veryl and Spade compile and lint warning-free | `hdl-check.log` |
+| `scripts/test_veryl_checks.sh` | PASS, exit 0; 29 freshly generated formatted sources match the checkout; 6,144 fixture checks; 2,048 production CPU/eTPU checks; 12 generated plus 12 authored parameter tops; expected guard-mutation rejection | `veryl-checks.log` |
+| `scripts/test_veryl_brick.sh --keep` | PASS, exit 0; 493 cycles x 18 fields; CPU/eFPGA/eTPU mutations detected at cycles 85, 304 and 413 | `veryl-brick.log` |
+| `python3 target/veryl-concurrent-integration-20261215-sol/check_integration.py` | PASS, exit 0; 13 native/generated pairs, warning-free compilation and identical bench output | `integration.log` |
+| `cargo check -p xtask`, `cargo test -p xtask`, `cargo clippy -p xtask --all-targets -- -D warnings`, `cargo fmt --check` | PASS, exit 0 | Terminal output |
+| Python byte compilation, Ruff formatting/lint and strict mypy for `check_veryl_prefix.py` | PASS, exit 0 | Terminal output |
+| `cargo test --workspace` | FAIL, exit 101, before workspace tests completed: `hw_marlin` bundled Verilator build encounters `FlexLexer.h:152:38: error: macro 'yyunput' passed 2 arguments, but takes just 1` | `workspace-tests.log` |
+
+The 13 integration pairs reuse the authors' benches without modifications:
+
+- All four `HAS_LO`/`HAS_HI` cascade-edge configurations (65,536 patterns plus X/Z),
+  the standalone CPU adapter comparison and the two-brick cascade comparison.
+- The legacy Tiny Tapeout loader and pin-only QDF host bench, with the real
+  synchronous IHP SRAM simulation model. The latter covers preload vectors
+  1001/1002/1003, live refill including a 512-byte packet, serial abort/reset,
+  concurrent client arbitration and legacy-view isolation.
+- USB packet-buffer capacities 1, 2, 3, 5 and 128. Native/generated edge counts
+  match respectively at 451, 694, 753, 873 and 3,310, along with TX/RX counters.
+
+The brick trace's existing Icarus-notice allowances are unchanged. The separate
+13-pair integration run rejects every warning or `sorry` diagnostic. These are
+simulation/source-parity results, not new physical signoff or full Spade support.
+The failed Rust workspace build is separate from the passing installed-tool HDL
+checks and was not repaired outside this integration's ownership.
+
+### Previously retained lowering coverage
+
 `lib/emit_veryl.ml` preserves unpacked dimensions on both initialized and uninitialized
 wire declarations. Zero-based descending ranges are supported **only when fully indexed**;
 ascending/nonzero-lower-bound ranges and whole-array reads, writes or initializers are
@@ -391,7 +444,7 @@ was not overwritten.
 With the tools installed, reproduce the focused gate from the repository root with:
 
 ```sh
-(cd ocaml && DUNE_BUILD_DIR=../target/dune-packed dune build ./transpiler)
+(cd ocaml && dune build --build-dir "$PWD/../target/dune-packed" ./transpiler)
 python3 spade/test/check_packed_views.py \
   --transpiler target/dune-packed/default/transpiler/bin/main.exe
 ```
@@ -403,27 +456,48 @@ the fresh focused logs above establish the packed-view and leaf counts.
 
 ### Current first lowering blockers
 
-Parsing is not full lowering. The final-source review reprobed canonical `pe_nibble`
-and confirmed it still reaches generate lowering. The other four rows retain the earlier
-packed-increment observations in `target/spade-packed-20261214-sol/final-probes/`;
-they were **not rerun by the final-source review**. These update the pre-packed-view
-`accepted-spade-probes.log` observations; they do not establish full target support.
+Parsing is not full lowering. The public conditional-generate gate probes all five
+canonical targets with each target first and all other RTL files supplied. The current
+source recheck is recorded in
+[`spade-generate.log`](../../target/spade-blocker-20261215T011740Z/hdl/spade-generate.log),
+with the frozen input manifest in
+[`inputs.json`](../../target/spade-blocker-20261215T011740Z/inputs.json). Each target must
+return exactly exit 1, the expected stderr diagnostic, empty stdout and no Spade files.
+These are first reported blockers only, not proof of full target support. The older
+[`generate-final.log`](../../target/spade-conditional-gen-work/generate-final.log) remains
+historical evidence: the current host-output assignment moves the brick's first error
+before its child-parameter and composition blockers.
 
 | Target | First reported lowering blocker | Evidence |
 | --- | --- | --- |
-| `pe_nibble` | `generate blocks other than clocked for loops are not supported` | Final-source `results-v2/validation.log` |
-| `pe_instruction_memory` | `this expression is not a constant integer` | Retained `final-probes/pe_instruction_memory.log` |
-| `protocol_emulator` | `a packed value wider than 60 bits is not supported yet` | Retained `final-probes/protocol_emulator.log` |
-| `pe_cpu32` | `parameter overrides on protocol_emulator are not supported yet` | Retained `final-probes/pe_cpu32.log` |
-| `br_brick` | `parameter overrides on pe_cpu32 are not supported yet` | Retained `final-probes/br_brick.log` |
+| `pe_nibble` | `always_comb blocks are not supported yet` | `spade-generate.log` |
+| `pe_instruction_memory` | `indexed part selects are not supported yet` | `spade-generate.log` |
+| `protocol_emulator` | `a packed value wider than 60 bits is not supported yet` | `spade-generate.log` |
+| `pe_cpu32` | `parameter overrides on protocol_emulator are not supported yet` | `spade-generate.log` |
+| `br_brick` | `continuous packed word writes are not supported` | `spade-generate.log` |
 
-Reproduce after the Dune build, in the private snapshot:
+The current [conditional-generate gate](../../spade/test/README.md#conditional-generates)
+also runs both branch defaults with real Spade and Icarus: **1,025 comparisons per
+branch** passed against native RTL and independent sequential expectations. Yosys
+and Verilator checks, eight precise public CLI rejection cases, the full transpiler
+suite, the **5,513-check** packed-view gate, the **4,096-case** ALU gate and **21**
+seeded memory runs (**330,000** random cycles plus directed checks) also passed.
+The selected-branch mutation was retranslated and recompiled, then rejected by the
+bench at comparison 2 as expected. Final leaf/packed logs are retained alongside the
+generate log as `spade-alu.log`, `spade-memory.log` and `spade-packed_views.log`.
+The logged Spade executable ran inside the repository's `protocol-emulator-dev:latest`
+image; its Dockerfile pins compiler revision `423b451b3ed90cd004b6ebd9aae045109c62087b`.
+These checks do not establish full CPU equivalence.
+
+To reproduce the probes separately after a Dune build, adapting paths to a private workspace:
 
 ```python
 import subprocess
 from pathlib import Path
 
-exe = "/work/build/dune/default/transpiler/bin/main.exe"
+exe = str(
+    Path("target/dune-spade-gen/default/transpiler/bin/main.exe").resolve()
+)
 files = sorted(Path("systemverilog/rtl").glob("*.sv"))
 subprocess.run([exe, "parse", *map(str, files)], check=True)
 for name in (
@@ -434,7 +508,7 @@ for name in (
     "br_brick",
 ):
     target = Path("systemverilog/rtl") / (name + ".sv")
-    output = Path("build/spade-probes") / name
+    output = Path("target/spade-probes") / name
     output.mkdir(parents=True, exist_ok=True)
     result = subprocess.run(
         [
@@ -449,9 +523,18 @@ for name in (
     assert result.returncode == 1
 ```
 
+The initial-fatal AST change does not enable initial behavior in Spade. Both
+`Initial_fatal` and `Elaboration_task` remain explicit `System_item` values. Active
+items reach the existing driver rejection; loop bodies reject them too. Unknown initial
+forms fail in the shared parser, even in inactive branches. Only a supported guard in a
+constant-inactive branch is eliminated. The five public-API test executables cover these
+paths, including selected/else/explicit scopes, a generate loop, and initial assignment,
+block, delay and unknown-task rejection. No production visitor or rejection rule was
+weakened for the updated brick expectation.
+
 Removing the first error is insufficient: `lib/elab.ml` still rejects sequential child
 instances, general `always_comb`, indexed part selects, selects after a part select,
-continuous packed-word writes, procedural cases/loops, most generate structures and
+continuous packed-word writes, procedural cases/loops, general generate loops and
 runtime operators beyond its small IR. Constant/trailing part selects supported above
 are no longer a blanket blocker. The existing Spade tests cover these semantic boundaries.
 CPU state, register arrays and prefix networks require several together; a brick additionally

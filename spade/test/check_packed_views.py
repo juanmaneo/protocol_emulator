@@ -224,14 +224,13 @@ def check_blocker(transpiler: Path, *, root: Path, work: Path) -> None:
         ],
         root=root,
     )
-    expected = (
-        "module pe_nibble: generate blocks other than clocked for loops "
-        "are not supported\n"
-    )
+    expected = "module pe_nibble: always_comb blocks are not supported yet\n"
     if result.returncode != 1 or result.stdout or result.stderr != expected:
         message = "Canonical nibble did not stop at the expected next blocker"
         raise PackedViewsError(message)
-    sys.stdout.write("PASS: canonical nibble advances to generate lowering\n")
+    sys.stdout.write(
+        "PASS: canonical nibble advances to always_comb lowering\n"
+    )
 
 
 def check_scalar_rejections(

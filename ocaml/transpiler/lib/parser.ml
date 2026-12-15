@@ -665,11 +665,19 @@ and parse_item st : item list =
         Generate_block_item
           { id = fresh_id (); comments; label = branch.branch_label; body = branch.branch_body };
       ]
+  | "initial" ->
+      advance st;
+      if peek_text st 0 <> "$fatal" then
+        fail st "only initial $fatal with literal severity and message is supported";
+      advance st;
+      let arguments = parse_arguments st in
+      expect st ";";
+      [ System_item { id = fresh_id (); comments; task = Initial_fatal; arguments } ]
   | _ when String.length text > 0 && text.[0] = '$' ->
       advance st;
       let arguments = parse_arguments st in
       expect st ";";
-      [ System_item { id = fresh_id (); comments; name = text; arguments } ]
+      [ System_item { id = fresh_id (); comments; task = Elaboration_task text; arguments } ]
   | _ when is_identifier_text text && not (is_keyword text) ->
       if peek_text st 1 = "#" || (is_identifier_text (peek_text st 1) && peek_text st 2 = "(") then
         [ parse_instance st comments ]

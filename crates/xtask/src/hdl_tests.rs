@@ -346,6 +346,7 @@ pub(crate) fn veryl_checks(root: &Path) -> Result<()> {
         .collect::<io::Result<Vec<_>>>()?;
     files.retain(|file| file.extension() == Some(OsStr::new("sv")));
     files.sort();
+    files.push(root.join("systemverilog/tiny_tapeout/tt_um_protocol_emulator.sv"));
     run(Command::new(transpiler(&build))
         .current_dir(root)
         .arg("veryl")

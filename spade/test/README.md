@@ -78,7 +78,7 @@ With Spade 0.21, Icarus, Verilator, Yosys and OCaml/Dune installed, run from the
 root (no Rust build or additional Python packages are required):
 
 ```sh
-(cd ocaml && DUNE_BUILD_DIR=../target/dune-packed dune build ./transpiler)
+(cd ocaml && dune build --build-dir "$PWD/../target/dune-packed" ./transpiler)
 python3 spade/test/check_packed_views.py \
   --transpiler target/dune-packed/default/transpiler/bin/main.exe
 ```
@@ -88,7 +88,7 @@ a new `target/spade-packed-*` directory; `--work PATH` selects a new explicit di
 The gate requires:
 
 - All three existing leaves to regenerate byte-identically, and the full canonical
-  nibble to reach the next explicit rejection: unsupported generate lowering.
+  nibble to reach the next explicit rejection: unsupported `always_comb` lowering.
 - **5,513** comparisons covering 4,096 known-valued shift/link combinations, 256 X/Z
   data cases, and 384 writes checked against the real nibble. Packed ports, nested word
   slices, asynchronous reads, initial unknown storage, holds, and the 60-bit boundary
@@ -113,6 +113,30 @@ Only the native projection uses a word alias before a variable-indexed packed-wo
 slice, which Icarus cannot elaborate directly; the translated input retains the nested
 select. Controls and indices stay known-valued. X/Z data checks do not establish unknown
 control/address behavior or preservation of one-bit Z through Boolean operations.
+
+## Conditional generates
+
+Build the transpiler as above, then run the public-CLI gate with Spade, Icarus,
+Yosys and Verilator installed:
+
+```sh
+python3 spade/test/check_generate.py \
+  --transpiler target/dune-packed/default/transpiler/bin/main.exe \
+  --spade /path/to/spade
+```
+
+The gate retains artifacts and hashes of its RTL inputs under `target/spade-generate-*`.
+It translates private copies of `spade_generate.sv` with each parameter default,
+compiles them using Spade, and compares each result with native SystemVerilog and an
+independent expectation for 1,025 cycles. It covers nested and sibling scopes, local
+and parent shadowing, reset, enable holds and old-state sequential reads. Narrow
+`VARHIDDEN` suppressions in the authored fixture allow deliberate shadowing; other
+Verilator warnings remain fatal. Yosys checks the emitted Verilog, and Verilator checks
+its Yosys-regenerated bit-split netlist. The gate also checks eight exact CLI rejection
+diagnostics with no emitted files and probes five real canonical target blockers.
+A wrong selected-branch expression is retranslated and recompiled; the comparison
+must reject that mutation rather than report a false pass.
+Controls and data in this fixture are known-valued; this is not a full CPU simulation.
 
 ## Limits
 

@@ -50,6 +50,7 @@ type context = {
   modules : (string, module_def) Hashtbl.t;
   packages : (string, package_def) Hashtbl.t;
   package_tables : (string, table) Hashtbl.t;
+  generate_package_tables : (string, table) Hashtbl.t;
 }
 
 let local_params (items : item list) : decl list =
@@ -114,9 +115,20 @@ let rec eval_constant lookup (e : expr) : Const_eval.value =
           then overflow ()
       | _ -> ());
       let value =
-        Const_eval.eval
-          (function "left" -> a | "right" -> b | name -> lookup name)
-          (Binary (operator, Name "left", Name "right"))
+        match operator with
+        | "/" | "%" ->
+            if x < 0 || y < 0 then fail "negative operands of constant %s are not supported" operator;
+            if y = 0 then fail "division by zero in constant %s" operator;
+            let width =
+              match (a.Const_eval.width, b.Const_eval.width) with
+              | Some left_width, Some right_width -> Some (max left_width right_width)
+              | Some _, None | None, _ -> None
+            in
+            { Const_eval.number = (if operator = "/" then x / y else x mod y); width }
+        | _ ->
+            Const_eval.eval
+              (function "left" -> a | "right" -> b | name -> lookup name)
+              (Binary (operator, Name "left", Name "right"))
       in
       (* A sized result that does not fit its width would wrap in SystemVerilog. *)
       (match value.Const_eval.width with
@@ -215,6 +227,196 @@ and package_table (ctx : context) (package : string) : table =
           Hashtbl.replace ctx.package_tables package table;
           table)
 
+(* Generate conditions use a deliberately checked subset: nonnegative integers, no
+   implicit wrapping, and no unknown bits. The ordinary constant tables remain separate
+   so accepting a branch never relies on an unchecked intermediate integer overflow.
+   Complement and signed size casts require SV's contextual sizing; reject them rather
+   than choosing a branch using an incorrectly self-sized or unsigned value. *)
+let rec generate_constant ctx constants expression =
+  let evaluate = generate_constant ctx constants in
+  let checked operator (value : Const_eval.value) =
+    if value.Const_eval.number < 0 || (value.Const_eval.width = None && value.Const_eval.number > 0x7fff_ffff) then
+      fail "constant arithmetic overflow in %s" operator;
+    value
+  in
+  let boolean condition = { Const_eval.number = (if condition then 1 else 0); width = Some 1 } in
+  match expression with
+  | Number text -> checked text (Const_eval.parse_literal text)
+  | Name name -> generate_lookup ctx constants name
+  | Unary ("!", operand) -> boolean ((evaluate operand).Const_eval.number = 0)
+  | Unary ("+", operand) -> evaluate operand
+  | Binary (operator, left, right) ->
+      let first = evaluate left and second = evaluate right in
+      let x = first.Const_eval.number and y = second.Const_eval.number in
+      (match operator with
+      | "==" -> boolean (x = y)
+      | "!=" -> boolean (x <> y)
+      | "<" -> boolean (x < y)
+      | "<=" -> boolean (x <= y)
+      | ">" -> boolean (x > y)
+      | ">=" -> boolean (x >= y)
+      | "&&" -> boolean (x <> 0 && y <> 0)
+      | "||" -> boolean (x <> 0 || y <> 0)
+      | "+" | "-" | "*" | "/" | "%" ->
+          checked operator
+            (eval_constant
+               (function "left" -> first | "right" -> second | name -> generate_lookup ctx constants name)
+               (Binary (operator, Name "left", Name "right")))
+      | "&" | "|" | "^" ->
+          let width =
+            match (first.Const_eval.width, second.Const_eval.width) with
+            | Some a, Some b -> Some (max a b)
+            | Some _, None | None, _ -> None
+          in
+          let number = match operator with "&" -> x land y | "|" -> x lor y | _ -> x lxor y in
+          checked operator { Const_eval.number; width }
+      | _ -> fail "constant operator %s is not supported in a generate condition" operator)
+  | Conditional (condition, yes, no) ->
+      let test = evaluate condition in
+      let first = evaluate yes and second = evaluate no in
+      if first.Const_eval.width <> second.Const_eval.width then
+        fail "constant conditional branches with different sizes are not supported";
+      if test.Const_eval.number <> 0 then first else second
+  | Call ("$clog2", [ operand ]) ->
+      let number = (evaluate operand).Const_eval.number in
+      let rec bits remaining = if remaining <= 0 then 0 else 1 + bits (remaining lsr 1) in
+      { Const_eval.number = bits (number - 1); width = None }
+  | Cast (Cast_size size, operand) ->
+      let width = (evaluate size).Const_eval.number in
+      if width < 1 || width > 60 then fail "constant cast width must be in 1 to 60";
+      let value = evaluate operand in
+      if value.Const_eval.width = None then
+        fail "signed size casts are not supported in a generate condition";
+      { Const_eval.number = value.Const_eval.number land ((1 lsl width) - 1); width = Some width }
+  | Unary (operator, _) -> fail "constant operator %s is not supported in a generate condition" operator
+  | String_lit _ | Index _ | Part _ | Indexed _ | Concat _ | Replicate _ | Call _
+  | Cast ((Cast_signed | Cast_unsigned), _) ->
+      fail "this generate condition is not a supported constant integer"
+
+and generate_lookup ctx constants name =
+  let value =
+    match split_qualified name with
+    | None -> Hashtbl.find_opt constants name
+    | Some (package, member) -> Hashtbl.find_opt (generate_package_table ctx package) member
+  in
+  match value with
+  | Some constant -> Lazy.force constant
+  | None -> fail "%s is not a constant" name
+
+and generate_package_table ctx package =
+  match Hashtbl.find_opt ctx.generate_package_tables package with
+  | Some constants -> constants
+  | None ->
+      let definition =
+        match Hashtbl.find_opt ctx.packages package with
+        | Some value -> value
+        | None -> fail "package %s is not in the sources" package
+      in
+      let declarations = local_params definition.pitems in
+      let constants = generate_table ctx None (List.map (fun (decl : decl) -> decl.name) declarations) declarations in
+      Hashtbl.add ctx.generate_package_tables package constants;
+      constants
+
+and generate_table ctx parent bindings declarations =
+  let constants = match parent with None -> Hashtbl.create 16 | Some table -> Hashtbl.copy table in
+  List.iter (Hashtbl.remove constants) bindings;
+  List.iter
+    (fun (decl : decl) -> Hashtbl.add constants decl.name (lazy (generate_value ctx constants decl)))
+    declarations;
+  constants
+
+and generate_value ctx constants (decl : decl) =
+  let expression =
+    match decl.init with Some value -> value | None -> fail "constant %s has no value" decl.name
+  in
+  let raw = generate_constant ctx constants expression in
+  match decl.dtype with
+  | None -> raw
+  | Some { base = Integer; packed = []; _ } ->
+      if raw.Const_eval.number > 0x7fff_ffff then fail "constant %s does not fit in a nonnegative signed int" decl.name;
+      { raw with Const_eval.width = None }
+  | Some ({ base = Logic | Bit | Implicit; _ } as dtype) ->
+      List.iter
+        (function
+          | Range (high, low) ->
+              ignore (generate_constant ctx constants high);
+              ignore (generate_constant ctx constants low)
+          | Count _ -> fail "an unpacked dimension cannot be part of a packed type")
+        dtype.packed;
+      let width = packed_width ctx constants (Some dtype) in
+      if raw.Const_eval.number >= 1 lsl width then fail "constant %s does not fit in %d bits" decl.name width;
+      { raw with Const_eval.width = Some width }
+  | Some { base = Integer; packed = _ :: _; _ }
+  | Some { base = Named _ | Enum _; _ } ->
+      fail "constant %s has an unsupported generate type" decl.name
+
+let lexical_table ctx parent bindings declarations =
+  let constants = match parent with None -> Hashtbl.create 16 | Some table -> Hashtbl.copy table in
+  List.iter (Hashtbl.remove constants) bindings;
+  List.iter
+    (fun (decl : decl) -> Hashtbl.add constants decl.name (lazy (constant_value ctx constants decl)))
+    declarations;
+  constants
+
+type selected_scope = {
+  selected_constants : table;
+  selected_bindings : string list;
+  selected_items : selected_item list;
+}
+and selected_item =
+  | Direct_item of item
+  | Nested_scope of selected_scope
+
+let scope_bindings items =
+  List.concat_map
+    (function
+      | Decl_item decl -> [ decl.name ]
+      | Instance_item { instance_name; _ } -> [ instance_name ]
+      | Generate_for_item { label; _ } | Generate_block_item { label; _ } -> Option.to_list label
+      | Generate_if_item { then_branch; else_branch; _ } ->
+          List.sort_uniq String.compare
+            (Option.to_list then_branch.branch_label
+             @ (match else_branch with None -> [] | Some branch -> Option.to_list branch.branch_label))
+      | Assign_item _ | Always_ff_item _ | Always_comb_item _ | System_item _ -> [])
+    items
+
+(* A selected branch remains a lexical scope. Its constants capture that scope, not
+   whichever child later forces them. Only the chosen branch is visited. *)
+let rec select_scope ctx parent bindings declarations items =
+  let seen = Hashtbl.create 16 in
+  List.iter
+    (fun name ->
+      if Hashtbl.mem seen name then fail "%s is declared twice" name;
+      Hashtbl.add seen name ())
+    bindings;
+  let ordinary_parent = Option.map fst parent and checked_parent = Option.map snd parent in
+  let constants = lexical_table ctx ordinary_parent bindings declarations in
+  let checked = generate_table ctx checked_parent bindings declarations in
+  let nested body =
+    select_scope ctx (Some (constants, checked)) (scope_bindings body) (local_params body) body
+  in
+  let selected_items =
+    List.concat_map
+      (function
+        | Generate_if_item { condition; then_branch; else_branch; _ } ->
+            let branch =
+              if (generate_constant ctx checked condition).Const_eval.number <> 0 then Some then_branch
+              else else_branch
+            in
+            (match branch with None -> [] | Some value -> [ Nested_scope (nested value.branch_body) ])
+        | Generate_block_item { body; _ } -> [ Nested_scope (nested body) ]
+        | (Decl_item _ | Assign_item _ | Always_ff_item _ | Always_comb_item _
+          | Instance_item _ | Generate_for_item _ | System_item _) as item -> [ Direct_item item ])
+      items
+  in
+  { selected_constants = constants; selected_bindings = bindings; selected_items }
+
+let select_module ctx (m : module_def) =
+  let parameters = List.map (fun (decl : decl) -> decl.name) m.mparams in
+  let ports = List.map (fun (port : port) -> port.pname) m.mports in
+  select_scope ctx None (parameters @ ports @ scope_bindings m.mitems)
+    (m.mparams @ local_params m.mitems) m.mitems
+
 type role =
   | Input_signal
   | Output_signal
@@ -234,12 +436,13 @@ type signal = {
 
 type scope = {
   sc_ctx : context;
+  sc_prefix : string;
   sc_constants : table;
   sc_signals : (string, signal) Hashtbl.t;
   sc_order : signal list ref;  (** Declaration order, latest first. *)
   sc_spade_names : (string, unit) Hashtbl.t;
-  sc_elements : (string, bool array) Hashtbl.t;  (** Vectors driven bit by bit, and the bits driven. *)
-  sc_whole : (string, unit) Hashtbl.t;  (** Signals driven as a whole. *)
+  sc_elements : (string, bool array) Hashtbl.t;  (** Driven bits, keyed by unique Spade name. *)
+  sc_whole : (string, unit) Hashtbl.t;  (** Whole drivers, keyed by unique Spade name. *)
   sc_clocks : string list;
 }
 
@@ -269,7 +472,12 @@ let declare (scope : scope) ?(length = None) ~packed ?(variable = true) ?(two_st
   if two_state && scope.sc_clocks <> [] then
     fail "bit signal %s in a sequential module requires unsupported two-state coercion and zero initialisation" rtl;
   if Hashtbl.mem scope.sc_signals rtl then fail "%s is declared twice" rtl;
-  let spade = spade_name rtl in
+  let base = scope.sc_prefix ^ spade_name rtl in
+  let rec available suffix =
+    let candidate = if suffix = 0 then base else base ^ "_" ^ string_of_int suffix in
+    if Hashtbl.mem scope.sc_spade_names candidate then available (suffix + 1) else candidate
+  in
+  let spade = if scope.sc_prefix = "" then base else available 0 in
   if Hashtbl.mem scope.sc_spade_names spade then fail "%s is already a name in the Spade output" spade;
   let signal =
     { sig_rtl = rtl; sig_spade = spade; sig_width = width; sig_length = length;
@@ -384,13 +592,13 @@ let mark_elements (scope : scope) (items : item list) : unit =
               if signal.sig_packed = [] then fail "a packed select has no remaining dimension";
               if List.length signal.sig_packed > 1 then
                 fail "continuous packed word writes are not supported";
-              if signal.sig_width > 1 && not (Hashtbl.mem scope.sc_elements name) then begin
+              if signal.sig_width > 1 && not (Hashtbl.mem scope.sc_elements signal.sig_spade) then begin
                 for bit = 0 to signal.sig_width - 1 do
                   let element = element_name signal bit in
                   if Hashtbl.mem scope.sc_spade_names element then
                     fail "bit %d of %s would be named %s, which is already a name" bit name element
                 done;
-                Hashtbl.replace scope.sc_elements name (Array.make signal.sig_width false)
+                Hashtbl.replace scope.sc_elements signal.sig_spade (Array.make signal.sig_width false)
               end)
       | Decl_item _ | Always_ff_item _ | Always_comb_item _ | Instance_item _ | Generate_for_item _
       | Generate_if_item _ | Generate_block_item _ | System_item _ ->
@@ -453,8 +661,9 @@ let index_width length =
   bits (length - 1)
 
 let data_signal scope name =
-  if List.mem name scope.sc_clocks then fail "clock %s cannot be used as data" name;
-  find_signal scope name
+  let signal = find_signal scope name in
+  if List.mem signal.sig_spade scope.sc_clocks then fail "clock %s cannot be used as data" name;
+  signal
 
 (* Packed arrays keep SV's least-significant word at index zero; unpacked arrays have no
    aggregate integer view. Storage still uses Spade arrays so existing memory lowering is unchanged. *)
@@ -514,7 +723,7 @@ let rec lower (scope : scope) (e : expr) : Ir.expr * Ir.ty =
   | Part (base, high, low) ->
       let first, last, rest = part_bounds scope base high low in
       (match base with
-      | Name name when Hashtbl.mem scope.sc_elements name ->
+      | Name name when Hashtbl.mem scope.sc_elements (find_signal scope name).sig_spade ->
           concatenate
             (List.init (first - last + 1) (fun position ->
                  bit_select scope name (Number (string_of_int (first - position)))))
@@ -573,7 +782,7 @@ and bit_select (scope : scope) (name : string) (index : expr) : Ir.expr * Ir.ty 
       if bit < 0 || bit >= signal.sig_width then
         fail "bit %d is outside %s, which is %d bits wide" bit name signal.sig_width;
       let width = signal.sig_width in
-      if Hashtbl.mem scope.sc_elements name then (Ir.Ref (element_name signal bit), Ir.Bool)
+      if Hashtbl.mem scope.sc_elements signal.sig_spade then (Ir.Ref (element_name signal bit), Ir.Bool)
       else if width = 1 then (Ir.Ref signal.sig_spade, Ir.Bool)
       else
         let shifted = Ir.Binop (Ir.Shift_right, Ir.Ref signal.sig_spade, Ir.Lit (Ir.Uint width, bit)) in
@@ -693,10 +902,10 @@ let checked_value (scope : scope) (target : string) (expected : Ir.ty) (rhs : ex
 
 let claim_whole (scope : scope) (signal : signal) : unit =
   if signal.sig_role = Input_signal then fail "input %s cannot be driven" signal.sig_rtl;
-  if Hashtbl.mem scope.sc_elements signal.sig_rtl then
+  if Hashtbl.mem scope.sc_elements signal.sig_spade then
     fail "%s is driven bit by bit and as a whole" signal.sig_rtl;
-  if Hashtbl.mem scope.sc_whole signal.sig_rtl then fail "%s has two drivers" signal.sig_rtl;
-  Hashtbl.replace scope.sc_whole signal.sig_rtl ()
+  if Hashtbl.mem scope.sc_whole signal.sig_spade then fail "%s has two drivers" signal.sig_rtl;
+  Hashtbl.replace scope.sc_whole signal.sig_spade ()
 
 let whole_driver (scope : scope) (name : string) (rhs : expr) (comments : string list) : pending =
   let signal = find_signal scope name in
@@ -721,11 +930,11 @@ let element_driver (scope : scope) (name : string) (bit : int) (rhs : expr) (com
     pending =
   let signal = find_signal scope name in
   if signal.sig_role = Input_signal then fail "input %s cannot be driven" name;
-  if Hashtbl.mem scope.sc_whole name then fail "%s is driven as a whole and bit by bit" name;
+  if Hashtbl.mem scope.sc_whole signal.sig_spade then fail "%s is driven as a whole and bit by bit" name;
   if bit < 0 || bit >= signal.sig_width then
     fail "bit %d is outside %s, which is %d bits wide" bit name signal.sig_width;
   let driven =
-    match Hashtbl.find_opt scope.sc_elements name with
+    match Hashtbl.find_opt scope.sc_elements signal.sig_spade with
     | Some driven -> driven
     | None -> fail "%s has no bit drivers" name
   in
@@ -768,10 +977,18 @@ let rec clock_names items =
       | Decl_item _ | Assign_item _ | Always_comb_item _ | Instance_item _ | System_item _ -> [])
     items
 
+let rec selected_clocks selected =
+  List.concat_map
+    (function
+      | Direct_item item -> clock_names [ item ]
+      | Nested_scope nested -> selected_clocks nested)
+    selected.selected_items
+
 let child_ports (ctx : context) (child : module_def) : child_port list =
-  if clock_names child.mitems <> [] then
+  let selected = select_module ctx child in
+  if selected_clocks selected <> [] then
     fail "instances of sequential module %s are not supported" child.mname;
-  let table = constant_table ctx (child.mparams @ local_params child.mitems) in
+  let table = selected.selected_constants in
   List.map
     (fun (port : port) ->
       {
@@ -878,18 +1095,18 @@ type register = {
 (* Each RHS and condition is lowered against the unchanged signal scope. Only next-state
    expressions are updated, in source order: later NBAs win, while every read sees old state.
    Different processes may own disjoint constant words, never overlapping or dynamic words. *)
-let sequential_drivers scope items =
+let sequential_drivers items =
   let states = Hashtbl.create 8 in
   let order = ref [] in
   let process_id = ref 0 in
-  let state_for signal clock comments =
-    match Hashtbl.find_opt states signal.sig_rtl with
+  let state_for scope signal clock comments =
+    match Hashtbl.find_opt states signal.sig_spade with
     | Some state -> state
     | None ->
         claim_whole scope signal;
         let count = Option.value signal.sig_length ~default:1 in
         let state =
-          { state_signal = signal; state_clock = spade_name clock;
+          { state_signal = signal; state_clock = (find_signal scope clock).sig_spade;
             state_comments = signal.sig_comments @ source_comments comments;
             state_next = Array.init count (fun index ->
                 match signal.sig_length with
@@ -898,7 +1115,7 @@ let sequential_drivers scope items =
                     Ir.Index (signal.sig_spade, Ir.Lit (Ir.Uint (index_width length), index)));
             state_owners = Array.make count None }
         in
-        Hashtbl.add states signal.sig_rtl state;
+        Hashtbl.add states signal.sig_spade state;
         order := state :: !order;
         state
   in
@@ -937,7 +1154,7 @@ let sequential_drivers scope items =
           if not signal.sig_variable then fail "always_ff cannot drive wire %s" signal.sig_rtl;
 
           let value = checked_value local_scope signal.sig_rtl (ty_of_width signal.sig_width) rhs in
-          let state = state_for signal clock comments in
+          let state = state_for local_scope signal clock comments in
           let update index condition =
             (match state.state_owners.(index) with
             | Some owner when owner <> id ->
@@ -971,7 +1188,7 @@ let sequential_drivers scope items =
     statements (Ir.Lit (Ir.Bool, 1)) body
   in
   List.iter
-    (function
+    (fun (scope, item) -> match item with
       | Always_ff_item { clock; comments; body; _ } -> process scope clock comments body
       | Generate_for_item { genvar; start; condition; step; body; comments; _ } ->
           if Hashtbl.mem scope.sc_signals genvar || Hashtbl.mem scope.sc_constants genvar then
@@ -1033,7 +1250,7 @@ let sequential_drivers scope items =
 let element_units (scope : scope) : pending list =
   List.filter_map
     (fun (signal : signal) ->
-      match Hashtbl.find_opt scope.sc_elements signal.sig_rtl with
+      match Hashtbl.find_opt scope.sc_elements signal.sig_spade with
       | None -> None
       | Some driven ->
           Array.iteri
@@ -1115,7 +1332,8 @@ let context (units : unit_def list) : context =
           if Hashtbl.mem packages p.pname_ then fail "package %s is defined more than once" p.pname_;
           Hashtbl.replace packages p.pname_ p)
     units;
-  { modules; packages; package_tables = Hashtbl.create 8 }
+  { modules; packages; package_tables = Hashtbl.create 8;
+      generate_package_tables = Hashtbl.create 8 }
 
 (* A let whose value is another name only copies it. Its readers name the copied name instead, so
    the output has no wire that nothing reads. An output keeps its let, because the module returns it.
@@ -1172,12 +1390,13 @@ let inline_aliases (outputs : string list) (body : Ir.stmt list) : Ir.stmt list 
 let module_ir (ctx : context) (m : module_def) : Ir.modul =
   located m.mname (fun () ->
       if List.mem m.mname reserved_words then fail "%s is a Spade keyword and cannot be a module name" m.mname;
-      let clocks = List.sort_uniq String.compare (clock_names m.mitems) in
-      if List.length clocks > 1 then fail "multiple clocks are not supported";
+      let selected = select_module ctx m in
+      let clocks = selected_clocks selected in
       let scope =
         {
           sc_ctx = ctx;
-          sc_constants = constant_table ctx (m.mparams @ local_params m.mitems);
+          sc_prefix = "";
+          sc_constants = selected.selected_constants;
           sc_signals = Hashtbl.create 16;
           sc_order = ref [];
           sc_spade_names = Hashtbl.create 16;
@@ -1187,17 +1406,47 @@ let module_ir (ctx : context) (m : module_def) : Ir.modul =
         }
       in
       List.iter (declare_port scope) m.mports;
-      declare_items scope m.mitems;
-      List.iter
-        (fun name ->
-          let signal = find_signal scope name in
-          if signal.sig_role <> Input_signal || signal.sig_width <> 1 || signal.sig_length <> None then
-            fail "clock %s must be a one-bit input port" name)
-        clocks;
-      mark_elements scope m.mitems;
+      let next_scope = ref 0 in
+      (* Declare a complete lexical scope before visiting its children, so forward
+         references work without leaking child declarations into parents or siblings. *)
+      let rec scope_items local_scope selection =
+        let direct = List.filter_map
+          (function Direct_item item -> Some item | Nested_scope _ -> None)
+          selection.selected_items in
+        declare_items local_scope direct;
+        List.concat_map
+          (function
+            | Direct_item item -> [ (local_scope, item) ]
+            | Nested_scope nested ->
+                incr next_scope;
+                let signals = Hashtbl.copy local_scope.sc_signals in
+                List.iter (Hashtbl.remove signals) nested.selected_bindings;
+                let child_scope =
+                  { local_scope with
+                    sc_prefix = "__gen" ^ string_of_int !next_scope ^ "_";
+                    sc_constants = nested.selected_constants;
+                    sc_signals = signals }
+                in
+                scope_items child_scope nested)
+          selection.selected_items
+      in
+      let items = scope_items scope selected in
+      let clocks = List.concat_map
+        (fun (local_scope, item) ->
+          List.map
+            (fun name ->
+              let signal = find_signal local_scope name in
+              if signal.sig_role <> Input_signal || signal.sig_width <> 1 || signal.sig_length <> None then
+                fail "clock %s must be a one-bit input port" name;
+              signal.sig_spade)
+            (clock_names [ item ])) items
+        |> List.sort_uniq String.compare in
+      if List.length clocks > 1 then fail "multiple clocks are not supported";
+      let items = List.map (fun (local_scope, item) -> ({ local_scope with sc_clocks = clocks }, item)) items in
+      List.iter (fun (local_scope, item) -> mark_elements local_scope [ item ]) items;
       (* The element drivers must be recorded before the vectors they complete are checked. *)
-      let drivers = drive_items scope m.mitems in
-      let sequential, registers = sequential_drivers scope m.mitems in
+      let drivers = List.concat_map (fun (local_scope, item) -> drive_items local_scope [ item ]) items in
+      let sequential, registers = sequential_drivers items in
       let pendings = drivers @ element_units scope @ sequential in
       let is_driven spade =
         List.mem spade registers
