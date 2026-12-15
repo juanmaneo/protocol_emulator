@@ -1,0 +1,68 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// Combinational edge of one br_brick or pe_cpu32 cascade. HAS_LO/HAS_HI must match
+// the attached brick. Connect one edge's hi_tx to its upper neighbour's lo_rx,
+// and that neighbour's lo_tx to this edge's hi_rx.
+//
+// Upward bits [3:0] are {shl_q, shl_f, zero, carry}; downward bits [3:0]
+// are {flag_z, flag_c, shr_q, shr_f}. An absent edge ignores its receive
+// vector, supplies the brick's endpoint constants and drives its transmit
+// vector low. There is no clock, reset, isolation, pad, or serialization.
+module br_cascade_edge #(
+    param HAS_LO: bit = 1'b0,
+    param HAS_HI: bit = 1'b0,
+) (
+    carry_hi_out : input  logic         ,
+    zero_hi_out  : input  logic         ,
+    shl_hi_out_f : input  logic         ,
+    shl_hi_out_q : input  logic         ,
+    shr_lo_out_f : input  logic         ,
+    shr_lo_out_q : input  logic         ,
+    flag_c_lo_out: input  logic         ,
+    flag_z_lo_out: input  logic         ,
+    carry_lo_in  : output logic         ,
+    zero_lo_in   : output logic         ,
+    shl_lo_in_f  : output logic         ,
+    shl_lo_in_q  : output logic         ,
+    shr_hi_in_f  : output logic         ,
+    shr_hi_in_q  : output logic         ,
+    flag_c_hi_in : output logic         ,
+    flag_z_hi_in : output logic         ,
+    lo_rx        : input  logic<(3 + 1)>,
+    lo_tx        : output logic<(3 + 1)>,
+    hi_rx        : input  logic<(3 + 1)>,
+    hi_tx        : output logic<(3 + 1)>,
+) {
+    var continuous_carry_lo_in: tri logic;
+    assign carry_lo_in = continuous_carry_lo_in;
+    var continuous_zero_lo_in: tri logic;
+    assign zero_lo_in = continuous_zero_lo_in;
+    var continuous_shl_lo_in_f: tri logic;
+    assign shl_lo_in_f = continuous_shl_lo_in_f;
+    var continuous_shl_lo_in_q: tri logic;
+    assign shl_lo_in_q = continuous_shl_lo_in_q;
+    var continuous_shr_hi_in_f: tri logic;
+    assign shr_hi_in_f = continuous_shr_hi_in_f;
+    var continuous_shr_hi_in_q: tri logic;
+    assign shr_hi_in_q = continuous_shr_hi_in_q;
+    var continuous_flag_c_hi_in: tri logic;
+    assign flag_c_hi_in = continuous_flag_c_hi_in;
+    var continuous_flag_z_hi_in: tri logic;
+    assign flag_z_hi_in = continuous_flag_z_hi_in;
+    var continuous_lo_tx: tri logic<(3 + 1)>;
+    assign lo_tx = continuous_lo_tx;
+    var continuous_hi_tx: tri logic<(3 + 1)>;
+    assign hi_tx = continuous_hi_tx;
+    assign {continuous_shl_lo_in_q, continuous_shl_lo_in_f, continuous_zero_lo_in, continuous_carry_lo_in} = (if HAS_LO ?
+        lo_rx
+    :
+        4'b0010
+    );
+    assign {continuous_flag_z_hi_in, continuous_flag_c_hi_in, continuous_shr_hi_in_q, continuous_shr_hi_in_f} = (if HAS_HI ?
+        hi_rx
+    :
+        4'b0000
+    );
+    assign continuous_hi_tx = (if HAS_HI ? {shl_hi_out_q, shl_hi_out_f, zero_hi_out, carry_hi_out} : 4'b0000);
+    assign continuous_lo_tx = (if HAS_LO ? {flag_z_lo_out, flag_c_lo_out, shr_lo_out_q, shr_lo_out_f} : 4'b0000);
+}
