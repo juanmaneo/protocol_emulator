@@ -93,7 +93,10 @@ let stmt_lines (stmt : Ir.stmt) : string list =
   let code =
     match stmt with
     | Ir.Let def ->
-        Printf.sprintf "%slet %s: %s = %s;" indent def.Ir.let_name (ty_text def.Ir.let_ty)
+        let ty = match def.Ir.let_length with
+          | None -> ty_text def.Ir.let_ty
+          | Some length -> Printf.sprintf "[%s; %d]" (ty_text def.Ir.let_ty) length in
+        Printf.sprintf "%slet %s: %s = %s;" indent def.Ir.let_name ty
           (expr_text def.Ir.let_value)
     | Ir.Let_inst def ->
         Printf.sprintf "%slet %s = inst %s(%s);" indent (binding_text def.Ir.inst_results)
@@ -143,7 +146,7 @@ let module_text (m : Ir.modul) : string =
   let registers =
     List.filter_map (function Ir.Reg def -> Some def | Ir.Let _ | Ir.Let_inst _ -> None) m.Ir.mod_body
   in
-  let clocks = List.map (fun def -> def.Ir.reg_clock) registers in
+  let clocks = m.Ir.mod_clocks in
   let declarations =
     List.map (fun def -> Printf.sprintf "%sdecl %s;" indent def.Ir.reg_name) registers
   in

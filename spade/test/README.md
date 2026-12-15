@@ -1,7 +1,7 @@
-# Spade leaf co-simulation
+# Spade co-simulation
 
-These checks compare supported Spade leaves with authored SystemVerilog, not a translated
-CPU or brick. Follow the [coding rules](../../coding_rules/README.md).
+These checks compare supported leaves and full nibble/instruction-memory hierarchies
+with authored SystemVerilog, not a translated CPU or brick. Follow the [coding rules](../../coding_rules/README.md).
 
 ## Prefix-output ALU
 
@@ -88,7 +88,7 @@ a new `target/spade-packed-*` directory; `--work PATH` selects a new explicit di
 The gate requires:
 
 - All three existing leaves to regenerate byte-identically, and the full canonical
-  nibble to reach the next explicit rejection: unsupported `always_comb` lowering.
+  nibble to translate successfully (full co-simulation is a separate gate below).
 - **5,513** comparisons covering 4,096 known-valued shift/link combinations, 256 X/Z
   data cases, and 384 writes checked against the real nibble. Packed ports, nested word
   slices, asynchronous reads, initial unknown storage, holds, and the 60-bit boundary
@@ -114,6 +114,50 @@ slice, which Icarus cannot elaborate directly; the translated input retains the 
 select. Controls and indices stay known-valued. X/Z data checks do not establish unknown
 control/address behavior or preservation of one-bit Z through Boolean operations.
 
+## Constant packed connectivity
+
+`check_packed_connectivity.py` translates the authored
+`spade_packed_connectivity.sv` and `spade_indexed_storage.sv` fixtures through the
+public CLI, then compiles the untouched generated sources with real Spade:
+
+```sh
+(cd ocaml && dune build --build-dir "$PWD/../target/dune-packed" ./transpiler)
+PYTHONPYCACHEPREFIX=target/pycache python3 spade/test/check_packed_connectivity.py \
+  --transpiler target/dune-packed/default/transpiler/bin/main.exe \
+  --spade /path/to/spade
+```
+
+The gate retains artifacts and input hashes under `target/spade-connectivity-*`.
+It requires:
+
+- **65,537 packed comparisons** (all 65,536 12-bit-data/4-bit-salt combinations
+  plus the initial value) against both native RTL and independent bit arithmetic.
+  Cases cover constant outer-word writes, forward dependencies between words,
+  whole-value ordering, both constant indexed-select directions, nested slices,
+  typed concat/comparison/replication operands, a 60-bit boundary, standalone
+  target-sized fills and explicit single-word packed vectors.
+- **131,073 indexed-storage comparisons** before/after writes, including initially
+  unknown words, disabled writes and asynchronous reads. Constant indexed slices
+  follow the existing dynamic storage-array word read; this does not enable runtime
+  indexed starts on flattened integers.
+- Eight exact public-CLI rejection diagnostics with no partially emitted files,
+  two successful canonical translations, three remaining blocker probes, and
+  byte-identical regeneration of the three existing leaves. The separate OCaml public-API suite covers additional invalid
+  widths/bounds, scalar rank, overlapping/missing drivers, name collisions and
+  unsupported write shapes.
+- Warning-fatal Verilator lint of authored fixtures, Icarus co-simulation of raw
+  Spade output, Yosys synthesis/`check -assert`, and Verilator `-Wall` lint of
+  Yosys-regenerated bit-split netlists. Raw generated HDL is not hand-edited.
+- A wrong indexed offset, mutated in the source and retranslated/recompiled,
+  must fail the comparison bench.
+
+This is a packed-connectivity/storage fixture gate, **not full nibble, CPU,
+instruction-memory hierarchy or brick equivalence**. Controls and input data are
+known-valued; no broader unknown-control or one-bit Z behavior is established.
+Part-select/nested writes and dynamic indexed starts remain unsupported. Bounded
+generate loops, continuously driven packed storage words, child-output word connections
+and parameterized sequential hierarchy are covered by the canonical gate below.
+
 ## Conditional generates
 
 Build the transpiler as above, then run the public-CLI gate with Spade, Icarus,
@@ -133,14 +177,53 @@ and parent shadowing, reset, enable holds and old-state sequential reads. Narrow
 `VARHIDDEN` suppressions in the authored fixture allow deliberate shadowing; other
 Verilator warnings remain fatal. Yosys checks the emitted Verilog, and Verilator checks
 its Yosys-regenerated bit-split netlist. The gate also checks eight exact CLI rejection
-diagnostics with no emitted files and probes five real canonical target blockers.
+diagnostics with no emitted files, two successful canonical translations and three
+remaining CPU/brick blocker probes using CPU dependency closures.
 A wrong selected-branch expression is retranslated and recompiled; the comparison
 must reject that mutation rather than report a false pass.
 Controls and data in this fixture are known-valued; this is not a full CPU simulation.
 
+## Full canonical nibble and instruction memory
+
+```sh
+PYTHONPYCACHEPREFIX=target/pycache python3 spade/test/check_canonical.py \
+  --transpiler target/dune-spade-hierarchy/default/transpiler/bin/main.exe \
+  --spade /path/to/spade
+```
+
+`check_canonical.py` translates the unchanged canonical RTL and its dependencies,
+compiles all emitted entities with real Spade, and runs:
+
+- **Full nibble:** 16,438 before/after-edge comparisons for each of all four
+  `HAS_IMM`/`HAS_OPC` combinations (**65,752 total**). A parent copies the canonical
+  public interface and instantiates the real nibble with parameter overrides; there
+  is no flattened or hand-reimplemented DUT. The native RTL and independent scoreboard
+  cover ALU/source/writeback/Q cases including defaults, public register views,
+  forwarding priority, pipeline old-state values, resets, run stalls and shift links.
+  Controls are known; there are no hierarchical test hooks. A wrong default source
+  expression is retranslated/recompiled and must fail the scoreboard.
+- **Full instruction memory:** **30,454 comparisons**, including 10,000 random
+  cycles, against native eight-bank RTL and an independent 64-word scoreboard.
+  Checks include bank boundaries, initial unknown words, known-address X data writes,
+  write-enable holds, same-address writes and asynchronous cross-bank reads.
+- **Wide-value layer:** `wide_values.sv` and `tb_spade_wide_values.sv` provide
+  **2,048 comparisons** against native RTL and independent expectations. They exercise
+  128-bit source-order `always_comb`/`case`, contextual fills, concat/replication,
+  reductions/comparisons, three packed dimensions, narrowing/zero-extending size casts,
+  and an actual **4096-bit** packed output. Sized numeric literals remain limited to
+  60 bits; this gate does not claim arbitrary-width constant arithmetic.
+
+Every baseline requires warning-fatal authored-design Verilator lint, Icarus compilation
+and simulation of **raw untouched Spade output**, Yosys synthesis and `check -assert`,
+and Verilator `-Wall` lint of a **Yosys-regenerated flattened, bit-split netlist**.
+For this lint-only netlist, `rmports; clean -purge` removes public inputs made unused
+by disabled parameters; no warning is suppressed and the raw simulated interface is
+unchanged. Generated files, native renamed copies and RTL hashes stay under a new
+`target/spade-canonical-*` directory. All tools run locally; no image build is needed.
+
 ## Limits
 
-These benches do not cover a Spade CPU, the instruction-memory hierarchy or the brick.
+These benches do not cover a full Spade CPU or brick.
 Memory controls/addresses are known-valued; X/Z control equivalence is not established.
 The backend rejects unsupported constructs rather than approximating their semantics.
 See [the validation report](../../ocaml/transpiler/VALIDATION.md) for the full-CPU/full-brick

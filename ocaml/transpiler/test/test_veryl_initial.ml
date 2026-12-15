@@ -93,7 +93,7 @@ let () =
       "Spade elaboration task still rejected", "$error(\"bad\"); assign y = a;" ];
   reject_spade "Spade initial task in generate loop"
     (source "for (genvar i = 0; i < 1; i++) begin : selected initial $fatal(1, \"bad\"); end assign y = a;")
-    "generate loop bodies must contain only always_ff processes";
+    "system tasks in a module body are not supported yet";
   (match Transpiler.to_spade [ ("guard", source
       "if (0) initial $fatal(1, \"dead\"); assign y = a;") ] with
    | Ok _ -> ()

@@ -40,6 +40,7 @@ type let_def = {
   let_comments : string list;
   let_name : string;
   let_ty : ty;
+  let_length : int option;  (** Element type and length for a combinational word array. *)
   let_value : expr;
 }
 
@@ -72,6 +73,7 @@ type arg = {
 
 type modul = {
   mod_name : string;
+  mod_clocks : string list;
   mod_comments : string list;
   mod_inputs : arg list;
   mod_outputs : arg list;

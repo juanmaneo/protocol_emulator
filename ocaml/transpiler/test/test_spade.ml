@@ -299,7 +299,7 @@ module n_expr (input logic a, output logic y, output logic z);
   n_expr_child u (.a(a), .y(y & z));
 endmodule
 |},
-      "module n_expr: output y of n_expr_child must be connected to a plain net" );
+      "module n_expr: output y of n_expr_child must be connected to a plain net or constant outer word" );
     ( "a Spade keyword as a port name is an error",
       {|module n_word (input logic set, output logic y);
   assign y = set;
@@ -511,7 +511,7 @@ endmodule|} in
       ("logic [3:0] cells [4]; always_ff @(posedge clk) cells[4]<=data; assign q=data;", "outside array");
       ("logic [3:0] cells [4]; always_ff @(posedge clk) cells<=data; assign q=data;", "whole-array writes");
       ("logic [3:0] cells [4]; assign q=cells;", "whole-array values");
-      ("logic [3:0] cells [4]; assign cells[0]=data; assign q=data;", "continuous array writes");
+      ("logic [3:0] cells [4]; assign cells[0]=data; assign q=data;", "continuous unpacked array writes");
       ("logic [3:0] cells [4]; always_ff @(posedge clk) cells[addr]<=data; always_ff @(posedge clk) cells[0]<=data; assign q=data;", "overlapping always_ff drivers");
       ("logic [3:0] cells [4:1]; assign q=data;", "array ranges must end at index 0");
       ("logic [3:0] cells [1025]; assign q=data;", "array length");
@@ -524,7 +524,7 @@ endmodule|} in
       ("logic [3:0] x; always_ff @(posedge clk) q<=x;", "read but never driven");
       ("wire [3:0] x=x & data; always_ff @(posedge clk) q<=x;", "combinational loop");
       ("always_ff @(posedge clk) q<=en;", "needs a 4-bit value");
-      ("for(genvar i=0;i<4;i++) begin logic x; end assign q=data;", "only always_ff");
+      ("for(genvar i=0;i<4;i++) begin wire x=missing; end assign q=data;", "missing is not declared");
       ("for(genvar i=0;i<4;i=i+2) always_ff @(posedge clk) q<=data;", "unit increment");
       ("for(genvar i=0;i<4;i++) always_ff @(posedge clk) q<=data;", "overlapping always_ff drivers");
       ("always_ff @(posedge clk) q<=q & data; assign q[0]=q[0];", "bit by bit and as a whole");
@@ -544,12 +544,12 @@ endmodule|} in
       always_ff @(posedge clk) cells[0] <= d; assign q = cells[0]; endmodule|})])
        "constant arithmetic overflow");
   let child = "module child(input logic clk, input logic d, output logic q); always_ff @(posedge clk) q<=d; endmodule " in
-  check "reject sequential hierarchy until clocks propagate through instance types"
-    (contains (error_of [("hierarchy", child ^ "module top(input logic clk, input logic d, output logic q); child u(.clk(clk),.d(d),.q(q)); endmodule")])
-       "instances of sequential module child");
-  check "reject parameter overrides rather than silently using defaults"
-    (contains (error_of [("override", "module leaf #(parameter int N=4)(input logic [N-1:0] d,output logic [N-1:0] q); assign q=d; endmodule module top(input logic [3:0] d,output logic [3:0] q); leaf #(.N(4)) u(.d(d),.q(q)); endmodule")])
-       "parameter overrides")
+  check "sequential hierarchy propagates clock types"
+    (contains (file_text (emit [("hierarchy", child ^ "module top(input logic clk, input logic d, output logic q); child u(.clk(clk),.d(d),.q(q)); endmodule")]) "hierarchy.spade")
+       "inst child(clk: clk, d: d)");
+  check "parameter overrides produce a specialized entity"
+    (contains (file_text (emit [("override", "module leaf #(parameter int N=4)(input logic [N-1:0] d,output logic [N-1:0] q); assign q=d; endmodule module top(input logic [3:0] d,output logic [3:0] q); leaf #(.N(4)) u(.d(d),.q(q)); endmodule")]) "override.spade")
+       "entity leaf__p0")
 
 let () =
   sequential_tests ();

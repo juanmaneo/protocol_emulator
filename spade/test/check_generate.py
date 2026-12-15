@@ -71,8 +71,8 @@ def check_negative(transpiler: Path, *, root: Path, work: Path) -> None:
         ),
         (
             "selected",
-            "if (0) assign y=a; else always_comb y=a;",
-            "always_comb blocks are not supported yet",
+            "if (0) assign y=a; else always_comb if(a) y=a;",
+            "always_comb does not assign y on every path",
         ),
         (
             "duplicate",
@@ -129,35 +129,52 @@ def check_targets(transpiler: Path, *, root: Path, work: Path) -> None:
     check_packed_views.run(
         [str(transpiler), "parse", *map(str, files)], root=root
     )
-    blockers = (
-        ("pe_nibble", "always_comb blocks are not supported yet"),
-        (
+    rtl = root / "systemverilog/rtl"
+    leaves = [
+        rtl / f"{name}.sv"
+        for name in (
+            "pe_pkg",
+            "pe_alu_slice",
+            "pe_nibble",
+            "pe_instruction_memory_bank",
             "pe_instruction_memory",
-            "indexed part selects are not supported yet",
-        ),
-        (
-            "protocol_emulator",
-            "a packed value wider than 60 bits is not supported yet",
-        ),
-        (
-            "pe_cpu32",
-            "parameter overrides on protocol_emulator are not supported yet",
-        ),
-        (
-            "br_brick",
-            "continuous packed word writes are not supported",
-        ),
-    )
-    for name, diagnostic in blockers:
-        target = root / "systemverilog/rtl" / f"{name}.sv"
+        )
+    ]
+    for name in ("pe_nibble", "pe_instruction_memory"):
+        output = work / name
+        output.mkdir()
+        dependencies = (
+            leaves[:3] if name == "pe_nibble" else [leaves[0], *leaves[3:]]
+        )
+        check_packed_views.run(
+            [str(transpiler), "spade", str(output), *map(str, dependencies)],
+            root=root,
+        )
+    for name in ("protocol_emulator", "pe_cpu32"):
+        target = rtl / f"{name}.sv"
+        dependencies = [target, *leaves]
+        if name == "pe_cpu32":
+            dependencies.append(rtl / "protocol_emulator.sv")
         require_rejection(
             transpiler,
             root=root,
             output=work / name,
-            sources=[target, *[path for path in files if path != target]],
-            diagnostic=f"module {name}: {diagnostic}",
+            sources=dependencies,
+            diagnostic="module protocol_emulator: "
+            "the binary operator > is not supported yet",
         )
-    sys.stdout.write("PASS: five canonical target blockers verified\n")
+    target = rtl / "br_brick.sv"
+    require_rejection(
+        transpiler,
+        root=root,
+        output=work / "br_brick",
+        sources=[target, *[path for path in files if path != target]],
+        diagnostic="module br_brick: module "
+        "RM_IHPSG13_1P_64x16_c2 is not in the sources",
+    )
+    sys.stdout.write(
+        "PASS: two canonical translations and three remaining blockers\n"
+    )
 
 
 def check_mode(

@@ -195,8 +195,8 @@ let () =
        "module duplicate(input logic a, output logic y); if (1) begin : s wire temp=a; wire temp=~a; assign y=temp; end endmodule",
        "temp is declared twice");
       ("selected unsupported block",
-       "module unsupported_body(input logic a, output logic y); if (1) begin : s always_comb y=a; end else assign y=~a; endmodule",
-       "always_comb blocks are not supported");
+       "module unsupported_body(input logic a, output logic y); if (1) begin : s always_comb if(a) y=a; end else assign y=~a; endmodule",
+       "does not assign");
       ("selected multiple drivers",
        "module duplicate_driver(input logic a, output logic y); if (1) begin : s assign y=a; assign y=~a; end endmodule",
        "y has two drivers");
@@ -251,7 +251,7 @@ let () =
       ("unsupported ternary sizing",
        "module ternary_size(input logic a, output logic y); if (1 ? 1'b1 : 2'b00) assign y=a; endmodule",
        "constant conditional branches with different sizes");
-      ("general loop stays rejected",
-       "module general_loop(input logic a, output logic [1:0] y); if (1) for (genvar i=0;i<2;i++) assign y[i]=a; endmodule",
-       "generate loop bodies must contain only always_ff processes") ];
+      ("oversize generate loop",
+       "module general_loop(input logic a, output logic y); for (genvar i=0;i<1025;i++) begin wire t=a; end assign y=a; endmodule",
+       "1024") ];
   print_endline "spade conditional-generate tests passed"

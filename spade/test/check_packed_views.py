@@ -211,8 +211,8 @@ def check_existing_leaves(transpiler: Path, *, root: Path, work: Path) -> None:
 
 
 def check_blocker(transpiler: Path, *, root: Path, work: Path) -> None:
-    """Assert the real nibble reaches the next unsupported construct."""
-    result = invoke(
+    """Require full nibble translation, not just its packed views."""
+    run(
         [
             str(transpiler),
             "spade",
@@ -224,13 +224,7 @@ def check_blocker(transpiler: Path, *, root: Path, work: Path) -> None:
         ],
         root=root,
     )
-    expected = "module pe_nibble: always_comb blocks are not supported yet\n"
-    if result.returncode != 1 or result.stdout or result.stderr != expected:
-        message = "Canonical nibble did not stop at the expected next blocker"
-        raise PackedViewsError(message)
-    sys.stdout.write(
-        "PASS: canonical nibble advances to always_comb lowering\n"
-    )
+    sys.stdout.write("PASS: canonical nibble translates completely\n")
 
 
 def check_scalar_rejections(

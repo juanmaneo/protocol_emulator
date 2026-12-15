@@ -390,8 +390,9 @@ This does not establish CPU integration.
 
 ### Packed-view support and review-fix evidence
 
-The backend now supports up to two zero-based descending packed dimensions on ports
-and wire aliases, with a maximum flattened width of 60 bits. Internal packed register
+At the packed-view stage, the backend supported up to two zero-based descending packed
+dimensions on ports and wire aliases, with a maximum flattened width of 60 bits.
+The canonical-hierarchy increment below supersedes these width/rank limits. Internal packed register
 banks retain word-array storage; whole-value views concatenate highest-index words
 first. Constant packed selects and trailing constant part selects also work after
 supported array-word reads, including `words[address][3:1]`. True unpacked arrays are
@@ -454,91 +455,155 @@ records **763 passing Rust tests** and includes both functional review fixes. Th
 run was not repeated for this review and did not repeat dedicated Spade long co-simulation;
 the fresh focused logs above establish the packed-view and leaf counts.
 
+### Constant packed connectivity (2026-12-15)
+
+The backend now lowers constant indexed part-select reads (`+:` and `-:`) and
+continuous constant outer-word writes to flattened packed ports and wire nets. Each
+word is a separately checked driver, with descending-index whole-value ordering and
+element-level dependencies. Both bounds and widths are checked; overlaps, missing
+words, whole/partial conflicts and combinational cycles remain errors. Standalone
+RHS `'0`/`'1` literals are sized only where the target type is already checked.
+Internal packed storage arrays are not reclassified as wire nets.
+
+The public [packed-connectivity gate](../../spade/test/README.md#constant-packed-connectivity)
+passes with real Spade 0.21.0 at the Dockerfile-pinned revision `423b451b`, Icarus 13.0,
+Yosys 0.66 and Verilator 5.054. The compiler was built under root `target/` by a detached
+user service capped at two CPUs and 6 GiB; no image was built. The final run is recorded
+in [`spade-connectivity-final.log`](../../target/spade-connectivity-final.log), with
+[fixture hashes](../../target/spade-connectivity-w736omum/fixtures.sha256) and
+[canonical RTL hashes](../../target/spade-connectivity-w736omum/rtl.sha256).
+
+- **65,537** packed comparisons pass against native RTL and independent expectations,
+  including exhaustive 12-bit data / 4-bit salt combinations, sibling-word forwarding,
+  both indexed directions, explicit truncated widths in compound expressions, a
+  60-bit packed boundary and single-word vectors.
+- **131,073** storage comparisons pass before and after writes, including initial
+  unknown storage, holds and asynchronous reads. Indexed slices follow an existing
+  dynamic array-word read; runtime starts on flattened packed values remain rejected.
+- Both authored fixtures pass warning-fatal Verilator lint. Untouched Spade output
+  passes Icarus co-simulation and warning-fatal Yosys synthesis/`check -assert`.
+  Yosys-regenerated bit-split netlists pass Verilator `-Wall`; no raw generated HDL
+  is edited or its diagnostics suppressed.
+- Eight exact CLI rejection cases and all five canonical first-blocker probes pass
+  without partial output. A wrong indexed offset is mutated in source, retranslated
+  and recompiled; the bench rejects it at comparison 17. The logged `FATAL` is expected
+  mutation evidence, not a failed acceptance run.
+- All **six** public-entry OCaml suites pass `dune runtest --force ./transpiler` in
+  `target/dune-spade-connectivity`. Scoped Python compilation, Ruff formatting/lint
+  and strict mypy (`--explicit-package-bases`) pass.
+- Three existing leaves regenerate byte-identically. Fresh regressions pass the
+  [**5,513-check packed-view gate**](../../target/spade-connectivity-packed-views.log),
+  [**1,025 comparisons per generate branch**](../../target/spade-connectivity-generate.log),
+  [**4,096-case ALU gate**](../../target/spade-connectivity-alu.log), and
+  [**21 seeded memory runs / 330,000 random cycles**](../../target/spade-connectivity-memory.log)
+  plus directed checks. The leaf runners use the existing xtask binary, not Rust changes.
+
+That packed-connectivity increment did **not** establish full nibble/CPU/brick
+translation or equivalence. Controls and input data in those fixtures are known-valued;
+initial unknown storage does not establish general X/Z control or one-bit Z equivalence.
+The following increment resolves packed storage word drivers, child-output word
+connections, contextual expression fills, parameterized sequential hierarchy, bounded
+generate loops and whole-value combinational processes. Partial/nested writes and
+dynamic indexed starts remain gaps.
+
+### Full canonical nibble and instruction-memory hierarchy (2026-12-15)
+
+The backend now lowers whole-value blocking `always_comb` processes with nested `if`
+and ordinary constant-label `case`, preserving source order and definite assignment.
+It rejects read-before-assignment, latch paths, repeated labels/defaults, partial or
+array procedural targets, local declarations, tasks and procedural loops. The existing
+width, driver and combinational-cycle checks still apply across processes.
+
+Bounded generate loops expand into lexical iteration scopes (constant nonnegative
+bounds, `<`, unit increment, at most 1024 iterations). Fully continuously driven internal
+two-dimensional packed arrays retain Spade array representation. Child output words are
+checked for bounds, widths, overlap and completeness. Named constant parameter overrides
+create cached hygienic entities; sequential clocks propagate transitively. Recursion,
+clock-as-data, duplicate/unknown parameters or port connections, negative/out-of-range
+captured integers and signed packed constants reject explicitly. Specializations are
+appended to the first emitted file; all emitted files must be compiled.
+
+Packed ports/wires, concatenation, replication and whole packed views now accept up to
+**4096 bits**, including higher packed rank on ports/wires. Contextual fills avoid host
+integer overflow. Unsigned runtime size casts narrow or zero-extend explicitly. Sized
+numeric literals and constant casts remain limited to 60 bits; this is not arbitrary
+precision constant evaluation.
+
+The public [canonical gate](../../spade/test/README.md#full-canonical-nibble-and-instruction-memory)
+passes with real Spade 0.21.0 (pinned `423b451b`), Icarus 13.0, Yosys 0.66 and Verilator
+5.054. No container/image build was needed for this increment. Fresh final-tree logs:
+
+| Gate | Measured result | Log under `target/` |
+| --- | --- | --- |
+| OCaml public API | All seven suites | `spade-ocaml-final.log` |
+| Full canonical nibble | 16,438 comparisons for each of four parameter combinations, 65,752 total | `spade-canonical-final.log` |
+| Full canonical instruction memory | 30,454 comparisons, including 10,000 random cycles | `spade-canonical-final.log` |
+| Wide/process layer | 2,048 comparisons, real 4096-bit output | `spade-canonical-final.log` |
+| Packed connectivity/storage | 65,537 / 131,073 comparisons | `spade-connectivity-final.log` |
+| Packed views | 5,513 comparisons and byte-identical leaf regeneration | `spade-packed-views-final.log` |
+| Conditional generates | 1,025 comparisons per branch | `spade-generate-final.log` |
+| Prefix-output ALU | 4,096 exhaustive cases | `spade-alu-final.log` |
+| Leaf memories | 21 seeds/configurations, 330,000 random cycles plus directed checks | `spade-memory-final.log` |
+
+Nibble and instruction-memory comparisons use both native canonical RTL and independent
+public-interface scoreboards. The nibble is instantiated through a parameterized sequential
+parent; its authored RTL is unchanged. Tests cover pipeline old-state writeback, forwarding
+priority, register/Q state, ALU/source/writeback cases, resets, run stalls and shift links.
+Memory checks cover all eight banks, initial unknown words, known-address X writes,
+asynchronous cross-bank reads, holds and same-address writes. A wrong nibble default source
+is retranslated and recompiled; the gate catches it at comparison 121. Existing packed,
+generate and indexed-offset mutations are also still detected.
+
+Every new baseline passes warning-fatal authored-design Verilator lint, raw untouched
+Spade-output Icarus co-simulation, Yosys synthesis/`check -assert`, and Verilator `-Wall`
+on **Yosys-regenerated flattened bit-split netlists**. Only that lint netlist uses
+`rmports; clean -purge` to remove unused public inputs from disabled parameter branches;
+raw simulated HDL/interfaces are unchanged. Python compilation, Ruff format/lint and
+strict mypy also pass. RTL manifests live in each gate's retained scratch directory;
+`target/spade-hierarchy-sources.sha256` records final owned-source hashes.
+
+These are full nibble and full instruction-memory tests, **not CPU/brick equivalence**.
+Controls/indices stay known. Mux-based `always_comb`/`case` lowering does not establish
+SystemVerilog unknown-control, case-selector X/Z, or general single-bit Z equivalence.
+
 ### Current first lowering blockers
 
-Parsing is not full lowering. The public conditional-generate gate probes all five
-canonical targets with each target first and all other RTL files supplied. The current
-source recheck is recorded in
-[`spade-generate.log`](../../target/spade-blocker-20261215T011740Z/hdl/spade-generate.log),
-with the frozen input manifest in
-[`inputs.json`](../../target/spade-blocker-20261215T011740Z/inputs.json). Each target must
-return exactly exit 1, the expected stderr diagnostic, empty stdout and no Spade files.
-These are first reported blockers only, not proof of full target support. The older
-[`generate-final.log`](../../target/spade-conditional-gen-work/generate-final.log) remains
-historical evidence: the current host-output assignment moves the brick's first error
-before its child-parameter and composition blockers.
+`check_generate.py` and `check_packed_connectivity.py` now require successful nibble and
+instruction-memory translation. CPU probes use dependency-only source sets so unrelated
+modules cannot mask progress. Rejected translations still require exit 1, exact stderr,
+empty stdout and no partially emitted files.
 
-| Target | First reported lowering blocker | Evidence |
-| --- | --- | --- |
-| `pe_nibble` | `always_comb blocks are not supported yet` | `spade-generate.log` |
-| `pe_instruction_memory` | `indexed part selects are not supported yet` | `spade-generate.log` |
-| `protocol_emulator` | `a packed value wider than 60 bits is not supported yet` | `spade-generate.log` |
-| `pe_cpu32` | `parameter overrides on protocol_emulator are not supported yet` | `spade-generate.log` |
-| `br_brick` | `continuous packed word writes are not supported` | `spade-generate.log` |
+| Target | Current result |
+| --- | --- |
+| `pe_nibble` | Full translation, real compilation and public-port co-simulation pass |
+| `pe_instruction_memory` | Full eight-bank hierarchy translation/compilation/co-simulation pass |
+| `protocol_emulator` | `module protocol_emulator: the binary operator > is not supported yet` |
+| `pe_cpu32` | Same core `>` diagnostic after parameterized wrapper elaboration |
+| `br_brick` | `module br_brick: module RM_IHPSG13_1P_64x16_c2 is not in the sources` |
 
-The current [conditional-generate gate](../../spade/test/README.md#conditional-generates)
-also runs both branch defaults with real Spade and Icarus: **1,025 comparisons per
-branch** passed against native RTL and independent sequential expectations. Yosys
-and Verilator checks, eight precise public CLI rejection cases, the full transpiler
-suite, the **5,513-check** packed-view gate, the **4,096-case** ALU gate and **21**
-seeded memory runs (**330,000** random cycles plus directed checks) also passed.
-The selected-branch mutation was retranslated and recompiled, then rejected by the
-bench at comparison 2 as expected. Final leaf/packed logs are retained alongside the
-generate log as `spade-alu.log`, `spade-memory.log` and `spade-packed_views.log`.
-The logged Spade executable ran inside the repository's `protocol-emulator-dev:latest`
-image; its Dockerfile pins compiler revision `423b451b3ed90cd004b6ebd9aae045109c62087b`.
-These checks do not establish full CPU equivalence.
+Removing those first diagnostics is insufficient. Inspection of unchanged canonical
+`protocol_emulator.sv` identifies the next coherent layers:
 
-To reproduce the probes separately after a Dune build, adapting paths to a private workspace:
+- Runtime unsigned relational and arithmetic operators (`>`, `<=`, PC increment and DLY
+  subtraction), and dynamic packed-bit reads for `pins_in[jmp_pin]`/`pins_in[wait_pin]`.
+- Prefix-process bit/indexed-part writes, nested bounded procedural loops, and checked
+  compile-time shifts/conditions after unrolling. The current whole-value process layer
+  deliberately rejects these rather than treating partial writes as independent variables.
+- Nested/part-select view wiring (`regs[r][4*k+:4]`, `q[4*k+:4]`) and child output
+  part-select connections (`op_m[4*k+:4]`) with bit-level driver/dependency accounting.
+- Output-sensitive child scheduling or safe hierarchy flattening for prefix/carry/shift
+  networks: the current atomic instance depends on **all** inputs for **every** output.
+  Marking outputs as unconditional roots would hide real cycles and is not a valid fix.
+- Full controller/pipeline/memory co-simulation preserving nested nibble/tiny-CPU links,
+  the U cascade and shared fetch. No authored hierarchy has been flattened or rewritten here.
 
-```python
-import subprocess
-from pathlib import Path
-
-exe = str(
-    Path("target/dune-spade-gen/default/transpiler/bin/main.exe").resolve()
-)
-files = sorted(Path("systemverilog/rtl").glob("*.sv"))
-subprocess.run([exe, "parse", *map(str, files)], check=True)
-for name in (
-    "pe_nibble",
-    "pe_instruction_memory",
-    "protocol_emulator",
-    "pe_cpu32",
-    "br_brick",
-):
-    target = Path("systemverilog/rtl") / (name + ".sv")
-    output = Path("target/spade-probes") / name
-    output.mkdir(parents=True, exist_ok=True)
-    result = subprocess.run(
-        [
-            exe,
-            "spade",
-            str(output),
-            str(target),
-            *map(str, (path for path in files if path != target)),
-        ],
-        check=False,
-    )
-    assert result.returncode == 1
-```
-
-The initial-fatal AST change does not enable initial behavior in Spade. Both
-`Initial_fatal` and `Elaboration_task` remain explicit `System_item` values. Active
-items reach the existing driver rejection; loop bodies reject them too. Unknown initial
-forms fail in the shared parser, even in inactive branches. Only a supported guard in a
-constant-inactive branch is eliminated. The five public-API test executables cover these
-paths, including selected/else/explicit scopes, a generate loop, and initial assignment,
-block, delay and unknown-task rejection. No production visitor or rejection rule was
-weakened for the updated brick expectation.
-
-Removing the first error is insufficient: `lib/elab.ml` still rejects sequential child
-instances, general `always_comb`, indexed part selects, selects after a part select,
-continuous packed-word writes, procedural cases/loops, general generate loops and
-runtime operators beyond its small IR. Constant/trailing part selects supported above
-are no longer a blanket blocker. The existing Spade tests cover these semantic boundaries.
-CPU state, register arrays and prefix networks require several together; a brick additionally
-needs SRAM/eFPGA/eTPU composition. No full nibble/CPU/brick translation is claimed.
+A brick additionally needs the external SRAM macro contract/model plus the remaining
+SRAM-client/eFPGA/eTPU semantics and composition checks; no functional stub was inserted.
+Dynamic indexed starts, selects after a part select, continuous unpacked-array writes,
+partial/nested procedural writes and `always_ff` cases/loops remain explicit errors.
+Active initial fatal/elaboration tasks also still reject, including inside generate loops;
+unknown initial forms fail parsing even in inactive branches. Only supported constant-dead
+guards are eliminated.
 
 ## Arty target-brick synthesis and hardware: retained evidence only
 

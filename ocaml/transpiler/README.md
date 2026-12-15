@@ -53,38 +53,87 @@ lowering errors are written to stderr and return a nonzero status.
 
 ## Spade packed views
 
-The Spade backend accepts up to two zero-based, descending packed dimensions on
-ports and wire aliases, with a maximum flattened width of 60 bits. Internal packed
+The Spade backend accepts zero-based, descending packed dimensions on
+ports and wire aliases, with a maximum flattened width of **4096 bits**. Internal packed
 register arrays retain word-array storage: reading the whole packed value concatenates
 words from the highest index down to index zero, matching SystemVerilog bit order.
 Larger register arrays remain usable through word reads without a whole-value view.
 True unpacked arrays still cannot be read as aggregate integers.
 
 Constant packed word/bit selects and trailing constant part selects are supported,
-including `words[address][3:1]` after an existing supported array read. Truncated slices
+including `words[address][3:1]` after an existing supported array read. Indexed part-select
+reads (`+:` and `-:`) also work when both the start and width are constant. They select
+elements of the remaining packed dimension, with the same bounds and bit order as
+ordinary part selects; runtime starts and widths remain rejected. Truncated slices
 carry explicit Spade result types, including inside concatenations, comparisons and
 replications. Scalar rank is distinct from an explicit `[0:0]` vector: scalar selects
 are rejected, while one-bit vector selects remain supported. Select widths, bounds and
-driver dependencies remain checked. Signed types, nonzero/ascending ranges,
-more than two packed dimensions, dynamic selects of flattened packed values, indexed
-part selects, selects after a part select, and continuous packed-word writes remain
-explicitly rejected. Boolean lowering retains its existing four-state limitations;
-this increment does not establish unknown-control or one-bit Z equivalence.
+driver dependencies remain checked.
 
-The canonical `pe_nibble` probe now specializes its conditional generates and stops at
-`always_comb blocks are not supported yet`. This is not a full nibble translation:
-general generate loops, combinational cases and packed-word writes still need lowering. The [packed-view gate](../../spade/test/README.md#packed-nibble-views)
-compiles a bounded projection using unchanged canonical declarations and shift wiring,
-compares it with native RTL and the real nibble's public register view, and checks
-existing leaf regeneration and a reversed-word-order mutation.
+Continuous writes to constant outer words of packed ports, wire nets and internal
+two-dimensional packed storage arrays are supported. Each word has a checked, independent driver; the whole value concatenates
+highest-index words first. Reads of sibling words retain element-level dependencies,
+so acyclic forwarding is accepted and real cycles are rejected. Every word must be
+driven exactly once, with no simultaneous whole-value driver. Single-word packed
+vectors work too. Standalone RHS fill literals `'0` and `'1` are sized to the checked
+target (also for register assignments and instance inputs). Fills also obtain checked
+widths from conditional branches, bitwise operands and comparison peers. Wide all-ones
+values use typed complement rather than a host integer. Explicit sized numeric literals
+and constant casts remain limited to 60 bits; wide ports, fills, concatenations,
+replications, reductions and unsigned runtime size casts do not have that restriction.
+Size casts inherit their operand's signedness in SystemVerilog: widening signed
+intermediates (including nested constant casts and signed conditional/bitwise results)
+is explicitly rejected, not zero-extended. Narrowing casts do not establish general
+signed-expression support.
+
+Signed types, nonzero/ascending ranges, dynamic selects of flattened packed values,
+selects after a part select, part-select writes, nested word/bit writes and continuous
+unpacked-array writes remain explicitly rejected. Internal storage supports two packed
+dimensions; ports and wires can have higher rank. Child outputs can drive constant
+outer packed words or bits, with the same bounds, completeness and driver checks.
+Boolean lowering retains its existing four-state limitations; this increment does not establish unknown-control or one-bit Z
+equivalence. The [packed-connectivity gate](../../spade/test/README.md#constant-packed-connectivity)
+checks the supported increment against native RTL and independent expectations.
+
+The full canonical **`pe_nibble` and `pe_instruction_memory` now translate and compile**.
+The [canonical gate](../../spade/test/README.md#full-canonical-nibble-and-instruction-memory)
+co-simulates all four nibble parameter combinations through a sequential parent instance,
+and all eight instruction banks, against native RTL and independent public-port scoreboards.
+It also compiles/co-simulates the 4096-bit boundary. The older
+[packed-view gate](../../spade/test/README.md#packed-nibble-views) remains a separate
+projection regression; its leaf checks are not CPU equivalence.
+
+## Spade combinational processes and hierarchy
+
+`always_comb` accepts blocking assignments to whole scalar/vector variables, nested
+blocks without declarations, one-bit `if` conditions, and ordinary constant-label
+`case` statements (including comma labels and defaults). Source-order substitution
+preserves read-after-write behavior. Every target must be definitely assigned on every
+path, and reads before definite assignment, duplicate case labels/defaults, latches,
+nonblocking/partial/array writes, local declarations, tasks and procedural loops reject.
+Separate processes still participate in the global driver and cycle checks.
+Mux-based control lowering is checked with known selectors, not general four-state
+`if`/`case` equivalence.
+
+Named child parameter overrides are evaluated in the parent's constant scope and
+captured in cached, hygienically named entities. Duplicate/unknown/runtime/negative or
+out-of-range overrides reject. At most 1024 variants are allowed. Selected child clocks
+propagate through sequential hierarchy, must connect to plain one-bit input clocks,
+and cannot be used as data. Recursive hierarchy and multiple clocks reject. Specialized
+entities are appended to the first emitted source, so compile **all emitted files**.
+Authored default modules must also be lowerable. Instance scheduling remains conservative:
+each output depends on all inputs; feedback between otherwise independent child outputs
+can therefore require output-sensitive scheduling or flattening before CPU composition.
 
 ## Spade conditional generates
 
 Constant `if`/`else` generate branches and explicit generate blocks specialize to the
 selected scope. Local declarations can shadow parent names; sibling locals and register
 drivers stay distinct. Parameters and local parameters capture their defining scope.
-Only selected branches contribute drivers and clocks. The existing bounded clocked
-`for` subset may occur inside them; general generate loops remain unsupported.
+Only selected branches contribute drivers and clocks. Generate `for` loops accept
+constant nonnegative start/stop bounds, `<`, a unit increment, and at most 1024 ascending
+iterations. Each iteration has a separate lexical scope and constant genvar; declarations,
+assignments, processes, child instances and nested selected generates work inside it.
 
 Conditions accept a checked subset of known nonnegative constants: logical negation,
 positive literals, parameters, comparisons, logical/bitwise binary operators, checked
@@ -92,14 +141,20 @@ positive literals, parameters, comparisons, logical/bitwise binary operators, ch
 that overflows, wraps, divides by zero, or requires unsupported signed, X/Z or
 context-dependent semantics is rejected. Constant division and remainder are also
 available in ordinary dimension expressions for nonnegative operands. Parameter
-overrides and hierarchical references to generated scopes are not supported. Generate
-label collisions are checked conservatively, including labels of inactive alternatives.
+overrides use this same checked constant subset, retaining declaration checks through
+lexical scopes, captured aliases and package constants. Ordinary binary constant
+folding uses the checked table too; a signed `int` initialized above `2147483647`
+cannot become an unsigned comparison operand. Hierarchical references to generated
+scopes are not supported. Generate label collisions are checked conservatively,
+including labels of inactive alternatives.
 
 [The conditional-generate gate](../../spade/test/README.md#conditional-generates)
 checks both choices through the public CLI and real Spade, with native RTL and independent
 sequential expectations; it is not a full CPU or brick equivalence test. The current
-`br_brick` probe stops at `continuous packed word writes are not supported`; this precedes
-its child-parameter and composition blockers.
+CPU dependency-closure probes stop in `protocol_emulator` at unsupported runtime `>`.
+The full brick probe first encounters the unavailable `RM_IHPSG13_1P_64x16_c2` external
+module. These are first diagnostics, not a complete list of missing CPU/brick semantics;
+see [the precise remaining layers](VALIDATION.md#current-first-lowering-blockers).
 
 The shared parser accepts only the single-statement `initial $fatal(...)` form for the
 Veryl diagnostic path. Spade still rejects an active initial fatal or elaboration task,

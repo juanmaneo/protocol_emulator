@@ -177,14 +177,14 @@ let () =
        "module bad(input logic [0:3][3:0] d, output logic q); assign q=d[0][0]; endmodule",
        "packed ranges must end at bit 0");
       ("oversize packed port",
-       "module bad(input logic [7:0][15:0] d, output logic q); assign q=d[0][0]; endmodule",
-       "packed value wider than 60 bits");
+       "module bad(input logic [256:0][15:0] d, output logic q); assign q=d[0][0]; endmodule",
+       "packed value wider than 4096 bits");
       ("oversize packed view",
-       "module bad(input logic clk, input logic [15:0] d, output logic [15:0] q); logic [7:0][15:0] cells; always_ff @(posedge clk) cells[0]<=d; assign q=cells; endmodule",
-       "packed value wider than 60 bits");
-      ("third packed dimension",
-       "module bad(input logic [1:0][1:0][3:0] d, output logic q); assign q=d[0][0][0]; endmodule",
-       "more than two packed dimensions");
+       "module bad(input logic clk, input logic [15:0] d, output logic [15:0] q); logic [256:0][15:0] cells; always_ff @(posedge clk) cells[0]<=d; assign q=cells; endmodule",
+       "packed value wider than 4096 bits");
+      ("oversize third packed dimension",
+       "module bad(input logic [16:0][16:0][15:0] d, output logic q); assign q=d[0][0][0]; endmodule",
+       "packed value wider than 4096 bits");
       ("packed count dimension",
        "module bad(input logic [2][3:0] d, output logic q); assign q=d[0][0]; endmodule",
        "unpacked dimension cannot be part of a packed type");
@@ -227,12 +227,12 @@ let () =
       ("runtime part bound",
        "module bad(input logic [3:0] d, input logic [1:0] i, output logic [2:0] q); assign q=d[i:0]; endmodule",
        "i is not a constant");
-      ("indexed part select remains unsupported",
-       "module bad(input logic [3:0] d, output logic [1:0] q); assign q=d[0+:2]; endmodule",
-       "indexed part selects are not supported");
-      ("packed word writes remain unsupported",
+      ("dynamic indexed part select remains unsupported",
+       "module bad(input logic [3:0] d, input logic i, output logic [1:0] q); assign q=d[i+:2]; endmodule",
+       "dynamic indexed part selects are not supported");
+      ("packed word write widths remain checked",
        "module bad(input logic d, output logic [1:0][3:0] q); assign q[0]=d; assign q[1]=d; endmodule",
-       "continuous packed word writes are not supported");
+       "word 0 of q needs a 4-bit value");
       ("signed packed type",
        "module bad(input logic signed [1:0][3:0] d, output logic [7:0] q); assign q=d; endmodule",
        "signed types are not supported");

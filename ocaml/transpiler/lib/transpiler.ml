@@ -50,17 +50,22 @@ let to_spade (sources : (string * string) list) : ((string * string) list, strin
   | Ok files -> (
       try
         let context = Elab.context (List.concat_map snd files) in
-        Ok
-          (List.filter_map
-             (fun (file, units) ->
-               match modules_of units with
-               | [] -> None
-               | modules ->
-                   Some
-                     ( file ^ ".spade",
-                       String.concat "\n"
-                         (List.map
-                            (fun m -> Emit_spade.module_text (Elab.module_ir context m))
-                            modules) ))
-             files)
+        let outputs = List.filter_map
+          (fun (file, units) -> match modules_of units with
+            | [] -> None
+            | modules -> Some (file ^ ".spade", String.concat "\n"
+                (List.map (fun m -> Emit_spade.module_text (Elab.module_ir context m)) modules))) files in
+        let rec specialized accumulated =
+          match !(context.Elab.pending_modules) with
+          | [] -> List.rev accumulated
+          | definitions ->
+              context.Elab.pending_modules := [];
+              let texts = List.map (fun m -> Emit_spade.module_text (Elab.module_ir context m))
+                (List.rev definitions) in
+              specialized (List.rev_append texts accumulated) in
+        let extra = specialized [] in
+        Ok (match outputs with
+          | [] -> []
+          | (file, text) :: rest ->
+              (file, String.concat "\n" (text :: extra)) :: rest)
       with Elab.Error message -> Error message)
