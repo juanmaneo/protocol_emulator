@@ -1,0 +1,64 @@
+# Assembled from examples/usb_fs_capture.asm by `cargo xtask examples`. Do not edit.
+C003  # ldi r0, 3
+2840  # sub za, nop, r0, r0
+3800  # sbc za, q, r0, r0
+C400  # ldi r2, 0
+C280  # ldi r1, 0x80
+9200  # out r1
+B800  # wait high, 0
+B900  # wait high, 1
+D002  # dly 2
+A200  # in r1
+4281  # and ab, ram, r0, r1
+5912  # or za, shl, r2, r2
+530A  # or ab, shl, r1, r2
+5440  # or zq, nop, r0, r0
+8409  # jnz chunk0
+C600  # ldi r3, 0
+3800  # sbc za, q, r0, r0
+A200  # in r1
+4281  # and ab, ram, r0, r1
+591B  # or za, shl, r3, r3
+530B  # or ab, shl, r1, r3
+5440  # or zq, nop, r0, r0
+8411  # jnz chunk1
+C800  # ldi r4, 0
+3800  # sbc za, q, r0, r0
+A200  # in r1
+4281  # and ab, ram, r0, r1
+5924  # or za, shl, r4, r4
+530C  # or ab, shl, r1, r4
+5440  # or zq, nop, r0, r0
+8419  # jnz chunk2
+CA00  # ldi r5, 0
+3800  # sbc za, q, r0, r0
+A200  # in r1
+4281  # and ab, ram, r0, r1
+592D  # or za, shl, r5, r5
+530D  # or ab, shl, r1, r5
+5440  # or zq, nop, r0, r0
+8421  # jnz chunk3
+CC00  # ldi r6, 0
+3800  # sbc za, q, r0, r0
+A200  # in r1
+4281  # and ab, ram, r0, r1
+5936  # or za, shl, r6, r6
+530E  # or ab, shl, r1, r6
+5440  # or zq, nop, r0, r0
+8429  # jnz chunk4
+CE00  # ldi r7, 0
+3800  # sbc za, q, r0, r0
+A200  # in r1
+4281  # and ab, ram, r0, r1
+593F  # or za, shl, r7, r7
+530F  # or ab, shl, r1, r7
+5440  # or zq, nop, r0, r0
+8431  # jnz chunk5
+FA00  # st r2, 0
+FB01  # st r3, 1
+FC02  # st r4, 2
+FD03  # st r5, 3
+FE04  # st r6, 4
+FF05  # st r7, 5
+F806  # st r0, 6
+803E  # jmp hold

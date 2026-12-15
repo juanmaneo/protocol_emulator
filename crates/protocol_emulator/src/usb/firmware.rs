@@ -2,12 +2,19 @@
 // SPDX-License-Identifier: Apache-2.0
 //! Compiles USB Low-Speed and Full-Speed packets into timed CPU programs.
 //!
-//! The unrolled packet compilers and bounded handshake receiver target the 8-bit CPU. For runtime
-//! packet selection on the 32-bit Brick with stalling shared SRAM, use
-//! [`compile_full_speed_transmitter`] with [`FullSpeedTxBuffer`].
+//! The unrolled packet compilers and bounded handshake receiver target the 8-bit CPU. For the
+//! 32-bit Brick with stalling shared SRAM, [`compile_full_speed_receiver`] captures raw input pins
+//! and [`compile_full_speed_transmitter`] sends a host-prepared [`FullSpeedTxBuffer`].
 
+mod capture;
 mod staged_tx;
 
+pub use capture::{
+    FULL_SPEED_RX_ARMED_PIN, FULL_SPEED_RX_ASSEMBLY, FULL_SPEED_RX_CAPTURE_SLOTS,
+    FULL_SPEED_RX_COMPLETE, FULL_SPEED_RX_SLOTS_PER_WORD, FULL_SPEED_RX_STATUS_ADDRESS,
+    FULL_SPEED_RX_WORDS, compile_full_speed_receiver, decode_full_speed_rx_capture,
+    unpack_full_speed_rx_capture,
+};
 pub use staged_tx::{
     FULL_SPEED_TX_BUSY, FULL_SPEED_TX_COMPLETE, FULL_SPEED_TX_MAX_BIT_SLOTS, FULL_SPEED_TX_READY,
     FULL_SPEED_TX_REQUEST_PIN, FULL_SPEED_TX_STATUS_ADDRESS, FULL_SPEED_TX_WORDS,
@@ -35,6 +42,9 @@ pub enum FirmwareReceiveError {
     /// D+ and D− were both high (SE1), which is not a valid packet state.
     #[error("invalid USB differential pins {pins:#04x} at capture slot {index}")]
     InvalidLineState { index: usize, pins: u8 },
+    /// The bounded capture ended before a complete SE0/SE0/J EOP was available.
+    #[error("no complete USB EOP within the {capacity}-slot capture window")]
+    CaptureWindowExceeded { capacity: usize },
     /// The captured packet failed framing, PID, stuffing, length or CRC validation.
     #[error(transparent)]
     Packet(#[from] PacketError),

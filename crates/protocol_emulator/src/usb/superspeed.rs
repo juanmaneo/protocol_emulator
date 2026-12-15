@@ -1,8 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 //! USB 3.2 Gen 1 coding, training handshakes, framing and link-command codecs.
-//! Gen 2 and USB4 Gen 4 coding primitives are provided in submodules. This is not a complete
-//! link implementation: LTSSM transitions, SKP scheduling and the electrical PHY remain external.
+//! Gen 2 and USB4 Gen 4 coding primitives are provided in submodules. A bounded downstream
+//! Polling model is available, but the complete LTSSM, SKP scheduling and PHY remain external.
 
 #[path = "superspeed_tables.rs"]
 mod tables;
@@ -21,6 +21,8 @@ pub mod idle;
 pub mod link_commands;
 /// Gen 1 ordered-set layouts and single-lane receive-side training handshake detection.
 pub mod ordered_sets;
+/// Bounded downstream SuperSpeed Gen 1x1 Polling transitions, handshakes and timeouts.
+pub mod polling;
 
 /// Names the running disparity before the next 8b/10b symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
