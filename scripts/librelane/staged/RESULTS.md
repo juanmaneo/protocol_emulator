@@ -1,6 +1,956 @@
-# Physical audit — 2026-12-14
+# Physical audit — 2026-12-15
 
-## Latest diagnostic: geometric recovery is not placement acceptance
+## Final-review host-enabled wrapper — accepted production synthesis y and linked views z
+
+**Fresh production synthesis and both enabled Yosys checkers pass for the
+final-review generate-host/reset-gated RTL fingerprints below. Three-corner
+linked library/port/logical-global-power audits pass. No STA or physical stage
+is qualified.** v/x below apply only to their earlier recorded source, not
+this final revision; accepted m CTS and helper diagnostics describe still
+older RTL and remain separate diagnostic/physical evidence.
+
+### Exact final-source revision and immutable inputs
+
+New immutable evidence roots:
+
+- **`target/physical-audit/current-host-y-20261215/`** — freshly materialized
+  sources/PDK/config, production synthesis/checkers, host checks and receipt.
+- **`target/physical-audit/current-host-z-20261215/`** — three-corner linked-only
+  audit using **y's new netlist**, not v's netlist or any old flow state.
+
+The source revision includes `br_brick`'s generate-time host mux and
+`HOST_WIDTHS_VALID` fatal guard, plus TT `imem_we` gated by global `rst_n`.
+No source logic was edited by this physical rerun. The manifest's **17 RTL
+sources** were read fresh through their canonical aliases; y retains **32
+source/config/rule/test records** (including both changed canonical RTL paths)
+and **1,717 PDK files**, **1,749 verified records** in total. PDK pin remains
+**`e73adb4045731ddec21634146d536380057f6a26`**. The only RTL differences from
+v are the two files below; `y/source-revision-diff.patch` retains their exact
+frozen v→y diff. Source identity is the recorded bytes, not Git HEAD alone.
+
+| Canonical source (manifest alias) | Final-review SHA-256 |
+| --- | --- |
+| `systemverilog/rtl/br_brick.sv` (`tiny_tapeout/src/br_brick.sv`) | `1b81c89fe875a73c1c4cd6635b3d075bf2be14a6df57ee0e00289f7014edf088` |
+| `systemverilog/tiny_tapeout/tt_um_protocol_emulator.sv` (`tiny_tapeout/src/tt_um_protocol_emulator.sv`) | `c2e0432413a035a71711ba25d3b1890cd65a00f2d2c2df2ae1dca1f54789d881` |
+| Current `tiny_tapeout/info.yaml`, read only | `61dccbe7bf37cfdbd24e760e08c451fe1d5e3ab27421cfb3f99f045fe3581118` |
+| Canonical `tiny_tapeout/src/config.json`, unchanged | `7d75b82021768e1a3e6c279b0277a33e87d1476edaba269995d8b23af302256f` |
+| y derived config, unchanged from v | `f77a39fd44502ebd6601c9592f8c40417510bb9073c8a32716f127356ce57d75` |
+| y `input-manifest.json` | `dc52e19eaa8d0f9bfddb755c8f66782dc06acc4ce6f2b8e4cafec558c2ae1609` |
+
+`src/config.json` still resolves to `tiny_tapeout/src/config.json`.
+The canonical, derived **and resolved** configs match v; all PDK bytes and
+production tool fingerprints match. **98** retained LibreLane Python runtime
+files compare identical to v, including the synthesis metric and checkers.
+Both `ERROR_ON_UNMAPPED_CELLS` and `ERROR_ON_SYNTH_CHECKS` stay **true**;
+`ERROR_ON_PDN_VIOLATIONS` and all other production power guards are unchanged.
+No diagnostic binary or checker patch is used.
+
+The **10.4 ns** clock, **0.25 ns** uncertainty, **0.05 ns** setup margin,
+**0.1/0.05 ns** PL/GRT hold margins, **500/100 µm original-input displacement**,
+**85%** capacity policy, fanout **8**, **1724.16 × 710.64 µm** fixed die,
+SRAM **(60.48, 80.64) µm / N** origin, **10 µm** halo, all views/supplies and
+PDN geometry are unchanged. No helper relocation, displacement rebasing,
+timing exception, pre-DPL freeze or physical optimization was performed.
+
+### Accepted production synthesis and linked-only results
+
+Production Classic executes only stages **01–08**, stopping at
+**`Checker.YosysSynthChecks`**, with both actual production checkers passing.
+Subsequent Classic “80/80 / Flow complete” progress represents **skipped
+stages**, not physical completion. `y/result/synthesis-acceptance.json` records:
+
+| Production metric | Final-review y |
+| --- | ---: |
+| Instances | **20,410** |
+| Reported synthesis cell area | **316,647.9918 µm²** |
+| `design__instance_unmapped__count` | **0** |
+| `synthesis__check_error__count` | **0** |
+| Lint errors / timing constructs / warnings / inferred latches | **0 / 0 / 0 / 0** |
+
+SRAM area remains unknown in the synthesis statistic: the reported area is
+**not macro-inclusive physical occupancy**. The independent flat census
+checks expected logical wrapper ports and exactly one
+**`brick.data_sram.u_macro`**. Synthesis acceptance is not formal equivalence
+or timing qualification. y only prepares the linked-driver Tcl; unlike the
+old v audit, it does not execute a no-Liberty OpenROAD link.
+
+z loads exact LEF/Liberty views and y's newly synthesized netlist with the
+installed production global-connections implementation, canonical literal
+supply hooks and public `pe_regions::members`. All three configured corners
+pass independently with **exit 0 / 0 warnings**:
+
+- `nom_fast_1p32V_m40C` — unchanged configured SRAM **m55C** file.
+- `nom_slow_1p08V_125C`.
+- `nom_typ_1p20V_25C`.
+
+Each checks **49 used Liberty master definitions**, the exact single SRAM,
+**43 SRAM signal-bit pins + 3 exact bus headers**, **11,239 CPU cells /
+187,449.29280000448 µm²**, and **40,821 PG terminals / 0 bad**.
+VDD! and VDDARRAY! connect to VPWR; VSS! connects to VGND. The literal
+wrapper-prefixed CPU and exact dotted macro selectors remain unchanged.
+Nine Liberty hashes and exact synthesis receipt/netlist references are in
+`z/input-manifest.json`; measurements and commands are in
+`z/result/corner-results.json`, with per-corner `tool.log` and
+`linked-inventory.tcl-list` files.
+
+**These are linked-view and logical global-power audits only.** No floorplan,
+rows, macro placement, PDN grid/physical connectivity/PSM, standard-cell
+placement, STA, CTS, routing or signoff was run. Full staged-U ownership,
+helper lifecycle, capacity and fresh physical-power integration for this
+wrapper remains absent. Its legacy CPU fence is not a substitute; stop
+physical advancement until that contract is integrated and qualified.
+
+### Actual launches, production pins and final verification
+
+Both jobs ran **detached/offline**, user **1001:1002**, with read-only sourced
+snapshots and separate writable `target/` run/evidence/temp mounts. y uses
+**4 CPUs / 8 GiB**, swap **8 GiB**, pids **512**; z uses **2 CPUs / 4 GiB**,
+swap **4 GiB**, pids **256**. There is **no internal or overarching job
+timeout**; final states were polled separately. Complete Docker argv is in
+each `launch.json`; `launch-result.json` and `final-inspect.json` retain launch
+and final exit/resource/mount evidence. Both launch directly, without the old
+v mountpoint recovery or w audit-fixture failure.
+
+| Run | Final UTC interval, 2026-12-15 | Exit / OOM | Container ID |
+| --- | --- | --- | --- |
+| y | `01:21:52.314573932`–`01:22:14.594725226` | **0 / false** | `eaba6e864b432e38556c3982b527bcd94f1652b4befc444d81faef4b5960621d` |
+| z | `01:22:28.416097749`–`01:22:33.448255811` | **0 / false** | `14b8387fc59de66b6999d62b3f1d70d1f8dc46c2b61d8b82e314616938f28f19` |
+
+Executed commands (completed immutable roots, **do not rerun these launchers
+against the same directories**):
+
+```sh
+python3 -B target/physical-audit/current-host-y-20261215/prepare-current.py > target/physical-audit/current-host-y-20261215/preparation.log 2>&1
+python3 -B target/physical-audit/current-host-y-20261215/launch.py
+python3 -B target/physical-audit/current-host-y-20261215/validate-current.py
+docker inspect physical-current-host-y-20261215
+python3 -B target/physical-audit/current-host-z-20261215/launch.py
+docker inspect physical-current-host-z-20261215
+python3 -B target/physical-audit/current-host-y-20261215/finish-evidence.py
+```
+
+Production image remains
+**`sha256:c575cd541f3b19f736adb2002f0ebd71e40d7655d2ecb0ca21f8975b6dad90e3`**;
+LibreLane **3.1.0.dev8**, Python **3.13.13**, Yosys **0.70 /
+`28ba3cb926fe376fa05ebfc1b921747d011d4557`**, OpenROAD **26Q4**, OpenSTA
+**3.1.0**, Verilator **5.054**. Exact installed runtime and actual Yosys/OpenROAD
+ELFs are retained in y; no diagnostic tool pin is promoted.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Production Yosys ELF | `58334195035f36a46ed09275a901e7f0f3cece56e05a70b8a22de6fdb222b575` |
+| Production OpenROAD ELF | `5ffd51bffc66d4f12b78f92ffeef47ba2685e2d0ae0120d9012645f9d3165435` |
+| y accepted netlist | `a412cf14d2816beb5dc166cb2074b3013dba04e43767c7c3128aad305dd7a67f` |
+| y `result/synthesis-acceptance.json` | `27d7be5c5b53355cca9d95ad5c4b765a5a37a591ee2b519064db9d468943c781` |
+| y `result/resolved-config.json` | `36b8be64818fbf0f922af25665fe17adf203e5cf17c5195e1da3179348a99b12` |
+| y `result/tool-manifest.json` | `465105810cd552b84280ebba220a917a4d16d8be416145d74f39138d39beec3d` |
+| y `result/run.log` | `79ba55ddcb7cc6f01e9fd1aaf3fb679e6d9f34765fb8c3a4be757296e012999e` |
+| y synthesis `reports/stat.json` | `815029785a6a7e456725f5f88c9cc2c21204d76374c73238eeafcc2e5fba32d0` |
+| z `input-manifest.json` | `48d9940fa18d234edfddd7600800671caddfb2cbd7de53b9bcce6bf99c4b9e2f` |
+| z `result/corner-results.json` | `59d3b16006b29807158310fc8c09633eef1c496260c9de74fd61b92ffb70b38b` |
+| y combined `final-evidence.json` | `fd8caadd4dc39167c1b3a6bd4b58b0fb06ef92c7e6e810cc307ef3f3feccdce8` |
+
+The combined receipt hashes **511** exact evidence/runtime/run/binary files.
+`y/snapshot-verification-final.json` verifies all **1,749** new inputs, derived
+config, y/z payloads and live source with **zero mismatches**; it also verifies
+v's frozen inputs and combined receipt remain untouched.
+`y/qualification-summary.json` records accepted scope, exact source revisions,
+container results, unchanged guards and outstanding physical blocker.
+
+Scoped host checks were rerun: `py_compile`, Ruff format/check (`--no-cache`),
+strict mypy, **62 wrapper tests**, **129 staged tests (116 pass / 13 optional
+integrations skipped)** and scoped `git diff --check` all exit **0**. Exact
+argv/environment/executable fingerprints/logs are retained in
+`y/validation-commands.json`; host Python **3.14.10**, Ruff **0.17.5**, mypy
+**2.4.0**. Optional `STAGED_*` integrations are unset; caches/temp stay under
+y's `work/`. Documentation-only final review is retained separately in
+`y/final-owned-review.json`, without rewriting completed run evidence.
+
+This rerun edits only these owned staged docs outside `target/`. No RTL,
+physical config, manifest/info, root docs/global STATUS, staging or commits
+were changed. The coordinator's separately reported functional/Veryl gates
+are not substituted for these newly executed production checks.
+
+## Current host-enabled wrapper — accepted production synthesis v and linked views x
+
+**Historical pre-final-review source only: v synthesis and x three-corner
+linked audits do not qualify the later generate-host/reset-gated RTL.** The
+acceptance below applies only to its recorded source hashes. No final-tree
+acceptance is inferred from v/x. No STA, floorplan, physical PDN, placement,
+CTS, route or signoff stage was qualified. Full staged-U/ownership/helper/capacity integration for this wrapper
+is still absent; its legacy CPU fence is not a substitute. Accepted m CTS and
+all helper diagnostics below remain results for an older frozen RTL revision,
+not qualification of this host-enabled wrapper.
+
+### Coherent root correction, not a checker workaround
+
+The u rejection below counted a **defined retained `$paramod` module** as an
+unmapped cell under `SYNTH_HIERARCHY_MODE: "keep"`. The canonical alias
+`src/config.json` resolves to `tiny_tapeout/src/config.json`. It now uses the
+pinned runtime's supported **`deferred_flatten`**, optimizing hierarchically
+before flattening. Both `ERROR_ON_UNMAPPED_CELLS` and `ERROR_ON_SYNTH_CHECKS`
+are explicitly **true**, preserving their enabled defaults. No production
+metric, checker or tool source is patched: `v/production-runtime-comparison.json`
+compares **98 Python runtime files** from u and v with identical SHA-256s.
+
+This is not a one-key change. The corresponding physical contract now uses:
+
+- Source hierarchy **`brick/data_sram/u_macro`**, but exact post-flatten
+  instance **`brick.data_sram.u_macro`**, with exactly one unchanged SRAM master.
+- Literal anchored global hooks
+  **`^brick[.]data_sram[.]u_macro$ VPWR VGND VDD! VSS!`** and
+  **`^brick[.]data_sram[.]u_macro$ VPWR VGND VDDARRAY! VSS!`**.
+- Literal wrapper-prefixed CPU selection **`^brick[.]cpu[.]`** in
+  `tiny_tapeout/src/pdn_region_helpers.tcl`. The production
+  `pdn_regions.tcl` entrypoint validates inventory before sourcing the default
+  PDN grid, then creates the CPU fence. Missing/extra/wrong-path/wrong-master/
+  soft macros, empty CPU selection, missing rows and CPU-region overflow
+  **fail closed**, rather than silently omitting the fence. The existing
+  **0.6** utilization, **2.0** aspect, site snapping and **95%** fit policy
+  are retained. These are legacy CPU hooks, not full staged-U hooks.
+
+The only canonical behavioral-key differences from u are hierarchy mode,
+explicit enabled checker defaults, macro instance spelling and the two exact
+supply selectors. All macro view bytes, **(60.48, 80.64) µm / N** placement
+contract, **236.8 × 64.36 µm** LEF size, **10 µm** halo, **1724.16 × 710.64 µm**
+fixed die, **500/100 µm original-input displacement**, **10.4 ns** period,
+**0.25 ns** uncertainty, **0.05 ns** setup margin, **0.1/0.05 ns** PL/GRT hold
+margins, **85%** capacity policy, fanout **8**, PDN geometry and all power guards
+are unchanged. No helper moved, no displacement baseline changed, no new
+pre-DPL input was frozen, and no old snapshot was modified. Existing disabled
+KLayout switches remain disabled checks, not signoff passes.
+
+### New sourced input and actual production synthesis
+
+Evidence roots (all relative to `target/physical-audit/`):
+
+- **`current-host-v-20261215/`**: fresh production synthesis, first linked
+  inventory/global-power audit, host validation and final combined receipt.
+- **`current-host-w-20261215/`**: rejected extra-audit fixture; retained intact.
+- **`current-host-x-20261215/`**: corrected three-corner linked-only view audit.
+
+v newly materializes the current manifest's **17 host-enabled RTL sources**,
+**30 source/config/rule/test records** and **1,717 PDK files**: **1,747** verified
+inputs, PDK pin **`e73adb4045731ddec21634146d536380057f6a26`**. It does not
+reuse an old netlist or flow state. RTL bytes are identical to u; v differs in
+the coherent physical contract above. The final verifier rechecks both u/v
+frozen snapshots and derived configs, all v/w/x payloads, and then-live v source
+records with **zero snapshot/payload/live-v mismatches at that time**. The later
+final-review RTL differs as recorded in y above. Git HEAD alone is not
+the source identity of this concurrent working tree.
+
+Installed production Classic is deliberately stopped at
+**`Checker.YosysSynthChecks`**. Only stages **01–08** execute; the later
+“80/80 / Flow complete” display means subsequent stages were **skipped**, not
+physical completion. `v/result/synthesis-acceptance.json` records the scope and
+actual production checker results:
+
+| Production metric | v result |
+| --- | ---: |
+| Leaf instances | **20,483** |
+| Reported synthesis cell area | **317,862.4302 µm²** |
+| `design__instance_unmapped__count` | **0** |
+| `synthesis__check_error__count` | **0** |
+| Lint errors / timing constructs / warnings / inferred latches | **0 / 0 / 0 / 0** |
+
+The SRAM area remains unknown in this synthesis statistic; this is **not
+macro-inclusive physical occupancy**. The independent flat census finds the
+exact single dotted SRAM and expected wrapper ports, but does not replace the
+production checkers. Acceptance is **synthesis only**, not formal equivalence
+or timing closure.
+
+Exact generated command/config/extra JSON, netlists (including the intermediate
+hierarchical netlist), states, logs and reports are retained under
+`v/work/runs/current-host-v-20261215/06-yosys-synthesis/`, followed by
+`07-checker-yosysunmappedcells/` and `08-checker-yosyssynthchecks/`.
+`v/result/runtime-package/librelane/`, `openroad-elf`, `yosys-elf`,
+`resolved-config.json` and `tool-manifest.json` retain actual runtime evidence.
+
+### Linked-only macro/view/global-power validation
+
+The v linked audit loads the accepted netlist/LEFs and actual installed
+`set_global_connections.tcl`, canonical supply selectors and public
+`pe_regions::members`. It finds exactly **`brick.data_sram.u_macro`**, selects
+**11,315 CPU cells / 188,690.34240000419 µm²**, and checks **40,967 PG
+terminals**, **0 bad**. VDD! and VDDARRAY! connect to VPWR; VSS! to VGND.
+Because that first audit deliberately did **not** load Liberty, its **48
+`ORD-2011` missing-Liberty warnings are retained**, not hidden or interpreted
+as timing acceptance.
+
+w loads the fast-corner libraries with no warnings, and passes inventory and
+logical PG checks, then **fails its custom port assertion**: OpenSTA returns
+three bus-header objects in addition to expanded bit pins. This is a rejected
+audit-fixture error, not a demonstrated target pin mismatch. A new x payload
+corrects the expectation by requiring **both exact bus-header and expanded
+bit-pin sets**, not by skipping unknown pins or weakening production checks.
+
+x reuses only v's accepted synthesized netlist and read-only source/PDK
+snapshot; it independently links all three configured views:
+
+| Configured corner | SRAM file temperature | Result |
+| --- | --- | --- |
+| `nom_fast_1p32V_m40C` | **m55C**, unchanged configured SRAM view | Exit **0**, **0 warnings** |
+| `nom_slow_1p08V_125C` | **125C** | Exit **0**, **0 warnings** |
+| `nom_typ_1p20V_25C` | **25C** | Exit **0**, **0 warnings** |
+
+Each audit verifies **48 used Liberty master definitions**, **43 SRAM signal
+bit pins + 3 exact bus headers**, the same exact single macro and CPU selection,
+and **40,967 PG terminals / 0 bad**. Nine Liberty hashes and the exact v
+receipt/netlist references are in `x/input-manifest.json`; commands and
+measurements are in `x/result/corner-results.json`, with per-corner tool logs
+and linked inventories. **These are logical linked-view/supply checks only:**
+no floorplan, rows, macro placement, PDN grid, physical connectivity/PSM,
+placement, STA or ODB freeze was performed.
+
+### Exact launches and immutable production tools
+
+All three jobs use immutable production image
+**`sha256:c575cd541f3b19f736adb2002f0ebd71e40d7655d2ecb0ca21f8975b6dad90e3`**.
+v is **detached/offline 4 CPUs / 8 GiB**, swap **8 GiB**, pids **512**;
+w/x are **detached/offline 2 CPUs / 4 GiB**, swap **4 GiB**, pids **256**.
+All use user **1001:1002**, read-only sourced inputs, separate writable
+`target/` evidence/temp mounts, and **no timeout inside the container**.
+Final states are polled separately; complete argv/mounts are in each
+`launch.json`. These completed commands are evidence, **not commands to rerun
+against the same immutable directories**:
+
+```sh
+python3 -B target/physical-audit/current-host-v-20261215/prepare-current.py
+python3 -B target/physical-audit/current-host-v-20261215/launch.py
+docker start physical-current-host-v-20261215
+python3 -B target/physical-audit/current-host-w-20261215/launch.py
+python3 -B target/physical-audit/current-host-x-20261215/launch.py
+docker inspect physical-current-host-v-20261215
+docker inspect physical-current-host-w-20261215
+docker inspect physical-current-host-x-20261215
+```
+
+v's initial Docker launch failed **before any process ran**: CLI exit **125**,
+created-state exit **128**, because the read-only snapshot lacked the empty
+nested `tiny_tapeout/src/runs` mountpoint. Only that empty directory was added;
+then the same never-started container was started detached. No sourced or
+payload bytes changed. `launch-failure-inspect-{0,1}.log`,
+`mountpoint-recovery-command.json`, `mountpoint-recovery.log` and
+`started-inspect.json` preserve the infrastructure failure and recovery.
+
+| Run | Final UTC interval, 2026-12-15 | Exit / OOM | Container ID |
+| --- | --- | --- | --- |
+| v | `00:04:28.044905534`–`00:04:59.315535815` | **0 / false** | `d543bd5bd5b728ad4ed1172c68de0c44434445b8e9d79ed2e97a2ff3b91b1ef3` |
+| w | `00:07:59.587624326`–`00:08:02.46316135` | **1 / false** | `44535da2955728202ad5fc4a5a1aab654c2a6b4fe1ed0bb6ae3825ef44d94021` |
+| x | `00:08:47.906428817`–`00:08:52.948572551` | **0 / false** | `916713d619a2f93c59a0eaa8dce192042d9ac119f528299c4e4f1cb1490a54b6` |
+
+Actual production versions: LibreLane **3.1.0.dev8**, Python **3.13.13**,
+Yosys **0.70 / `28ba3cb926fe376fa05ebfc1b921747d011d4557`**,
+OpenROAD **26Q4**, OpenSTA **3.1.0**, Verilator **5.054**. This is the
+installed production OpenROAD binary, **not** the older diagnostic patch.
+
+Selected **SHA-256** (all other inputs/commands/reports in manifests/receipt):
+
+| Input / artifact | SHA-256 |
+| --- | --- |
+| Host-enabled `br_brick.sv` | `358e8a69acea916fbc2d307a15d3a0cc1695a59788175aa57ebdc001db9c424c` |
+| Host-enabled TT wrapper | `403dbad96dcb006bc9df7b6959a3d42a992be8e2281984c4ab89d2d20cc19e9c` |
+| Canonical config | `7d75b82021768e1a3e6c279b0277a33e87d1476edaba269995d8b23af302256f` |
+| `pdn_regions.tcl` | `0bc3d5c016a29ddf7f64b1596246e6a59f5554797b696fe34bccf084f7db0d02` |
+| `pdn_region_helpers.tcl` | `41485e53f4f0193bfcc60d5374a3a2753010c39121b711afe04c96cd03bb405f` |
+| `tb_tt_wrapper_regions.tcl` | `722e961830b80e3ffaf2c0cb39f0f8fddc30f879aff834d5f6c116355aec66bb` |
+| `test/test_physical_config.py` | `e8f30bb477a0c33eefd50caae00f83e227f9b56598cbc83e5a10410f9e11e6ff` |
+| v derived config | `f77a39fd44502ebd6601c9592f8c40417510bb9073c8a32716f127356ce57d75` |
+| v `input-manifest.json` | `1966d62d6f33dee133b2144d35abe68c70fb63393ad2e0494461b47508217c36` |
+| v accepted netlist | `3850e471c870412c66d9b29f9f866c158db921961a4bb8df74ab79e4fc1d0580` |
+| v synthesis acceptance | `86351487426b2f1d33c7df01e362ae50b5b9915fc5a6c99d52dcbc4f420392a3` |
+| v `result/resolved-config.json` | `36b8be64818fbf0f922af25665fe17adf203e5cf17c5195e1da3179348a99b12` |
+| v `result/tool-manifest.json` | `ee93b5875545b756cf35212e249b03674e5b39452a7382d212cfd8f383a4bb3e` |
+| Production Yosys ELF | `58334195035f36a46ed09275a901e7f0f3cece56e05a70b8a22de6fdb222b575` |
+| Production OpenROAD ELF | `5ffd51bffc66d4f12b78f92ffeef47ba2685e2d0ae0120d9012645f9d3165435` |
+| v `result/run.log` | `525a9a3023a7ca60f8b917e89d78229f04abdb38508f81c15bd4cd5bc95141c9` |
+| v synthesis `reports/stat.json` | `7fc6df641a41505c228dd9dd8e27c58b04362d1241caf06c369c1b6bde405cab` |
+| x `input-manifest.json` | `b39c49c489efa702c24d9c77c04c231bc5fb946258c02000242ac54fe2fc9dee` |
+| x `result/corner-results.json` | `fdc769f45a750c6a00e221b204b3b42e6810f50c5c957bf1577d6f1e9fc8de18` |
+| v combined `final-evidence.json` | `40983341bc2db22e424b2402276d729547a66ccc8f4e2f6152279f837b4effc2` |
+
+The combined receipt hashes **543** evidence/runtime/run/binary files,
+including v's accepted synthesis and both rejected w / passing x audits.
+`v/qualification-summary.json` records exact stage boundaries, retained
+nonpasses and blockers. `v/snapshot-verification-final.json` checks frozen/live
+source identity; the input manifests separately enumerate all source/PDK bytes.
+
+### Regressions and remaining physical blocker
+
+`test/test_physical_config.py` now distinguishes source versus flattened paths,
+requires supported deferred flatten and both enabled Boolean checkers, locks
+single-macro views/supplies/geometry, rejects broadened hooks, and exercises the
+public region entrypoints through
+`scripts/librelane/staged/tb_tt_wrapper_regions.tcl`. The Tcl fixture fakes
+OpenDB beneath those entrypoints; it is not placement/power evidence.
+
+Host Python **3.14.10**, Ruff **0.17.5**, mypy **2.4.0**. Exact argv,
+environment, executable hashes, UTC intervals and logs are retained by:
+
+```sh
+python3 -B target/physical-audit/current-host-v-20261215/validate-current.py
+python3 -B target/physical-audit/current-host-v-20261215/finish-evidence.py
+```
+
+All seven validation commands exit **0**: `py_compile`, Ruff format/check
+(`--no-cache`), strict mypy, **62 wrapper tests**, **129 staged tests
+(116 pass / 13 optional integrations skipped)**, and scoped `git diff --check`.
+All `STAGED_*` optional-integration variables were removed; caches and temp
+stay under v's `work/`. Final documentation-only review is separately retained
+in `v/final-owned-review.json`, without rewriting the completed run receipt.
+
+**Stop here before physical advancement.** The full staged-U region,
+connectivity ownership, helper lifecycle, capacity and fresh physical power
+gates are not integrated for this host-enabled wrapper. The corrected legacy
+CPU fence and logical supply connections cannot qualify floorplan or physical
+PDN connectivity. No STA/floorplan/placement/CTS/route/signoff ran. Old m CTS,
+helper-origin diagnostics and the setup/slew investigation below remain
+**old-source evidence**, not current timing or production-placement acceptance.
+No RTL, manifest/info, global docs/STATUS, staging or commits were changed by
+this correction.
+
+## Current host-enabled wrapper — fresh production preflight t/u
+
+**Historical rejection, superseded for synthesis by v above.** At t/u,
+current-source schema and lint passed, but the synthesis checker rejected u;
+no current-source synthesis, STA or physical stage was then accepted. Accepted
+m CTS and all helper diagnostics below describe an older frozen RTL revision,
+not this host-enabled wrapper. No old netlist/state was used for t or u.
+
+### New sourced target and unchanged boundaries
+
+Evidence roots:
+
+- **`target/physical-audit/current-host-t-20261215/`** — first schema attempt.
+- **`target/physical-audit/current-host-u-20261215/`** — fresh retry after the
+  type-only config correction; also holds the final investigation/check logs.
+
+Each run materializes the **17 current RTL sources** listed by the corrected
+`tiny_tapeout/info.yaml`, including wrapper `.SRAM_HOST(1'b1)`, and sources the
+canonical `tiny_tapeout/src/config.json` through its resolved aliases. Each
+`input-manifest.json` records **26 source/config/test inputs + 1,717 PDK files**,
+resolved source paths, sizes and SHA-256. Each process verified all **1,743**
+files before loading its config. `u/snapshot-verification-final.json` rechecks
+both snapshots and derived configs with **zero mismatches**. At the end of
+t/u's investigation, live inputs still matched u; t differed only in the
+corrected config and regression test. No concurrent source changes were
+imported during execution. v's later config/hook/test differences are recorded
+separately above.
+
+The PDK pin remains **`e73adb4045731ddec21634146d536380057f6a26`**. The target
+retains one `brick/data_sram/u_macro`, all three Liberty views, fixed
+**(60.48, 80.64) µm / N** origin, both VPWR supply bands and VGND. The
+**1724.16 × 710.64 µm** fixed die, **10 µm** macro halo, **500/100 µm** original-
+input displacement, **10.4 ns** clock, **0.25 ns** uncertainty, **0.05 ns**
+setup margin, **0.1/0.05 ns** PL/GRT hold margins, **85%** capacity policy,
+fanout **8**, PDN geometry and fail-on-power guards are unchanged. There is
+no new pre-DPL input, helper relocation, displacement baseline or timing
+exception. Existing disabled KLayout switches are not signoff passes.
+
+The bare-brick staged factory is **not** a substitute for the host-enabled
+wrapper: its default parameter and unprefixed ownership/PDN contract differ.
+These runs use the installed production **Classic only through a requested
+`OpenROAD.STAPrePNR` hard stop**, before any floorplan/PDN/placement. They do
+not replace the guarded staged placement factory or qualify the legacy
+wrapper's advisory `pdn_regions.tcl` as complete U-flow hooks. The runs stop
+earlier than that hard stop because of the failures below.
+
+### Completed execution, correction and actual blocker
+
+| Run | Final UTC interval, 2026-12-14 | Result |
+| --- | --- | --- |
+| t | `23:39:19.503302205`–`23:39:22.042253679` | Exit **1**, not OOM; strict v2 schema rejects eleven integer Boolean values; no synthesis |
+| u | `23:41:16.18212732`–`23:41:32.098920128` | Exit **1**, not OOM; schema/lint pass, netlist emitted, `Checker.YosysUnmappedCells` rejects **1** |
+
+The root correction in `tiny_tapeout/src/config.json` changes only JSON types,
+not enabled/disabled behavior: `RUN_LINTER`, `LINTER_INCLUDE_PDK_MODELS`,
+`RUN_CTS`, `PDN_MULTILAYER`, `GRT_ALLOW_CONGESTION` and
+`MAGIC_WRITE_LEF_PINONLY` become `true`; `RUN_KLAYOUT_XOR`, `RUN_KLAYOUT_DRC`,
+`DESIGN_REPAIR_BUFFER_OUTPUT_PORTS`, `PDN_CORE_RING` and `MAGIC_DEF_LABELS`
+become `false`. The dedicated regression rejects integers, strings, null and
+inverted Boolean states for all eleven flags. u proves production schema
+loading proceeds after this correction; all RTL bytes are identical to t.
+
+u's four lint stages complete with **0 errors, 0 timing constructs, 0 warnings
+and 0 inferred latches**. Yosys reports **20,627 leaf instances**,
+**319,056.3054 µm²** cell area, **0 synthesis-check errors**, but **1 unmapped
+instance**. The SRAM's area is reported as unknown by this synthesis statistic;
+that cell-area number is **not macro-inclusive physical occupancy**.
+
+`u/hierarchy-checker-rootcause.json` isolates the rejection:
+
+- `06-yosys-synthesis/reports/stat.json:design.num_cells_by_type` includes
+  **`$paramod\br_brick\SRAM_HOST=1'1: 1`** as a retained submodule under
+  canonical `SYNTH_HIERARCHY_MODE: "keep"`. This module is **defined** in the
+  generated JSON/Verilog, not an unknown leaf.
+- The actual installed production `runtime-package/librelane/steps/pyosys.py`,
+  **lines 697–710**, sums every `$`-prefixed type except `$assert` into
+  `design__instance_unmapped__count`; it does not exclude defined hierarchy.
+  `steps/checker.py:141–155` rejects this count with
+  **`ERROR_ON_UNMAPPED_CELLS=True`**.
+- Read-only recursive `result/netlist-leaf-census.json` independently finds
+  **20,627 leaves, 0 unknown leaves and exactly one
+  `brick/data_sram/u_macro`**. This diagnosis **does not override the production
+  metric, disable the checker or accept synthesis**.
+
+**Blocker at u, resolved for synthesis by v above:** retained parameterized
+hierarchy versus the pinned production metric implementation. At that point,
+compatibility needed coherent correction before a new run. The staged target's
+`deferred_flatten` was a possible direction,
+not a validated one-key fix: dotted macro paths, wrapper-prefixed CPU/U
+ownership and PDN selection must agree first. No tool patch, hierarchy-policy
+change or checker bypass was applied to t/u. STA, floorplan, PDN, placement, CTS,
+routing and signoff **did not run**; no power/placement/timing acceptance is
+inferred from missing metrics.
+
+### Exact launch, source and tool evidence
+
+Both jobs use immutable image
+**`sha256:c575cd541f3b19f736adb2002f0ebd71e40d7655d2ecb0ca21f8975b6dad90e3`**,
+**detached/offline 4 CPUs / 8 GiB**, memory-swap **8 GiB**, pids **512**, user
+**1001:1002**, read-only source snapshots and separate writable `target/`
+run/temp/evidence mounts. There is **no timeout inside either container**;
+final states were polled separately. Full Docker argv is retained in each
+`launch.json`, not reconstructed from this prose. These are completed,
+unique-name launches, **not commands to rerun against the same directories**:
+
+```sh
+python3 -B target/physical-audit/current-host-t-20261215/launch.py
+python3 -B target/physical-audit/current-host-u-20261215/launch.py
+docker inspect physical-current-host-t-20261215
+docker inspect physical-current-host-u-20261215
+```
+
+Container IDs: t **`f8bea77304dc8fef144f1f0c9bf62674aada2c585dcfb70a537d2a9f4ecca685`**;
+u **`165e02117ebe5ff32017fbbe1c9484c11c166d3a28635448eb4fd0a59cb9f7de`**.
+`final-inspect.json` retains resources, mounts, exact times and exit/OOM state.
+
+Production versions: LibreLane **3.1.0.dev8**, Python **3.13.13**, Yosys
+**0.70 / `28ba3cb926fe376fa05ebfc1b921747d011d4557`**, OpenROAD **26Q4**,
+OpenSTA **3.1.0**, Verilator **5.054**. OpenROAD/STA versions were captured,
+**not executed as physical/STA stages**. u retains the runtime package,
+launchers and actual wrapped Yosys/OpenROAD ELF binaries; the latter are not
+the older diagnostic build. `06-yosys-synthesis/COMMANDS`, its config/extra
+JSON, logs, state and reports retain the exact synthesis command and inputs.
+
+Selected **SHA-256** (all remaining hashes are in the manifests/receipt):
+
+| Input / artifact | SHA-256 |
+| --- | --- |
+| Current manifest `tiny_tapeout/info.yaml` | `61dccbe7bf37cfdbd24e760e08c451fe1d5e3ab27421cfb3f99f045fe3581118` |
+| Host-enabled `br_brick.sv` | `358e8a69acea916fbc2d307a15d3a0cc1695a59788175aa57ebdc001db9c424c` |
+| Host-enabled wrapper | `403dbad96dcb006bc9df7b6959a3d42a992be8e2281984c4ab89d2d20cc19e9c` |
+| Corrected canonical config | `81e516170125317fcc24f789cddc6d2c49233b10ebb3d85f0f7e156e2f955798` |
+| t derived config | `9edbefa283aba6ff03e383b6a32d8c3f51302f349c1aa16579900f7b40690c2a` |
+| u derived config | `ae2fcadfef1c5373157f385d5bef16596eb1d0793bf0a8d35afad23205ea3540` |
+| u `input-manifest.json` | `b8e4e533086ba75f972599b304b91d8c9b80597d25657f96702c52ca41d2e73d` |
+| u `result/resolved-config.json` | `00f30f629cbec5f75d8b32f6f02e092f9e7c2d93006f6997b921eb64da2a450d` |
+| u `result/tool-manifest.json` | `23178d9e75c55ca3c69fc38b9cf58c3af2548d08b445547b1645c2b7c58eb174` |
+| Production Yosys ELF | `58334195035f36a46ed09275a901e7f0f3cece56e05a70b8a22de6fdb222b575` |
+| Production OpenROAD ELF | `5ffd51bffc66d4f12b78f92ffeef47ba2685e2d0ae0120d9012645f9d3165435` |
+| u `result/run.log` | `15eb9ad98bc47133411b4696997a6a9773b0c4ad1d0c5c906febe1928489c12c` |
+| u synthesis `reports/stat.json` | `c8b9e9a0abfe79d58cdb14829bcf99f1e53c9132c788becfc6611ad89b27b99d` |
+| u generated `.nl.v` (rejected checkpoint) | `f4d5ae4425a07b5f2f9f4cfc71ade717c9349f059655e56bc0fd681d9145909b` |
+| u `final-evidence.json` | `7cfb5f3fb3cab349863af98d9ebc843acf8cc4de5f9eeb5158f7f199317676f1` |
+
+`final-evidence.json` hashes **504** retained evidence/runtime/run/binary/old-
+report files. The separate input manifests enumerate all source/PDK bytes;
+Git HEAD alone is not the source identity of a concurrent working tree.
+
+### Separate read-only investigation of old setup/slew failure
+
+The reports here remain **old diagnostic/rejected**, not production acceptance
+or current-host RTL qualification. No old ODB was optimized, refrozen or edited.
+`u/old-report-excerpts.txt` retains source line numbers and full report hash;
+`old-timing-investigation.json`, `old-chain-inspection.{tcl,tsv}` and
+`old-net-connectivity.{tcl,log}` retain the calculations and static dictionary
+queries against `helper-rootcause-m-s/replay-v1/`.
+
+- Worst slow setup path, `tool.log:177687–177874`:
+  `cpu.u_core._1075_/Q → zero_hi_out`, arrival **8.981323 ns**, required
+  **8.070000 ns**, slack **−0.911323 ns**. A **24-cell** `sg13cmos5l_buf_1`
+  chain (`rebuffer4431…4409`, then `rebuffer4377`) consumes **2.493269 ns**
+  from the first A to last X. All 24 are absent at accepted CTS and already
+  exist after **setup** repair in `physical_tiny0`; **23** share creation
+  origin **(797.418, 436.582) µm**. This points to repeated setup rebuffering /
+  coincident origins for a future optimizer investigation, **not a proven
+  complete algorithmic cause or permission to delete/move frozen buffers**.
+- Second path, `177877–178026`, from `efpga_memory._380_` to
+  `accelerator.port._1314_`, has **−0.285548 ns** slack. `hold6661/6662` add
+  **0.631999 / 0.636693 ns** cell delay; they appear during hold repair, not
+  setup. Other slow logic and fanout also contribute.
+- `A_MEN/A_REN` share `data_sram.ce`, driven by
+  `sram_arbiter._459_/Y`, **`sg13cmos5l_nor2_1`**, at
+  **(308.64, 196.56) µm**, with **two SRAM + four standard-cell sinks**.
+  `A_DIN[4]` is driven by `sram_arbiter._327_/Y`,
+  **`sg13cmos5l_a21oi_1`**, at **(327.84, 204.12) µm**, with one macro sink.
+  Their topology/master/location are unchanged through setup → hold → DPL;
+  both drivers predate repair. Reported slew is **0.82 / 0.82 / 0.68 ns**
+  against rounded **0.60 ns** limits (`180072–180078`).
+- `old-sram-liberty-pin-evidence.json` verifies the slow Liberty SHA against
+  **old m's** manifest, not merely today's live PDK. Its exact transition
+  limit is **0.5952 ns**; MEN/REN capacitances total **0.00681491 pF** before
+  the four other sinks/interconnect; each DIN bit inherits **0.00358485 pF**
+  from the bus. These characterize loads, **not a completed sizing/repair**.
+  Small-driver/macro-load electrical repair needs fresh pre-freeze study.
+
+Old all-scene progression remains: setup WS **−0.681231979 ns** after setup,
+**−0.681231091 ns** after hold, **−0.911323487 ns** after diagnostic DPL;
+setup TNS **−0.681231979 / −0.912552726 / −1.631995030 ns**. Final hold WS
+**+0.101192224 ns** does not excuse the setup failure and **3 slew violations**.
+No timing/power/displacement guard is relaxed and no diagnostic tool is promoted.
+
+### Final scoped host validation
+
+`u/validation-commands.json` records exact argv, environment, executable hashes,
+UTC intervals, logs and exit codes. Host Python **3.14.10**, Ruff **0.17.5**,
+mypy **2.4.0**. All seven checks exit **0**:
+
+```sh
+python3 -m py_compile test/test_physical_config.py
+ruff format --check --no-cache test/test_physical_config.py
+ruff check --no-cache test/test_physical_config.py
+mypy --strict --cache-dir /home/neo/dev/protocol_emulator/target/physical-audit/current-host-u-20261215/work/mypy test/test_physical_config.py
+python3 -B -m unittest discover -v -s test -p test_physical_config.py
+python3 -B -m unittest discover -v -s scripts/librelane/staged -p '*test*.py'
+git --no-pager diff --check -- tiny_tapeout/src/config.json test/test_physical_config.py scripts/librelane/staged
+```
+
+Wrapper **52 pass**, including installed-PDK consistency; staged **129 run:
+116 pass / 13 optional integrations skipped**. All `STAGED_*` integration
+variables are removed; caches and temporary files stay under u's `work/`.
+The check driver is `u/validate-current.py`; analysis is
+`u/finish-evidence.py`. These are evidence-specific scripts, not a reusable
+production physical launcher. No RTL, manifest/info, shared docs/global STATUS,
+staging or commit was changed by this physical work.
+
+## Shuttle wrapper contract correction — static checks only
+
+**Historical static-only correction, before t/u above: no physical run,
+accepted stage or pre-DPL input accompanied that correction.** The canonical
+`src/config.json` resolves through `src -> tiny_tapeout/src` to
+`tiny_tapeout/src/config.json`. It still required four obsolete
+`brick/fabric/g_bridge[*].bridge/sram/u_macro` instances although the current
+source contains exactly one `brick/data_sram/u_macro`. The old **34 tests
+passed** that stale contract; they did not cross-check the source hierarchy.
+
+The wrapper now instantiates `br_brick #(.SRAM_HOST(1'b1)) brick`, and the brick
+adds a serial host client to its existing single data SRAM. **This host-enabled
+RTL is a new revision, not qualified by accepted m CTS or any retained helper
+diagnostic.** Those results characterize their older frozen RTL only. This
+correction does not elaborate, synthesize or physically qualify the new RTL.
+
+### Corrected contract and preserved constraints
+
+The wrapper config now matches `plan.json:physical_target` with the `brick/`
+prefix. It declares one `RM_IHPSG13_1P_64x16_c2`, **64 × 16 bits (128 bytes)**,
+not four SRAMs / 256 words:
+
+| Static property | Contract |
+| --- | --- |
+| Fixed die | **(0, 0)–(1724.16, 710.64) µm**, absolute sizing |
+| Single instance | `brick/data_sram/u_macro` |
+| Fixed origin / orientation | **(60.48, 80.64) µm / N** |
+| Macro outline / halo | **236.8 × 64.36 µm / 10 µm** on both axes |
+| Halo-padded bbox | **(50.48, 70.64)–(307.28, 155.00) µm** |
+| Static containment | Inside SRAM region **(30, 40)–(400, 340) µm** and the **24 µm** reserved perimeter |
+| Supplies | Both `VDD!` and `VDDARRAY!`→VPWR; `VSS!`→VGND; exact slash/dotted single-instance hooks |
+| PDN grid | Horizontal **20 µm** pitch / **10 µm** offset / **2 µm** width; vertical **50 µm** pitch / **2.1 µm** width; multilayer on and fail-on-PDN-violations enabled |
+| Timing / repair | **10.4 ns** clock, **0.25 ns** uncertainty, **0.05 ns** setup, **0.1 / 0.05 ns** PL/GRT hold margins, fanout **8**, post-GRT repair enabled |
+| Displacement | Explicit **500 µm x / 100 µm y** limits; no displacement baseline changed |
+
+GDS, LEF, port-only Verilog and all three Liberty asset paths are unchanged.
+The `nom_fast_1p32V_m40C` corner correctly retains the SRAM's
+`fast_1p32V_m55C.lib` file; it is not silently renamed to m40C. The port contract
+retains the six-bit address, 16-bit data, all eight signal ports and mandatory
+`A_DLY=1`. Legacy placement density remains **85%**. No staged capacity,
+ownership, timing, outline, displacement or power gate was modified.
+
+The unchanged wrapper `pdn_regions.tcl` builds the default grid and an advisory
+CPU fence selected by `^brick/cpu/`; it is **not** the staged U-flow factory or
+its complete regional/capacity hooks. The new static containment tests do not
+install those hooks. These settings are **not** evidence of actual macro
+placement, supply connectivity, capacity, timing closure, legal harness pins,
+precheck or signoff. Existing disabled legacy KLayout DRC/XOR switches were not
+changed and are not signoff passes.
+
+### Validation and exact evidence
+
+Evidence: **`target/physical-audit/shuttle-single-macro-20261214/`**.
+
+- `config-before.json`, `test-before.py`, `baseline-tests.log`: retained stale
+  baseline and its **34 passing** tests.
+- `first-tests.log`: retained initial **51-test / one-failure** attempt. Its
+  mutation fixture renamed a comment rather than the `brick` instance. The
+  correction strips comments before mutation; the source guard was not relaxed.
+- `observed-input-manifest.json` and `observed-inputs/`: exact content copies,
+  resolved alias paths and SHA-256 for **54** observed source/config/PDN/port/
+  PDK-view/test/rule inputs, all reverified unchanged across validation. This is
+  a static-audit snapshot, **not** a new physical input freeze.
+- `validation-commands.json`: exact argv, working directory, UTC intervals,
+  exit codes, cache/temp overrides and executable paths/hashes. Python
+  **3.14.10**, Ruff **0.17.5**, mypy **2.4.0**.
+- `compile-confirmation.log`, `format-confirmation.log`,
+  `lint-confirmation.log`, `mypy-confirmation.log`: all exit **0**.
+- `shuttle-tests.log`: **51 pass**, including the installed-PDK file, LEF size/
+  pin and Verilog port check. Mutation regressions reject obsolete/extra/renamed
+  instances, changed views/corners/supplies, geometry and timing/power guard
+  changes. Hierarchy tests are static source checks, not elaboration.
+- `staged-tests.log`: **129 run: 116 pass, 13 optional integrations skipped**.
+  All `STAGED_*` integration environment variables were removed. Temporary
+  directories and caches stay under `target/`; no Docker/Podman job launched.
+
+Exact validation argv from repository root, with environment overrides retained
+in `validation-commands.json`:
+
+```sh
+python3 -m py_compile test/test_physical_config.py
+ruff format --check --no-cache test/test_physical_config.py
+ruff check --no-cache test/test_physical_config.py
+mypy --strict --cache-dir /home/neo/dev/protocol_emulator/target/physical-audit/shuttle-single-macro-20261214/mypy-confirmation test/test_physical_config.py
+python3 -B -m unittest discover -v -s test -p test_physical_config.py
+python3 -B -m unittest discover -v -s scripts/librelane/staged -p '*test*.py'
+```
+
+Observed canonical wrapper config SHA-256:
+`fa1e99d86991d1afc0b34ff47092236c15da44c0fd4be9317f3f71a164a594f4`.
+The manifest retains all current RTL hashes, independent of the Git HEAD in a
+concurrently edited working tree. No manifest/info/shared RTL/global STATUS
+was edited, and nothing was staged or committed for this correction.
+
+**Unresolved:** qualify the host-enabled wrapper and its harness contract on
+fresh, separately recorded inputs before claiming any physical result. The
+older m/helper blockers below remain unresolved; the diagnostic tool is not
+production OpenROAD and no rejected stage is promoted by these tests.
+
+## Latest physical diagnostic: helper correction clears displacement, not timing
+
+**Accepted stage remains m CTS. No repaired placement or timing closure is accepted.**
+The retained r census separates two causes of the q4 displacement rejection:
+
+- `rebuffer4469/4470` are new ordinary setup buffers whose complete functional
+  sources and destinations are eTPU-local. `rebuffer4469` traverses old shared
+  `fanout579/580`, but that does not make its functional endpoints shared and
+  does not authorize changing those old buffers' owners or locations.
+- `hold6752/6802` serve functional eTPU **inverters**, driven from SRAM-side
+  response registers. Pinned `RepairHold.cc:646–651` selects the driver/load
+  midpoint without consulting the receiver fence. `Resizer.cc:6002–6045`
+  core-clamps creation; placement-estimated mode does not legalize the new
+  origin. Assigning the downstream owner afterward cannot make that original
+  midpoint reachable within the unchanged 500 µm guard.
+
+The evidence root is **`target/physical-audit/helper-rootcause-m-s/`**. The
+preceding census is retained separately at
+`target/physical-audit/helper-insertion-m-r/census-summary.txt`. Its manually
+named receiver-insertion candidate is **diagnostic/rejected**, not the general
+correction here: it passed geometry/power but had setup WS **−0.9113234869130792
+ns**, setup TNS **−1.6319950297534227 ns**, and **3 slew violations**. It must not
+be promoted as an accepted repair.
+
+### Validated conservative diagnostic correction, not production OpenROAD
+
+[`helper_diagnostic/`](helper_diagnostic/README.md) contains an explicitly
+opt-in experiment; production `physical.tcl`, tool defaults and configuration
+are unchanged:
+
+1. A new-only ordinary-buffer policy requires complete upstream/downstream
+   electrical traversal and transparent A→X behavior in all three Liberty
+   views. Only matching single-region non-shared source/destination proofs
+   authorize local ownership. Accepted-CTS ordinary buffers and explicit
+   hierarchy owners remain unchanged; ambiguous topology fails before edits.
+2. The OpenROAD patch chooses a feasible **creation origin before journaled
+   hold insertion**, not a post-freeze relocation. It handles direct placed
+   non-buffer functional loads, including inverters, in one exclusive
+   rectangular group on one single-driver signal net without BTerms. Loads
+   must already fit their fence; the new master must fit the core/fence
+   intersection. Unsupported topology/geometry retains the original midpoint.
+   Existing timing/slew rollback, parasitic handling and resizing are intact.
+3. The replay starts from accepted m CTS, keeps the original setup/hold calls,
+   checks old locations, and records proofs before freezing diagnostic raw
+   pre-DPL origins. The subsequent legalizer is **patched default negotiation,
+   not production diamond**. Every cell is compared against that same raw ODB
+   with **500 µm x / 100 µm y**, followed by placement/ownership/outline/**85%**
+   capacity, fresh supply/PSM and all-scene STA/electrical gates.
+
+The **1724.16 × 710.64 µm** die, SDC, **10.4 ns** clock, **0.25 ns** uncertainty,
+**0.1 ns** hold margin, SRAM supplies and all power guards remain unchanged.
+There is no manual helper insertion/relocation, displacement rebase or hidden
+violation. This experiment uses the retained m RTL snapshot, not concurrent
+live RTL.
+
+### Reproduction and validation evidence
+
+The corrected real baseline fixture uses public `repair_timing -hold` and the
+pinned upstream Nangate45 `repair_hold1.def`. In
+`fixture-baseline-exclusive-v2/tool.log`, q4 inserts the direct receiver helper
+at **(42.4775, 42.6675) µm**, outside its exclusive rectangle
+**(43.3, 40.0)–(47.0, 43.0) µm**: exit **1**, not OOM, as expected for the defect.
+The earlier `fixture-baseline-exclusive/` used the wrong DEF/LEF DBU conversion
+and is preserved as a **fixture setup failure**, not valid defect evidence.
+All four baseline fallback cases (`absent`, `inclusive`, `multibox`, `outside`)
+exit **0**, not OOM, with the same original midpoint. Synthetic Nangate tests
+are not IHP physical/timing acceptance.
+
+The patched binary passes **all five** fixture cases: the exclusive case
+creates the helper at **(43.3, 41.6) µm**, with its whole bbox inside the fence;
+the four unsupported cases retain **(42.4775, 42.6675) µm**. No original fixture
+cell moves. `fixture-patched-*/{launch.tcl-list,final-inspect.json,tool.log}`
+retain exact launches, exit **0**, not OOM, and reports.
+
+- `build-v3/ownership-tests.log`: **58 assertions pass** through the public
+  production assignment/repair APIs with fake OpenDB/Liberty boundaries.
+- `staged-tests.log`: **129 tests run: 116 pass, 13 optional integrations skipped**.
+- `build-v3/syntax-check.log`: all six Tcl scripts are complete;
+  `build-v3/format-check.log`: changed C++/header ranges pass clang-format
+  **23.1.5** with the pinned upstream style. `sh -n` passes the build recipe.
+  These checks are not physical evidence.
+- `snapshot-verification-before.json`: all **1,544** frozen source/PDK/input
+  files reverified unchanged. `input-manifest.json` and
+  `source-tool-manifest.json` retain exact input/source/config/report hashes.
+- First full build: exit **1**, not OOM; six raw-enum-on-left comparisons were
+  incompatible with OpenDB wrapper operators. The correction uses `getValue()`.
+  `build.log` and `build-failed-inspect.json` preserve this failure. `build-v2/`
+  was intentionally cancelled before compilation to fix an overlong assignment
+  and preserve exact formatted source/build correspondence; it is not a pass.
+- The corrected, formatted build under `build-v3/` completed **exit 0, not
+  OOM**, **22:23:38.299891319–22:53:18.020759275 UTC**. Container
+  `physical-openroad-hold-origin-m-s-v3`, ID
+  `e6aa28933f3769e831e92075670b10f8f0dad9119227c5a92896cfc5157deda1`.
+  `final-inspect.json`, `build-result.json` and `build-path-info.json` retain
+  its final state, derivation, NAR hash and **2,826,239,176-byte** closure.
+  Frozen build inputs are under `owned-v3/`; `owned-v4/` fixes only the launcher
+  host-store mapping and README. The initial launcher preflight rejected a
+  doubled `/nix` host path before starting any container. The patch, fixtures,
+  policy and replay payload are byte-identical between these two snapshots.
+
+Validation uses the pinned external OpenROAD **Clang 21.1.8 / C++20** recipe,
+not the repository SystemC/C++23 build. No alternate GCC build, clang-tidy run
+or complete upstream OpenROAD test suite is claimed.
+
+All builds use the immutable local image
+`sha256:c575cd541f3b19f736adb2002f0ebd71e40d7655d2ecb0ca21f8975b6dad90e3`.
+`build-v3/launch.json` records detached **4 CPUs / 12 GiB** execution with no
+container timeout. Fixtures use detached/offline **2 CPUs / 4 GiB**; the
+completed physical replay uses detached/offline **4 CPUs / 8 GiB**. Container
+states are polled separately. Source is OpenROAD commit
+`c4d317e4fa2398b9880920a1411c20258a2175a9`, archive SHA-256
+`c2d1c64398f56987967eba44e8df2a8b4bff5404f9dbf9cde878d217ee5d5b80`.
+The inherited PDN and q4 negotiation patches are retained, not replaced.
+`dependency-comparison.json` verifies the same source, dependencies, CMake
+flags, stdenv, postPatch and inherited patch prefix as q4 for the first
+recipe. `build-v3/dependency-comparison.json` additionally verifies those
+same fields and inherited patch prefix against that first recipe; only the new
+diagnostic patch changes. Corrected patch SHA-256:
+`1d4c60ed83ab7def3f4d27808a77fa3e474965e8d9eb691acedf486b4ac49a04`;
+patched `RepairHold.cc`:
+`4d8b5bfdfc2a7968f9fbfdc6edf8d9dac01099c7b02f4d20ae93b24b294e04d1`;
+patched header:
+`e5582ea73aafe16f2fa12673ccaa683823158eeee4dd411399935cfeb7751b32`.
+`build-v3/input-manifest.json` retains all **17** corrected build/owned inputs.
+The actual tool is
+`/nix/store/0j7l7ap7rgv89vq362kk9aqqwy26138w-openroad-hold-fence-diagnostic-26Q4`;
+its wrapped ELF SHA-256 is
+`0f556b910edfe1a5d5ca3057031f42150cb747ad753e1f77f3dfd7814960d866`.
+Its reported upstream version `26Q4` does **not** make it production OpenROAD.
+`tool-and-replay-inputs.json` hashes that ELF, wrapper/build environment and all
+eight final frozen owned files.
+
+Commands from repository root (exact container argv are retained beside logs):
+
+```sh
+tclsh scripts/librelane/staged/helper_diagnostic/check-policy.tcl \
+  target/physical-audit/legalize-m-n/step24/plan.tcl
+python3 -B -m unittest discover -s scripts/librelane/staged -p '*test*.py'
+tclsh scripts/librelane/staged/helper_diagnostic/launch-fixture.tcl \
+  /nix/store/0j7l7ap7rgv89vq362kk9aqqwy26138w-openroad-hold-fence-diagnostic-26Q4 \
+  exclusive fixture-patched-exclusive
+# Same fixture command was run separately for absent, inclusive, multibox, outside.
+tclsh scripts/librelane/staged/helper_diagnostic/launch-replay.tcl \
+  /nix/store/0j7l7ap7rgv89vq362kk9aqqwy26138w-openroad-hold-fence-diagnostic-26Q4 \
+  replay-v1
+```
+
+These exact run names already exist and must not be reused. Create new result
+directories for another run. `build-v3/launch.json` is the exact build command;
+all physical/fixture launches retain their complete Tcl argv lists. Docker
+inspection was performed separately, never with a timeout inside a container.
+
+### Replayed diagnostic: geometry and fresh power pass; timing rejects
+
+Only **after the root-cause census, successful build and five real fixtures**
+did `replay-v1/` freeze a new diagnostic pre-DPL ODB. It starts from accepted
+m CTS ODB/state SHA-256
+`cb1c5ec0174a6e88d87c19dad2f3473516417ceacbaf492db629f4393a451d2c` /
+`4265aa0c4feb806b8c496b8391c5c30623803d3a0c48a56fa9e2cfbcdb65b266`.
+Container `physical-hold-origin-replay-v1`, ID
+`63cd1cd159f1e80e6f6ab654782ed3cca3f30f88d1c991ee9ffe8984cddc843e`,
+ran **22:55:24.916056701–22:57:43.083527438 UTC**, exit **1**, not OOM.
+The failure is the explicit unchanged STA gate, not a placement or power pass
+being promoted to a repaired LibreLane state.
+
+| Check | Fresh diagnostic result |
+| --- | --- |
+| New ordinary setup-buffer proofs | **117** analyzed: **99 local / 18 shared**; sources, destinations, complete traversed nets and three-view Liberty proofs retained. `rebuffer4469/4470` prove eTPU→eTPU. |
+| Pre-existing cells during hold insertion | All **19,063** cells present after setup remain present at exactly the same location at pre-DPL. No manual relocation. Old `fanout579/580` remain shared. |
+| Original raw-input displacement | **21,588** instances preserved; **11,374** moved by DPL, maximum **306.021 µm x / 52.92 µm y**, **0 violations** of **500 / 100 µm**. No snapped-origin rebase. |
+| Geometry | `check_placement` and all eight production ownership/outline/capacity checks pass. Die, rows, blockages, masters, nets, owners and fixed objects preserved relative to the frozen raw input. |
+| Shared capacity | **145,988.438 / 212,840.006 µm²**, printed utilization **0.6859**, below unchanged **85%**. |
+| Fresh candidate supplies / PSM | **43,177** supply ITerms correct; one SRAM, `VDD!` and `VDDARRAY!`→VPWR, `VSS!`→VGND. Both grids connected. Signal topology and geometry unchanged by reconnection. Separate accepted-CTS check also passes **37,905** supply pins. |
+| Fresh all-scene setup | WS **−0.9113234869130792 ns**, TNS **−1.6319950297534227 ns**: **reject**. |
+| Fresh all-scene hold | WS **+0.10119222413094237 ns**, TNS **0 ns**. |
+| Fresh electrical | **3 slew violations**, **0 capacitance / 0 fanout violations**: **reject**. SRAM `A_MEN`, `A_REN`, `A_DIN[4]` fail slew (reported **0.82 / 0.82 / 0.68 ns** vs **0.60 ns** limits). |
+
+Creation debug records the two eTPU midpoint proposals
+**(809.540, 287.335) / (811.220, 275.995) µm** being changed to
+**(1310.000, 287.335) / (1310.000, 275.995) µm** *before insertion*. This is
+not moving the old frozen q4 helpers and rebasing their displacement. Fresh
+hold repair still inserts **2,525** cells. The generalized patch also handles
+other eligible direct loads; it has no named receiver list.
+
+| Helper | New raw owner | New creation x (µm) | Diagnostic placed x (µm) | Absolute x move (µm) |
+| --- | --- | ---: | ---: | ---: |
+| `rebuffer4469` | eTPU | 1368.000 | 1368.000 | 0.000 |
+| `rebuffer4470` | eTPU | 1368.000 | 1368.000 | 0.000 |
+| `hold6752` | eTPU | 1310.000 | 1310.880 | 0.880 |
+| `hold6802` | eTPU | 1310.000 | 1317.120 | 7.120 |
+
+The ordinary buffers' creation locations are unchanged; only their newly
+proven owners change. Old ordinary buffers may undergo normal bounded DPL
+movement, but are not manually relocated or reassigned during insertion.
+The raw ODB SHA-256 is
+`da8291a9c8c304d5450d95fb88dc4b285f10663fb73d39cdf7b7aec26f2a770c`;
+post-DPL ODB:
+`5e8d93b26075e35aa84224559c647ff4ef9c1b6aa7aa2236c13e245f4ca5b87d`;
+powered rejected candidate:
+`b2ab68fbdb1f0e0b46248aedc8e98d5d0300c9d7e185d3ae9d1effdcc8f1cae7`.
+
+Exact evidence under `replay-v1/` includes:
+
+- `setup-ordinary-proofs.tcl-list`, `repaired-ordinary-proofs.tcl-list`,
+  `setup-origin-state.tcl-list`, `raw-origin-state.tcl-list`, insertion debug
+  in **`tool.log`**, and `diagnostic-pre-dpl.{odb,sdc}`.
+- `production-dpl-invocation.tcl-list` records **diamond** with `{ 500 100 }`;
+  `diagnostic-dpl-invocation.tcl-list` records the actual **default negotiation**
+  call with `{500 100}`. They are deliberately not called equivalent. Production
+  diamond has **not** been rerun/qualified on this new diagnostic input.
+- `raw-origin-displacement.tcl-list`, `placement-passed.tcl-list`,
+  `placed-candidate-power-passed.tcl-list`, `power-geometry-preserved.tcl-list`,
+  `final-timing.tcl-list`, full-clock-expanded scene/path/electrical reports in
+  `tool.log`, and `measurements-v2.tcl-list` from read-only `measure-replay.tcl`.
+- `final-inspect.json` retains the rejection. The powered ODB is a rejected
+  diagnostic artifact, **not an accepted step24 state**. Parasitics are
+  placement-estimated, not routed timing.
+
+**Remaining blockers:** production-diamond qualification, negative setup and
+three SRAM slew violations; then routing, antenna, IR/EM, DRC/LVS and signoff.
+The patch deliberately does not solve transparent downstream chains or general
+multi-rectangle ownership. Timing/electrical failures are numerically identical
+to the earlier manually named r diagnostic, but this run independently obtains
+them with generalized insertion logic, preserved raw-origin guards and a fresh
+power audit. Neither result is production acceptance. No timing exception,
+capacity relaxation, die expansion or power waiver is justified.
+
+## Previous diagnostic: geometric recovery is not placement acceptance
 
 The separately built **q3 baseline / q4 patched** OpenROAD comparison completed on the frozen m
 post-repair input. One added `groupAssignCellRegions()` call after negotiation grid initialization
@@ -19,9 +969,10 @@ not the legalizer's snapped internal origins. Four helpers exceed the **500 µm*
 | `hold6802` | eTPU | 811.220 | 1317.120 | 505.900 | 498.780 |
 
 The first three cannot reach their current owner fences within the guard even before row/site,
-occupancy and blockage constraints. The next investigation is the timing-repair insertion and
-ownership handoff **before creating a new frozen pre-DPL input**. Moving these frozen helpers or
-rebasing the displacement reference would hide the failure. No new helper classification is proven.
+occupancy and blockage constraints. This comparison motivated the timing-repair insertion and
+ownership investigation above **before creating a new frozen pre-DPL input**. Moving these frozen
+helpers or rebasing their displacement reference would hide this failure. The q comparison alone
+proved no new helper classification.
 
 Evidence is retained in `target/physical-audit/legalizer-build-m-q/`, including `FINDINGS.md`,
 separate build/replay logs, raw databases and hashes. Both builds use OpenROAD commit

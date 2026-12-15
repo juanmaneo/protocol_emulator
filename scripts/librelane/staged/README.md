@@ -15,6 +15,16 @@ These are **separate diagnostic structural copies**, not replacements for produc
 
 ## Current single-brick U flow
 
+**Revision boundary:** accepted m CTS below is for its frozen older RTL, not
+current host-enabled `tt_um_protocol_emulator`. Fresh production run **y**
+passes synthesis and both enabled checkers for the final-review generate-host/
+reset-gated source fingerprints below; **z** passes three-corner linked
+library/port/logical-power audits of y's **new** netlist. v/x apply only to their
+earlier source, not this final revision. **No current-source STA or physical
+stage is qualified.** Full staged-U integration for this wrapper is still
+absent; its legacy CPU fence is not a substitute. See
+[the final-review production evidence](RESULTS.md#final-review-host-enabled-wrapper--accepted-production-synthesis-y-and-linked-views-z).
+
 The production `br_brick` target is separate from the historical diagnostic
 copies below. `physical_config.py` uses one SRAM, four paired-nibble U fences,
 shared CPU control, one four-LUT eFPGA, one eTPU and a reserved perimeter corridor.
@@ -55,9 +65,17 @@ state or ODB**. The completed read-only **m2** audit verifies accepted-CTS
 placement, all supply hookups and connected VPWR/VGND grids. Fresh
 placement-estimated STA still has hold violations at all three corners and
 **−4.77992 ns slow-corner setup WS** (**−2.70928 ns register-to-register**).
-Neither capacity success nor legal CTS is timing closure. The next supported
-diagnostic is a raw pre-legalization capture of m step24, not another footprint
-expansion or a timing exception.
+Neither capacity success nor legal CTS is timing closure. The retained raw
+capture and q4 diagnostic legalizer comparison subsequently isolated four
+helper displacement failures. The subsequent
+[helper-origin/ownership diagnostic](helper_diagnostic/README.md) validates a
+conservative creation-origin correction and new-only connectivity ownership
+**before** freezing a new input. Diagnostic negotiation then passes geometry,
+**306.021 / 52.92 µm** original-input displacement, **68.59%** shared occupancy
+and fresh supply/PSM checks, but is **rejected** at **−0.911323487 ns setup WS**
+and **3 SRAM slew violations**. Accepted CTS and production defaults remain
+unchanged. Default negotiation is not production diamond; this new diagnostic
+input has not qualified production diamond, routing or signoff.
 [RESULTS.md](RESULTS.md#geometry-rebalance-m--fixed-die-and-unchanged-guards)
 records the exact frozen inputs, final job states and accepted/rejected stages.
 
@@ -124,6 +142,90 @@ pass for the two physical Python modules. Logs are
 Tests retain exact-85%-accept/86%-reject, local/mixed helpers, dummy loads,
 ambiguity/cycles/unconnected topology, full accounting and every safety gate.
 No routed fit or signoff is claimed.
+
+## Legacy Tiny Tapeout wrapper contract
+
+`src/config.json` resolves to `tiny_tapeout/src/config.json`. Its former four
+fabric SRAM placements were stale: production `br_brick` has one
+`data_sram/u_macro`. The current wrapper uses supported **`deferred_flatten`**:
+source hierarchy is **`brick/data_sram/u_macro`**, while the exact flattened
+physical instance is **`brick.data_sram.u_macro`**. Both Yosys checker guards
+remain explicitly enabled; the retained-`$paramod` rejection of historical u
+is resolved without changing the metric, checker or production runtime.
+
+The fixed origin **(60.48, 80.64) µm / N**, **10 µm** halo, fixed die,
+three Liberty views and port-only blackbox match the staged single-macro
+target. Both SRAM supply hooks use the exact literal anchored pattern
+**`^brick[.]data_sram[.]u_macro$`**: VDD! and VDDARRAY! to VPWR, VSS! to VGND.
+Timing, **500/100 µm original-input displacement**, capacity and power guards
+are unchanged; legacy density remains **85%**, clock **10.4 ns**.
+
+`pdn_regions.tcl` sources public `pdn_region_helpers.tcl`, validates the exact
+single hard macro and literal wrapper CPU prefix **`^brick[.]cpu[.]`** before
+sourcing the default grid, then creates the legacy CPU fence. Missing/extra/
+wrong-path/wrong-master/soft macros, missing CPU members, absent placement rows
+and region overflow fail closed. The **0.6** utilization, **2.0** aspect, site
+snapping and **95%** fit policy are retained. This is **not** full staged-U
+region/helper/capacity integration, which remains required before floorplan
+advancement.
+
+The current wrapper enables `.SRAM_HOST(1'b1)`, adding a client, not a macro.
+**This host-enabled RTL is a new revision not qualified by accepted m CTS or
+its diagnostics.** Late final review additionally changed `br_brick` to a
+generate-time host mux with parameter fatal guards and gated TT `imem_we` with
+global `rst_n`. **Earlier v/x synthesis/linked acceptance does not qualify
+these source changes.** Fresh y materializes the manifest's **17 RTL sources**
+and all PDK/config inputs, not an old netlist/state, and runs production
+Classic only through **`Checker.YosysSynthChecks`**.
+
+Final-review canonical RTL identities (the manifest aliases resolve here):
+
+| Source | SHA-256 |
+| --- | --- |
+| `systemverilog/rtl/br_brick.sv` | `1b81c89fe875a73c1c4cd6635b3d075bf2be14a6df57ee0e00289f7014edf088` |
+| `systemverilog/tiny_tapeout/tt_um_protocol_emulator.sv` | `c2e0432413a035a71711ba25d3b1890cd65a00f2d2c2df2ae1dca1f54789d881` |
+
+Synthesis y is accepted for those fingerprints: **20,410 instances,
+316,647.9918 µm² reported cell area, 0 unmapped cells, 0 synthesis-check errors**.
+The SRAM area is unknown in that statistic; it is not macro-inclusive physical
+occupancy. Both production checkers stay enabled; **98** retained runtime
+Python files and actual tool fingerprints match v without patches. Canonical,
+derived and resolved configs remain unchanged, including all guards/die/clock.
+The later skipped-flow “80/80” display is not physical completion.
+
+z links y's new accepted netlist with all three configured Liberty corners,
+checking the exact single SRAM, **43 signal-bit pins + 3 exact bus headers**,
+**49 used Liberty master definitions**, **11,239 CPU cells**, and **40,821 PG
+terminals / 0 bad**, with **0 warnings** in each corner. These are logical
+library/port/global-power audits, **not STA, physical PDN/PSM or placement**.
+Both jobs run detached/offline, resource-limited and without a job timeout,
+with separately polled final exit **0 / not OOM**. Exact inputs and reports are
+under `target/physical-audit/current-host-{y,z}-20261215/`.
+
+Earlier v's no-Liberty warnings and w's bus-header assertion failure remain
+retained historical nonpasses; y/z do not reuse their netlists or flow states.
+No floorplan, rows, macro placement, PDN grid, STA, CTS, routing or signoff was
+run; no new pre-DPL input was frozen. Do not substitute bare-brick U hooks for
+this wrapper or promote the old diagnostic tool to production.
+
+```sh
+python3 -B -m unittest discover -s test -p test_physical_config.py
+```
+
+All **62** wrapper contract tests pass, including source hierarchy,
+immutable single-macro views/supplies/fixed geometry, supported hierarchy mode,
+strict enabled checker flags, literal selectors and public fail-closed Tcl
+region entrypoints. The fixture is
+`tb_tt_wrapper_regions.tcl`; it fakes OpenDB beneath production procedures,
+not a test-only production switch. Compilation, Ruff format/lint and strict
+mypy pass. The staged suite remains **116 pass / 13 optional integrations
+skipped**, rerun for the final tree under y. See
+[the final-review production evidence](RESULTS.md#final-review-host-enabled-wrapper--accepted-production-synthesis-y-and-linked-views-z)
+for exact launches, source/tool/config/report hashes and remaining staged-U
+integration blocker. Earlier [v/x evidence](RESULTS.md#current-host-enabled-wrapper--accepted-production-synthesis-v-and-linked-views-x), the historical
+[t/u preflight and old setup/slew investigation](RESULTS.md#current-host-enabled-wrapper--fresh-production-preflight-tu)
+and [static correction evidence](RESULTS.md#shuttle-wrapper-contract-correction--static-checks-only)
+remain separate; none establishes current physical acceptance.
 
 ## Legacy diagnostic physical workflow
 

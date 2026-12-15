@@ -1,0 +1,133 @@
+--- a/src/rsz/src/RepairHold.cc
++++ b/src/rsz/src/RepairHold.cc
+@@ -649,6 +649,8 @@
+               odb::Point drvr_loc = db_network_->location(path_vertex->pin());
+               odb::Point buffer_loc((drvr_loc.x() + path_load_loc.x()) / 2,
+                                     (drvr_loc.y() + path_load_loc.y()) / 2);
++              buffer_loc
++                  = holdBufferLocation(load_pins, buffer_cell, buffer_loc);
+               // Despite checking for setup slack to insert the bufffer,
+               // increased slews downstream can increase delays and
+               // reduce setup slack in ways that are too expensive to
+@@ -694,3 +696,109 @@
++odb::Point RepairHold::holdBufferLocation(const sta::PinSeq& load_pins,
++                                          sta::LibertyCell* buffer_cell,
++                                          const odb::Point& proposed)
++{
++  // Diagnostic: choose a feasible creation origin, never move an existing cell.
++  // Transparent chains need a separate ownership proof; direct functional loads
++  // in one exclusive rectangle are the only case handled here.
++  odb::dbGroup* group = nullptr;
++  odb::dbNet* net = nullptr;
++  for (const sta::Pin* pin : load_pins) {
++    if (pin == nullptr || network_->isTopLevelPort(pin)
++        || resizer_->dontTouch(pin)) {
++      return proposed;
++    }
++    odb::dbITerm* iterm = nullptr;
++    odb::dbBTerm* bterm = nullptr;
++    odb::dbModITerm* mod_iterm = nullptr;
++    db_network_->staToDb(pin, iterm, bterm, mod_iterm);
++    if (iterm == nullptr || bterm != nullptr || mod_iterm != nullptr
++        || odb::dbIoType::INPUT != iterm->getIoType().getValue()
++        || odb::dbSigType::SIGNAL != iterm->getSigType().getValue()) {
++      return proposed;
++    }
++    odb::dbInst* inst = iterm->getInst();
++    sta::LibertyCell* cell = db_network_->libertyCell(inst);
++    odb::dbGroup* load_group = inst->getGroup();
++    odb::dbNet* load_net = iterm->getNet();
++    if (!inst->isPlaced() || !inst->getMaster()->isCore() || cell == nullptr
++        || cell->isBuffer() || load_group == nullptr || load_net == nullptr
++        || odb::dbSigType::SIGNAL != load_net->getSigType().getValue()
++        || (group != nullptr && group != load_group)
++        || (net != nullptr && net != load_net)) {
++      return proposed;
++    }
++    group = load_group;
++    net = load_net;
++  }
++  if (group == nullptr || net == nullptr || !net->getBTerms().empty()) {
++    return proposed;
++  }
++  int drivers = 0;
++  for (odb::dbITerm* iterm : net->getITerms()) {
++    if (odb::dbSigType::SIGNAL != iterm->getSigType().getValue()) {
++      return proposed;
++    }
++    if (odb::dbIoType::OUTPUT == iterm->getIoType().getValue()) {
++      ++drivers;
++    } else if (odb::dbIoType::INPUT != iterm->getIoType().getValue()) {
++      return proposed;
++    }
++  }
++  odb::dbRegion* region = group->getRegion();
++  if (1 != drivers || region == nullptr
++      || odb::dbRegionType::EXCLUSIVE != region->getRegionType()
++      || 1 != region->getBoundaries().size()) {
++    return proposed;
++  }
++  odb::dbBox* fence = *region->getBoundaries().begin();
++  for (const sta::Pin* pin : load_pins) {
++    odb::dbITerm* iterm = nullptr;
++    odb::dbBTerm* bterm = nullptr;
++    odb::dbModITerm* mod_iterm = nullptr;
++    db_network_->staToDb(pin, iterm, bterm, mod_iterm);
++    odb::dbBox* box = iterm->getInst()->getBBox();
++    if (box->xMin() < fence->xMin() || box->yMin() < fence->yMin()
++        || box->xMax() > fence->xMax() || box->yMax() > fence->yMax()) {
++      return proposed;
++    }
++  }
++  odb::dbMaster* master = db_network_->staToDb(buffer_cell);
++  if (master == nullptr || !master->isCore()) {
++    return proposed;
++  }
++  const odb::Rect core = db_network_->block()->getCoreArea();
++  const int x_min = std::max(fence->xMin(), core.xMin());
++  const int y_min = std::max(fence->yMin(), core.yMin());
++  const int x_max = std::min(fence->xMax(), core.xMax());
++  const int y_max = std::min(fence->yMax(), core.yMax());
++  const auto width = master->getWidth();
++  const auto height = master->getHeight();
++  if (0 == width || 0 == height || width > std::numeric_limits<int>::max()
++      || height > std::numeric_limits<int>::max()
++      || static_cast<long long>(x_max) - x_min < width
++      || static_cast<long long>(y_max) - y_min < height) {
++    return proposed;
++  }
++  const odb::Point selected(
++      std::clamp(proposed.x(), x_min, x_max - static_cast<int>(width)),
++      std::clamp(proposed.y(), y_min, y_max - static_cast<int>(height)));
++  if (selected != proposed) {
++    debugPrint(logger_,
++               RSZ,
++               "repair_hold",
++               1,
++               "diagnostic fence origin {} loads={} midpoint=({}, {}) "
++               "selected=({}, {})",
++               region->getName(),
++               load_pins.size(),
++               proposed.x(),
++               proposed.y(),
++               selected.x(),
++               selected.y());
++  }
++  return selected;
++}
++
+ void RepairHold::mergeInit(Slacks& slacks)
+ {
+   slacks[rise_index_][min_index_] = sta::INF;
+--- a/src/rsz/src/RepairHold.hh
++++ b/src/rsz/src/RepairHold.hh
+@@ -102,6 +102,9 @@
+                               bool loads_have_out_port,
+                               sta::LibertyCell* buffer_cell,
+                               const odb::Point& loc);
++  odb::Point holdBufferLocation(const sta::PinSeq& load_pins,
++                                sta::LibertyCell* buffer_cell,
++                                const odb::Point& proposed);
+   bool checkMaxSlewCap(const sta::Pin* drvr_pin);
+   void mergeInit(Slacks& slacks);
+   void mergeInto(Slacks& from, Slacks& result);

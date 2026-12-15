@@ -19,26 +19,33 @@
   "//": "CLOCK_PERIOD - Increase this in case you are getting setup time violations.",
   "//": "The value is in nanoseconds, so 10.4 ns == about 96 MHz.",
   "CLOCK_PERIOD": 10.4,
+  "CLOCK_UNCERTAINTY_CONSTRAINT": 0.25,
 
   "//": "Hold slack margin - Increase them in case you are getting hold violations.",
   "PL_RESIZER_HOLD_SLACK_MARGIN": 0.1,
+  "PL_RESIZER_SETUP_SLACK_MARGIN": 0.05,
   "GRT_RESIZER_HOLD_SLACK_MARGIN": 0.05,
+  "PL_MAX_DISPLACEMENT_X": 500,
+  "PL_MAX_DISPLACEMENT_Y": 100,
 
   "//": "RUN_LINTER, LINTER_INCLUDE_PDK_MODELS - Disabling the linter is not recommended!",
-  "RUN_LINTER": 1,
-  "LINTER_INCLUDE_PDK_MODELS": 1,
+  "RUN_LINTER": true,
+  "LINTER_INCLUDE_PDK_MODELS": true,
 
   "//": "If you need a custom clock configuration, read the following documentation first:",
   "//": "https://tinytapeout.com/faq/#how-can-i-map-an-additional-external-clock-to-one-of-the-gpios",
   "CLOCK_PORT": "clk",
 
-  "//": "Block placement: keep the module hierarchy in synthesis, so instance names carry the block",
-  "//": "they belong to, and give each block a placement region centred on the core. The regions are",
-  "//": "made in pdn_regions.tcl, which builds the default power grid first.",
-  "SYNTH_HIERARCHY_MODE": "keep",
+  "//": "Optimize hierarchically, then flatten with the supported LibreLane deferred_flatten mode.",
+  "//": "Flattened instance names retain dotted block prefixes. pdn_regions.tcl selects brick.cpu.",
+  "//": "This legacy CPU fence is not the complete staged U/capacity/ownership flow.",
+  "SYNTH_HIERARCHY_MODE": "deferred_flatten",
+  "ERROR_ON_UNMAPPED_CELLS": true,
+  "ERROR_ON_SYNTH_CHECKS": true,
   "PDN_CFG": "dir::pdn_regions.tcl",
+  "ERROR_ON_PDN_VIOLATIONS": true,
 
-  "//": "The SRAM macro RM_IHPSG13_1P_64x16_c2 (br_sram_macro, one per bridge) is hardened as a macro.",
+  "//": "One br_brick data SRAM: exact post-flatten brick.data_sram.u_macro with the wrapper prefix.",
   "//": "The vh file is a port-only blackbox for the linter and synthesis; the PDK model is not used.",
   "MACROS": {
     "RM_IHPSG13_1P_64x16_c2": {
@@ -46,10 +53,7 @@
       "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_64x16_c2.lef"],
       "vh": ["dir::RM_IHPSG13_1P_64x16_c2.v"],
       "instances": {
-        "brick/fabric/g_bridge[0].bridge/sram/u_macro": {"location": [741.12, 612.36], "orientation": "N"},
-        "brick/fabric/g_bridge[1].bridge/sram/u_macro": {"location": [1453.92, 321.3], "orientation": "N"},
-        "brick/fabric/g_bridge[2].bridge/sram/u_macro": {"location": [33.12, 321.3], "orientation": "N"},
-        "brick/fabric/g_bridge[3].bridge/sram/u_macro": {"location": [741.12, 34.02], "orientation": "N"}
+        "brick.data_sram.u_macro": {"location": [60.48, 80.64], "orientation": "N"}
       },
       "lib": {
         "nom_typ_1p20V_25C": ["pdk_dir::libs.ref/sg13cmos5l_sram/lib/RM_IHPSG13_1P_64x16_c2_typ_1p20V_25C.lib"],
@@ -58,11 +62,14 @@
       }
     }
   },
-  "//": "These are provisional SRAM placements, not rotated bridge/eTPU macros. Keep all four SRAMs.",
-  "//": "Connect each macro's supply pins to the grid, for every bridge's SRAM instance.",
+  "//": "Fixed staged macro origin/halo; this legacy wrapper is NOT a validated placement or signoff result.",
+  "//": "Host-enabled RTL is a new revision, not qualified by accepted stage m or its diagnostics.",
+  "FP_MACRO_HORIZONTAL_HALO": 10,
+  "FP_MACRO_VERTICAL_HALO": 10,
+  "//": "Connect both SRAM power bands and ground on the exact dotted single-macro path only.",
   "PDN_MACRO_CONNECTIONS": [
-    "brick/fabric/g_bridge.*/sram/u_macro VPWR VGND VDD! VSS!",
-    "brick/fabric/g_bridge.*/sram/u_macro VPWR VGND VDDARRAY! VSS!"
+    "^brick[.]data_sram[.]u_macro$ VPWR VGND VDD! VSS!",
+    "^brick[.]data_sram[.]u_macro$ VPWR VGND VDDARRAY! VSS!"
   ],
 
   "//": "Repair fanout to the std-cell liberty limit of 8 that signoff checks (the default target is",
@@ -82,11 +89,11 @@
   "//": "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
 
   "//": "Save some time",
-  "RUN_KLAYOUT_XOR": 0,
-  "RUN_KLAYOUT_DRC": 0,
+  "RUN_KLAYOUT_XOR": false,
+  "RUN_KLAYOUT_DRC": false,
 
   "//": "Don't put clock buffers on the outputs",
-  "DESIGN_REPAIR_BUFFER_OUTPUT_PORTS": 0,
+  "DESIGN_REPAIR_BUFFER_OUTPUT_PORTS": false,
 
   "//": "Reduce wasted space",
   "TOP_MARGIN_MULT": 1,
@@ -96,8 +103,9 @@
 
   "//": "Absolute die size",
   "FP_SIZING": "absolute",
+  "DIE_AREA": [0, 0, 1724.16, 710.64],
 
-  "GRT_ALLOW_CONGESTION": 1,
+  "GRT_ALLOW_CONGESTION": true,
 
   "IO_PIN_H_LENGTH": 2,
   "IO_PIN_V_LENGTH": 2,
@@ -110,15 +118,15 @@
   "PDN_HWIDTH": 2.0,
 
   "//": "Clock",
-  "RUN_CTS": 1,
+  "RUN_CTS": true,
 
   "//": "SRAM supplies need the multilayer grid. A core power ring is independently disabled.",
-  "PDN_MULTILAYER": 1,
-  "PDN_CORE_RING": 0,
+  "PDN_MULTILAYER": true,
+  "PDN_CORE_RING": false,
 
   "//": "MAGIC_DEF_LABELS may cause issues with LVS",
-  "MAGIC_DEF_LABELS": 0,
+  "MAGIC_DEF_LABELS": false,
 
   "//": "Only export pin area in LEF (without any connected nets)",
-  "MAGIC_WRITE_LEF_PINONLY": 1
+  "MAGIC_WRITE_LEF_PINONLY": true
 }
