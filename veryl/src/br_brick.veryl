@@ -1,9 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 // One Matriochki brick: a 32-bit CPU, one shared data SRAM, one eFPGA and one eTPU.
-// The fourth SRAM-arbiter slot is tied off; active clients are CPU (0), eTPU (1), and eFPGA (2).
+// SRAM clients are CPU (0), eTPU (1), eFPGA (2), and the optional TT serial host (3).
 // The four-lane ext/config/status ports are retained for the current Tiny Tapeout loader interface.
-// Only lane 0 is connected to hardware; lanes 1..3 are tied off, not additional brick blocks.
+// Only lane 0 is a fabric. SRAM_HOST reuses otherwise-unused legacy lanes for an internal
+// wrapper sideband, without changing the default interface or adding a fabric/SRAM:
+//   ext_in[1][3:0] = {select, go, shift, bit_in}; cfg_in[3] = independent SRAM/host reset_n;
+//   ext_out[1][1:0] = {rsp_bit, busy}. Requires N_EXT >= 4 and N_OUT >= 2 when enabled.
+// The serial protocol is br_efpga_client's.
+// In this mode rst_n still resets all original clients, but not the SRAM arbiter. The wrapper
+// must mask the sideband out of its legacy fabric views. All other legacy lanes remain ignored.
 module br_brick #(
     param N_EXT            : i32            = 8   ,
     param N_LUT            : i32            = 4   ,
@@ -15,6 +21,7 @@ module br_brick #(
     param ETPU_STREAM_ADDR : logic<(5 + 1)> = 6'd2,
     param ETPU_STREAM_COUNT: logic<(5 + 1)> = 6'd2,
     param ETPU_RESULT_ADDR : logic<(5 + 1)> = 6'd4,
+    param SRAM_HOST        : bit            = 1'b0,
 ) (
     clk          : input  clock                ,
     rst_n        : input  logic                ,
@@ -51,6 +58,12 @@ module br_brick #(
     etpu_busy    : output logic<(3 + 1)>       ,
     etpu_done    : output logic<(3 + 1)>       ,
 ) {
+    var continuous_ext_out: tri logic<(3 + 1), N_OUT>;
+    assign ext_out = continuous_ext_out;
+    var continuous_etpu_busy: tri logic<(3 + 1)>;
+    assign etpu_busy = continuous_etpu_busy;
+    var continuous_etpu_done: tri logic<(3 + 1)>;
+    assign etpu_done = continuous_etpu_done;
     var cpu_mem_req_valid            : logic              ;
     var cpu_mem_req_write            : logic              ;
     var cpu_mem_req_addr             : logic    <(6 + 1)> ;
@@ -97,24 +110,40 @@ module br_brick #(
     var efpga_rsp_data           : logic    <(15 + 1)>;
     var continuous_efpga_rsp_data: tri logic<(15 + 1)>;
     assign efpga_rsp_data = continuous_efpga_rsp_data;
-    var req_valid    : logic<(3 + 1)>          ;
-    var req_write    : logic<(3 + 1)>          ;
-    var req_addr     : logic<(3 + 1), (5 + 1)> ;
-    var req_wdata    : logic<(3 + 1), (15 + 1)>;
-    var req_ready    : logic<(3 + 1)>          ;
-    var rsp_valid    : logic<(3 + 1)>          ;
-    var rsp_data     : logic<(15 + 1)>         ;
-    var snoop_valid  : logic                   ;
-    var snoop_addr   : logic<(5 + 1)>          ;
-    var snoop_client : logic<(1 + 1)>          ;
-    var sram_ce      : logic                   ;
-    var sram_we      : logic                   ;
-    var sram_addr    : logic<(5 + 1)>          ;
-    var sram_wdata   : logic<(15 + 1)>         ;
-    var sram_rdata   : logic<(15 + 1)>         ;
-    var efpga_ext_out: logic<N_OUT>            ;
-    var efpga_int_out: logic<(2 + 1)>          ;
-    var efpga_int_in : logic<(1 + 1)>          ;
+    var host_req_valid           : logic    ;
+    var continuous_host_req_valid: tri logic;
+    assign host_req_valid = continuous_host_req_valid;
+    var host_req_write           : logic    ;
+    var continuous_host_req_write: tri logic;
+    assign host_req_write = continuous_host_req_write;
+    var host_req_addr           : logic    <(5 + 1)>;
+    var continuous_host_req_addr: tri logic<(5 + 1)>;
+    assign host_req_addr = continuous_host_req_addr;
+    var host_req_wdata           : logic    <(15 + 1)>;
+    var continuous_host_req_wdata: tri logic<(15 + 1)>;
+    assign host_req_wdata = continuous_host_req_wdata;
+    var sram_rst_n           : logic    ;
+    var continuous_sram_rst_n: tri logic;
+    assign sram_rst_n = continuous_sram_rst_n;
+    const HOST_WIDTHS_VALID: bit                      = ((N_EXT >= 4) && (N_OUT >= 2));
+    var   req_valid        : logic<(3 + 1)>          ;
+    var   req_write        : logic<(3 + 1)>          ;
+    var   req_addr         : logic<(3 + 1), (5 + 1)> ;
+    var   req_wdata        : logic<(3 + 1), (15 + 1)>;
+    var   req_ready        : logic<(3 + 1)>          ;
+    var   rsp_valid        : logic<(3 + 1)>          ;
+    var   rsp_data         : logic<(15 + 1)>         ;
+    var   snoop_valid      : logic                   ;
+    var   snoop_addr       : logic<(5 + 1)>          ;
+    var   snoop_client     : logic<(1 + 1)>          ;
+    var   sram_ce          : logic                   ;
+    var   sram_we          : logic                   ;
+    var   sram_addr        : logic<(5 + 1)>          ;
+    var   sram_wdata       : logic<(15 + 1)>         ;
+    var   sram_rdata       : logic<(15 + 1)>         ;
+    var   efpga_ext_out    : logic<N_OUT>            ;
+    var   efpga_int_out    : logic<(2 + 1)>          ;
+    var   efpga_int_in     : logic<(1 + 1)>          ;
     inst cpu: pe_cpu32 #(
         HAS_LO: HAS_LO,
         HAS_HI: HAS_HI,
@@ -206,34 +235,73 @@ module br_brick #(
     inst accelerator: etpu_single #(
         ACC_W: ACC_W,
     ) (
-        clk         : clk              ,
-        rst_n       : rst_n            ,
-        start       : efpga_ext_out[0] ,
-        base_addr   : ETPU_BASE_ADDR   ,
-        stream_addr : ETPU_STREAM_ADDR ,
-        stream_count: ETPU_STREAM_COUNT,
-        result_addr : ETPU_RESULT_ADDR ,
-        busy        : etpu_busy[0]     ,
-        done        : etpu_done[0]     ,
-        req_valid   : etpu_req_valid   ,
-        req_write   : etpu_req_write   ,
-        req_addr    : etpu_req_addr    ,
-        req_wdata   : etpu_req_wdata   ,
-        req_ready   : etpu_req_ready   ,
-        rsp_valid   : etpu_rsp_valid   ,
-        rsp_data    : etpu_rsp_data    ,
+        clk         : clk                    ,
+        rst_n       : rst_n                  ,
+        start       : efpga_ext_out[0]       ,
+        base_addr   : ETPU_BASE_ADDR         ,
+        stream_addr : ETPU_STREAM_ADDR       ,
+        stream_count: ETPU_STREAM_COUNT      ,
+        result_addr : ETPU_RESULT_ADDR       ,
+        busy        : continuous_etpu_busy[0],
+        done        : continuous_etpu_done[0],
+        req_valid   : etpu_req_valid         ,
+        req_write   : etpu_req_write         ,
+        req_addr    : etpu_req_addr          ,
+        req_wdata   : etpu_req_wdata         ,
+        req_ready   : etpu_req_ready         ,
+        rsp_valid   : etpu_rsp_valid         ,
+        rsp_data    : etpu_rsp_data          ,
     );
+    if (SRAM_HOST && !HOST_WIDTHS_VALID) :g_invalid_sram_host {
+        embed (inline) sv{{{
+            initial $fatal(1, "SRAM_HOST requires N_EXT >= 4 and N_OUT >= 2");
+        }}}
+    }
+    type cast_N_OUT = logic<N_OUT>;
+    if (SRAM_HOST && HOST_WIDTHS_VALID) :g_sram_host {
+        var host_busy   : logic;
+        var host_rsp_bit: logic;
+        assign continuous_sram_rst_n = cfg_in[3];
+        assign continuous_ext_out[1] = (({host_rsp_bit, host_busy}) as cast_N_OUT);
+        inst host_memory: br_efpga_client (
+            clk      : clk                        ,
+            rst_n    : (cfg_in[3] && ext_in[1][3]),
+            bit_in   : ext_in[1][0]               ,
+            shift    : ext_in[1][1]               ,
+            go       : ext_in[1][2]               ,
+            busy     : host_busy                  ,
+            rsp_bit  : host_rsp_bit               ,
+            req_valid: continuous_host_req_valid  ,
+            req_write: continuous_host_req_write  ,
+            req_addr : continuous_host_req_addr   ,
+            req_wdata: continuous_host_req_wdata  ,
+            req_ready: req_ready[3]               ,
+            rsp_valid: rsp_valid[3]               ,
+            rsp_data : rsp_data                   ,
+        );
+    } else :g_no_sram_host {
+        assign continuous_sram_rst_n     = rst_n;
+        assign continuous_host_req_valid = 1'b0;
+        assign continuous_host_req_write = 1'b0;
+        assign continuous_host_req_addr  = '0;
+        assign continuous_host_req_wdata = '0;
+        assign continuous_ext_out[1]     = '0;
+    }
     always_comb {
-        req_valid    = {1'b0, efpga_req_valid, etpu_req_valid, cpu_sram_req_valid};
-        req_write    = {1'b0, efpga_req_write, etpu_req_write, cpu_sram_req_write};
+        // Load mode may reset the clients while the host keeps the arbiter running. In particular,
+        // an eTPU in a write state must not commit another write on its reset edge.
+        req_valid    = {host_req_valid, ({rst_n repeat 3} & {efpga_req_valid, etpu_req_valid, cpu_sram_req_valid})};
+        req_write    = {host_req_write, efpga_req_write, etpu_req_write, cpu_sram_req_write};
         req_addr     = '0;
         req_addr[0]  = cpu_sram_req_addr;
         req_addr[1]  = etpu_req_addr;
         req_addr[2]  = efpga_req_addr;
+        req_addr[3]  = host_req_addr;
         req_wdata    = '0;
         req_wdata[0] = cpu_sram_req_wdata;
         req_wdata[1] = etpu_req_wdata;
         req_wdata[2] = efpga_req_wdata;
+        req_wdata[3] = host_req_wdata;
     }
     assign continuous_cpu_sram_req_ready = req_ready[0];
     assign continuous_etpu_req_ready     = req_ready[1];
@@ -246,7 +314,7 @@ module br_brick #(
     assign continuous_efpga_rsp_data     = rsp_data;
     inst sram_arbiter: br_sram_arbiter (
         clk         : clk         ,
-        rst_n       : rst_n       ,
+        rst_n       : sram_rst_n  ,
         req_valid   : req_valid   ,
         req_write   : req_write   ,
         req_addr    : req_addr    ,
@@ -271,12 +339,10 @@ module br_brick #(
         wdata: sram_wdata,
         rdata: sram_rdata,
     );
-    always_comb {
-        ext_out        = '0;
-        ext_out[0]     = efpga_ext_out;
-        etpu_busy[3:1] = '0;
-        etpu_done[3:1] = '0;
-    }
+    assign continuous_ext_out[0]     = efpga_ext_out;
+    assign continuous_ext_out[3:2]   = '0;
+    assign continuous_etpu_busy[3:1] = '0;
+    assign continuous_etpu_done[3:1] = '0;
     let _unused: tri logic = &{
         snoop_valid, snoop_addr, snoop_client, ext_in[3:1], cfg_shift[3:1], cfg_in[3:1], cfg_update[3:1], req_ready[3],
         rsp_valid[3], 1'b0

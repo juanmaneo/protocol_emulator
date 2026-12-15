@@ -1,0 +1,247 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// Tiny Tapeout top level: one Matriochki brick (32-bit CPU, shared SRAM, one eFPGA and one eTPU)
+// behind a byte-wide command loader. The protocol is in docs/info.md, and the pinout
+// is in tiny_tapeout/info.yaml.
+//
+// Run mode (uio_in[0] low): ui_in is pins_in and the eFPGA's external input bus; uo_out is the
+// output selected by out_sel (pins_out after reset). With the host disabled, uio_out[7:1] =
+// {pc, trap}; host mode replaces pc[4:0] debug pins as described below.
+//
+// Load mode (uio_in[0] high): CPU/eFPGA/eTPU are held in reset, so ui_in is not read as pins_in,
+// and ui_in carries a command stream. A header byte starts each command:
+//   0x00         IMEM: 128 data bytes, one per clock, high byte then low byte of words 0 to 63.
+//   0x10 | b     eFPGA chain lane b: 22 data bytes, each held for 8 clocks and sampled on the
+//                first; bit 7 first, byte 0 first. Lane 0 is the only physical eFPGA; lanes 1-3
+//                remain accepted by the loader for compatibility but have no hardware effect.
+//   0x20 | s     out_sel = s, no data.
+//   0x30 / 0x31 enable / disable the independent serial SRAM host port, no data.
+//   other        no-op, one clock.
+// The next byte after the last data byte is a new header. Dropping load aborts a loader command.
+//
+// Host mode (opt-in, retained across loads): uio[2] select, [3] step, [4] serial input;
+// uio[5] done, [6] serial output, [7] pc[5]. This never borrows ui_in or uo_out, so QDF's
+// output wires and request input remain independent. With select high, 23 step edges shift
+// {write, physical_addr[5:0], data[15:0]} MSB first. Stop stepping until done, then read
+// 16 response bits MSB first, sampling before each step edge. All inputs are synchronous to
+// clk; step is a clock enable, not a separate clock. Deselect to finish/abort; a granted write cannot
+// be undone. The host can preload while load holds the CPU reset, or access SRAM during run.
+//
+// eFPGA update. br_efpga's reset clears its active configuration, and the brick is in reset
+// during load, so cfg_update cannot take effect then. A chain only shifts during load (the chain
+// itself has no reset), and every fully shifted chain is marked valid; on the first clock after
+// load falls, cfg_update is pulsed for each valid lane. The physical brick connects lane 0 only.
+module tt_um_protocol_emulator (
+    clk    : input  clock         ,
+    rst_n  : input  logic         ,
+    ena    : input  logic         ,
+    ui_in  : input  logic<(7 + 1)>,
+    uo_out : output logic<(7 + 1)>,
+    uio_in : input  logic<(7 + 1)>,
+    uio_out: output logic<(7 + 1)>,
+    uio_oe : output logic<(7 + 1)>,
+) {
+    var continuous_uo_out: tri logic<(7 + 1)>;
+    assign uo_out = continuous_uo_out;
+    var continuous_uio_out: tri logic<(7 + 1)>;
+    assign uio_out = continuous_uio_out;
+    var continuous_uio_oe: tri logic<(7 + 1)>;
+    assign uio_oe = continuous_uio_oe;
+    // br_efpga with the br_brick defaults (N_EXT 8, N_LUT 4, N_OUT 8): see systemverilog/rtl/br_efpga.sv.
+    const CFG_BITS     : i32                   = 176;
+    const IMEM_LAST    : logic       <(7 + 1)> = 8'd127;
+    type cast_signed_8 = signed logic<8>      ;
+    const CFG_LAST     : logic       <(7 + 1)> = (((CFG_BITS - 1)) as cast_signed_8);
+    var   load         : tri logic            ;
+    var   load_q       : logic                ;
+    var   busy         : logic                ;
+    // a data-carrying command is in progress; the next byte is not a header
+    var cmd_cfg: logic;
+    // 1 = eFPGA chain, 0 = IMEM
+    var cmd_b: logic<(1 + 1)>;
+    // bridge of the eFPGA chain
+    var cnt: logic<(7 + 1)>;
+    // IMEM: byte index (word = cnt[6:1]); eFPGA: bit index
+    var high_byte: logic<(7 + 1)>;
+    var cfg_sreg : logic<(6 + 1)>;
+    // bits 6:0 of the current eFPGA byte, bit 6 next
+    var cfg_valid: logic    <(3 + 1)>;
+    var out_sel  : logic    <(3 + 1)>;
+    var last     : tri logic         ;
+    var cfg_bit  : tri logic         ;
+    enum host_state_t: logic    <(1 + 1)> {
+        HOST_COMMAND,
+        HOST_WAIT,
+        HOST_RESPONSE,
+    }
+    var host_state : host_state_t         ;
+    var host_mode  : logic                ;
+    var host_select: tri logic            ;
+    var host_shift : tri logic            ;
+    var host_go    : tri logic            ;
+    var host_done  : tri logic            ;
+    var host_count : logic       <(4 + 1)>;
+    assign load = uio_in[0];
+    assign last = (cnt == (if cmd_cfg ? CFG_LAST : IMEM_LAST));
+    // Bit 7 of each eFPGA byte goes straight from ui_in on its first clock; bits 6:0 follow from
+    // cfg_sreg on the next seven.
+    assign cfg_bit = (if (cnt[2:0] == 3'd0) ? ui_in[7] : cfg_sreg[6]);
+    always_ff (clk) {
+        if (!rst_n || !load) {
+            busy = 1'b0;
+            cnt  = 8'd0;
+        } else if !busy {
+            busy    = ((ui_in == 8'h00) || (ui_in[7:2] == 6'b0001_00));
+            cmd_cfg = ui_in[4];
+            cmd_b   = ui_in[1:0];
+            cnt     = 8'd0;
+        } else {
+            busy = !last;
+            cnt  = (cnt + 8'd1);
+            if (!cmd_cfg && !cnt[0]) {
+                high_byte = ui_in;
+            }
+            if cmd_cfg {
+                cfg_sreg = (if (cnt[2:0] == 3'd0) ? ui_in[6:0] : {cfg_sreg[5:0], 1'b0});
+            }
+        }
+    }
+    always_ff (clk) {
+        if !rst_n {
+            load_q    = 1'b0;
+            cfg_valid = 4'd0;
+            out_sel   = 4'd0;
+            host_mode = 1'b0;
+        } else {
+            load_q = load;
+            if ((load && !busy) && (ui_in[7:2] == 6'b0001_00)) {
+                cfg_valid[ui_in[1:0]] = 1'b0;
+            }
+            if (((load && busy) && cmd_cfg) && last) {
+                cfg_valid[cmd_b] = 1'b1;
+            }
+            if ((load && !busy) && (ui_in[7:4] == 4'h2)) {
+                out_sel = ui_in[3:0];
+            }
+            if ((load && !busy) && (ui_in[7:1] == 7'b0011000)) {
+                host_mode = !ui_in[0];
+            }
+        }
+    }
+    var cfg_shift           : logic    <(3 + 1)>;
+    var continuous_cfg_shift: tri logic<(3 + 1)>;
+    assign cfg_shift = continuous_cfg_shift;
+    var cfg_update           : logic    <(3 + 1)>;
+    var continuous_cfg_update: tri logic<(3 + 1)>;
+    assign cfg_update            = continuous_cfg_update;
+    assign continuous_cfg_shift  = ({((load && busy) && cmd_cfg) repeat 4} & (4'b0001 << cmd_b));
+    assign continuous_cfg_update = (cfg_valid & {(load_q && !load) repeat 4});
+    var pins_out               : logic    <(7 + 1)>         ;
+    var pc                     : logic    <(5 + 1)>         ;
+    var trap                   : logic                      ;
+    var trap_pc                : logic    <(5 + 1)>         ;
+    var trap_word              : logic    <(15 + 1)>        ;
+    var ext_out                : logic    <(3 + 1), (7 + 1)>;
+    var brick_ext_in           : logic    <(3 + 1), (7 + 1)>;
+    var continuous_brick_ext_in: tri logic<(3 + 1), (7 + 1)>;
+    assign brick_ext_in = continuous_brick_ext_in;
+    var etpu_busy  : logic<(3 + 1)>;
+    var etpu_done  : logic<(3 + 1)>;
+    var link_carry : logic         ;
+    var link_zero  : logic         ;
+    var link_shl_f : logic         ;
+    var link_shl_q : logic         ;
+    var link_shr_f : logic         ;
+    var link_shr_q : logic         ;
+    var link_flag_c: logic         ;
+    var link_flag_z: logic         ;
+    assign host_select = (host_mode && uio_in[2]);
+    assign host_shift  = ((host_select && uio_in[3]) && (host_state != host_state_t::HOST_WAIT));
+    assign host_go     = ((host_shift && (host_state == host_state_t::HOST_COMMAND)) && (host_count == 5'd22));
+    assign host_done   = (host_select && (host_state == host_state_t::HOST_RESPONSE));
+    // The client captures the final command bit and go together. Its busy rises on that edge,
+    // then falls only after the arbiter's registered SRAM response has been captured.
+    always_ff (clk) {
+        if (!rst_n || !host_select) {
+            host_state = host_state_t::HOST_COMMAND;
+            host_count = 5'd0;
+        } else {
+            if (host_state == host_state_t::HOST_COMMAND) {
+                if host_shift {
+                    if (host_count == 5'd22) {
+                        host_state = host_state_t::HOST_WAIT;
+                    } else {
+                        host_count = (host_count + 5'd1);
+                    }
+                }
+            } else if (host_state == host_state_t::HOST_WAIT) {
+                if !ext_out[1][0] {
+                    host_state = host_state_t::HOST_RESPONSE;
+                }
+            } else if (host_state == host_state_t::HOST_RESPONSE) {} else {
+                host_state = host_state_t::HOST_COMMAND;
+            }
+        }
+    }
+    // Lane 0 retains the original external input bus; lane 1 is an internal serial sideband,
+    // not a second eFPGA. The independent reset keeps only the SRAM path alive during load.
+    assign continuous_brick_ext_in = {16'd0, 4'd0, host_select, host_go, host_shift, uio_in[4], ui_in};
+    inst brick: br_brick #(
+        SRAM_HOST: 1'b1,
+    ) (
+        clk          : clk                                                ,
+        rst_n        : (rst_n && !load)                                   ,
+        pins_in      : ui_in                                              ,
+        pins_out     : pins_out                                           ,
+        pc           : pc                                                 ,
+        imem_we      : ((((rst_n && load) && busy) && !cmd_cfg) && cnt[0]),
+        imem_addr    : cnt[6:1]                                           ,
+        imem_data    : {high_byte, ui_in},
+        trap         : trap                                               ,
+        trap_pc      : trap_pc                                            ,
+        trap_word    : trap_word                                          ,
+        carry_lo_in  : 1'b0                                               ,
+        carry_hi_out : link_carry                                         ,
+        zero_lo_in   : 1'b1                                               ,
+        zero_hi_out  : link_zero                                          ,
+        shl_lo_in_f  : 1'b0                                               ,
+        shl_lo_in_q  : 1'b0                                               ,
+        shl_hi_out_f : link_shl_f                                         ,
+        shl_hi_out_q : link_shl_q                                         ,
+        shr_hi_in_f  : 1'b0                                               ,
+        shr_hi_in_q  : 1'b0                                               ,
+        shr_lo_out_f : link_shr_f                                         ,
+        shr_lo_out_q : link_shr_q                                         ,
+        flag_c_hi_in : 1'b0                                               ,
+        flag_z_hi_in : 1'b0                                               ,
+        flag_c_lo_out: link_flag_c                                        ,
+        flag_z_lo_out: link_flag_z                                        ,
+        ext_in       : brick_ext_in                                       ,
+        ext_out      : ext_out                                            ,
+        cfg_shift    : cfg_shift                                          ,
+        cfg_in       : {rst_n, {cfg_bit repeat 3}},
+        cfg_update   : cfg_update                                         ,
+        etpu_busy    : etpu_busy                                          ,
+        etpu_done    : etpu_done                                          ,
+    );
+    // Output views, index = out_sel: 0 pins_out, 1-4 ext_out[0-3] (only 1 is physical),
+    // 5 {etpu_busy, etpu_done}
+    // 6 trap_pc, 7 trap_word[15:8], 8 trap_word[7:0], 9-15 zero.
+    var view: tri logic<(15 + 1), (7 + 1)>;
+    // Legacy views 2..4 stay zero, including the internal host response on lane 1.
+    assign view               = {
+        {8'h00 repeat 7}, trap_word[7:0], trap_word[15:8], {2'b00, trap_pc}, {etpu_busy, etpu_done}, 24'd0, ext_out[0],
+        pins_out
+    };
+    assign continuous_uo_out  = view[out_sel];
+    assign continuous_uio_out = (if host_mode ?
+        {pc[5], ext_out[1][1], host_done, 3'b000, trap, 1'b0}
+    :
+        {pc, trap, 1'b0}
+    );
+    assign continuous_uio_oe  = (if host_mode ? 8'b1110_0010 : 8'b1111_1110);
+    let _unused: tri logic = &{
+        ena, uio_in[7:5], uio_in[1], ext_out[3:2], ext_out[1][7:2], link_carry, link_zero, link_shl_f, link_shl_q,
+        link_shr_f, link_shr_q, link_flag_c, link_flag_z, 1'b0
+    };
+}

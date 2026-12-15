@@ -22,6 +22,8 @@
 # QDF_PROGRAMS need initialized SRAM or a live feeder, neither supplied
 # by this wrapper loader. Their dedicated Rust suites verify the actual
 # packets, including the preloaded real-Brick RTL test (iverilog/vvp).
+# USB_CAPTURE_PROGRAMS need timed input plus serial-host SRAM readback;
+# their dedicated suite runs the production TT top and PDK SRAM.
 # The CLI and dedicated tests build with locked Cargo dependencies.
 
 import os
@@ -109,6 +111,7 @@ MEMORY_PROGRAMS: dict[str, tuple[str, ...]] = {
 class Prerequisite(Enum):
     SRAM_PRELOAD = "SRAM preload prepared from the .mem sidecar"
     LIVE_FEEDER = "live SRAM mailbox refills and request handshake"
+    USB_CAPTURE = "timed USB input and serial-host capture readback"
 
 
 QDF_PROGRAMS = {
@@ -116,6 +119,9 @@ QDF_PROGRAMS = {
     "qdf_1002.hex": Prerequisite.SRAM_PRELOAD,
     "qdf_1003.hex": Prerequisite.SRAM_PRELOAD,
     "qdf_stream.hex": Prerequisite.LIVE_FEEDER,
+}
+USB_CAPTURE_PROGRAMS = {
+    "usb_fs_capture.hex": Prerequisite.USB_CAPTURE,
 }
 
 
@@ -188,22 +194,31 @@ def memory_programs() -> dict[str, Path]:
                 f"{memory[hex_path.name]} and {hex_path}"
             )
             memory[hex_path.name] = hex_path
-    assert MEMORY_PROGRAMS.keys().isdisjoint(QDF_PROGRAMS), (
-        "memory event fixtures and prerequisite categories must be disjoint"
-    )
-    expected = MEMORY_PROGRAMS.keys() | QDF_PROGRAMS.keys()
+    categories = [
+        set(MEMORY_PROGRAMS),
+        set(QDF_PROGRAMS),
+        set(USB_CAPTURE_PROGRAMS),
+    ]
+    for index, category in enumerate(categories):
+        for other in categories[index + 1 :]:
+            assert category.isdisjoint(other), (
+                "memory event fixtures and prerequisite categories "
+                "must be disjoint"
+            )
+    prerequisites = QDF_PROGRAMS | USB_CAPTURE_PROGRAMS
+    expected = MEMORY_PROGRAMS.keys() | prerequisites.keys()
     assert memory.keys() == expected, (
         "memory fixture inventory differs: "
         f"unclassified {sorted(memory.keys() - expected)}; "
         f"missing {sorted(expected - memory.keys())}"
     )
-    for name, prerequisite in QDF_PROGRAMS.items():
-        qdf_path = memory[name]
-        assert qdf_path == EXAMPLES / name, (
+    for name, prerequisite in prerequisites.items():
+        example_path = memory[name]
+        assert example_path == EXAMPLES / name, (
             f"{name}: prerequisite coverage requires the canonical example"
         )
         if prerequisite is Prerequisite.SRAM_PRELOAD:
-            assert qdf_path.with_suffix(".mem").is_file(), (
+            assert example_path.with_suffix(".mem").is_file(), (
                 f"{name}: missing SRAM preload sidecar"
             )
     return memory
@@ -238,6 +253,38 @@ def check_qdf_programs() -> str:
     )
     assert run.returncode == 0, (
         f"QDF prerequisite tests failed:\n{run.stdout}\n{run.stderr}"
+    )
+    return run.stdout
+
+
+def check_usb_capture_programs() -> str:
+    """Require pin-only TT capture and host packet validation."""
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        raise FileNotFoundError("cargo")
+    # The ignored RTL test is mandatory here, not just the model tests.
+    run = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
+        [
+            cargo,
+            "test",
+            "--locked",
+            "--quiet",
+            "-p",
+            "protocol_emulator",
+            "--test",
+            "usb_firmware_capture",
+            "--test",
+            "usb_firmware_tt_capture",
+            "--",
+            "--include-ignored",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 0, (
+        f"USB capture prerequisite tests failed:\n{run.stdout}\n{run.stderr}"
     )
     return run.stdout
 
@@ -478,7 +525,7 @@ async def memory_programs_match_rust_events(dut: HierarchyObject) -> None:
 
 @cocotb.test()
 # ruff: ignore[unused-async] -- cocotb requires an async test entry point.
-async def prerequisite_programs_match_qdf_tests(
+async def prerequisite_programs_match_dedicated_tests(
     dut: HierarchyObject,
 ) -> None:
     memory = memory_programs()
@@ -487,3 +534,9 @@ async def prerequisite_programs_match_qdf_tests(
             f"{memory[name]}: dedicated QDF tests ({prerequisite.value})"
         )
     cocotb.log.info(check_qdf_programs())
+    for name, prerequisite in USB_CAPTURE_PROGRAMS.items():
+        cocotb.log.info(
+            f"{memory[name]}: dedicated USB capture tests "
+            f"({prerequisite.value})"
+        )
+    cocotb.log.info(check_usb_capture_programs())

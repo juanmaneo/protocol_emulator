@@ -3,7 +3,7 @@ project:
   title:        "Matriochki: A protocol emulator"
   author:       "Juan Manuel CABA"
   discord:      ""
-  description:  "One Matriochki brick: a 32-bit bit-banging CPU with an L1/L2/L3 cache, four SRAM bridges with eFPGAs, and four eTPUs, behind a byte-wide loader"
+  description:  "One Matriochki brick: a 32-bit bit-banging CPU, one shared 64x16 SRAM, one eFPGA and one eTPU, with a byte-wide loader and optional serial SRAM host"
   language:     "SystemVerilog"
   # Working target, optimistic. The final value comes from the worst path after place and route.
   clock_hz:     96000000
@@ -14,14 +14,9 @@ project:
   # Top module name must start with "tt_um_". Include the GitHub user name when submitting.
   top_module:  "tt_um_protocol_emulator"
 
-  # Source files live in ./src. Each one is listed separately, in compile order.
+  # Current one-brick dependencies in ./src, in compile order; SRAM models are supplied by the PDK.
+  # tiny_tapeout/test/run_qdf.sh consumes this list directly for pin-only integration tests.
   source_files:
-    - "br_efpga.sv"
-    - "br_efpga_client.sv"
-    - "br_sram_arbiter.sv"
-    - "br_cache.sv"
-    - "br_sram_macro.sv"
-    - "br_bridge.sv"
     - "pe_pkg.sv"
     - "pe_alu_slice.sv"
     - "pe_nibble.sv"
@@ -29,20 +24,22 @@ project:
     - "pe_instruction_memory.sv"
     - "protocol_emulator.sv"
     - "pe_cpu32.sv"
-    - "pe_cache.sv"
-    - "pe_cache_bridge.sv"
-    - "pe_cache_hier.sv"
+    - "br_cpu_sram_client.sv"
+    - "br_efpga.sv"
+    - "br_efpga_client.sv"
+    - "br_sram_arbiter.sv"
+    - "br_sram_macro.sv"
     - "etpu.sv"
     - "etpu_port.sv"
-    - "etpu_dual.sv"
-    - "br_etpu_grid.sv"
+    - "etpu_single.sv"
     - "br_brick.sv"
     - "tt_um_protocol_emulator.sv"
 
 # The pinout of the project. Leave unused pins blank. Do not delete or add any pins.
-# ui_in is shared: while running it is pins_in and the ext_in of all four eFPGAs, and while
-# loading it is the command byte stream. uo_out shows the view chosen by out_sel (pins_out after
-# reset); see docs/info.md.
+# ui_in is shared: while running it is CPU pins_in and the single eFPGA's ext_in, and while
+# loading it is the command byte stream. uo_out shows the selected view (pins_out after reset).
+# Header 30 enables the SRAM host on uio[6:2]; 31 disables it. Host mode never borrows ui/uo.
+# QDF labels apply to the QDF firmware with output view 0; see docs/info.md for safe pin turnaround.
 pinout:
   # Inputs
   ui[0]: "pins_in[0] + ext_in[0] / load byte[0]"
@@ -52,12 +49,12 @@ pinout:
   ui[4]: "pins_in[4] + ext_in[4] / load byte[4]"
   ui[5]: "pins_in[5] + ext_in[5] / load byte[5]"
   ui[6]: "pins_in[6] + ext_in[6] / load byte[6]"
-  ui[7]: "pins_in[7] + ext_in[7] / load byte[7]"
+  ui[7]: "pins_in[7] (QDF request) + ext_in[7] / load byte[7]"
 
   # Outputs
-  uo[0]: "pins_out[0] or selected view bit 0"
-  uo[1]: "pins_out[1] or selected view bit 1"
-  uo[2]: "pins_out[2] or selected view bit 2"
+  uo[0]: "pins_out[0] (QDF DATA) or selected view bit 0"
+  uo[1]: "pins_out[1] (QDF SCK) or selected view bit 1"
+  uo[2]: "pins_out[2] (QDF CS) or selected view bit 2"
   uo[3]: "pins_out[3] or selected view bit 3"
   uo[4]: "pins_out[4] or selected view bit 4"
   uo[5]: "pins_out[5] or selected view bit 5"
@@ -65,13 +62,13 @@ pinout:
   uo[7]: "pins_out[7] or selected view bit 7"
 
   # Bidirectional pins (all used as inputs or outputs as listed)
-  uio[0]: "load (input, high = command stream on ui, brick in reset)"
+  uio[0]: "load (input, high = commands on ui, CPU/eFPGA/eTPU reset; SRAM host stays active)"
   uio[1]: "trap (output)"
-  uio[2]: "pc[0] (output)"
-  uio[3]: "pc[1] (output)"
-  uio[4]: "pc[2] (output)"
-  uio[5]: "pc[3] (output)"
-  uio[6]: "pc[4] (output)"
+  uio[2]: "pc[0] (output) / host SELECT (input, active high)"
+  uio[3]: "pc[1] (output) / host STEP (input, clk enable)"
+  uio[4]: "pc[2] (output) / host MOSI (input)"
+  uio[5]: "pc[3] (output) / host DONE (output)"
+  uio[6]: "pc[4] (output) / host MISO (output)"
   uio[7]: "pc[5] (output)"
 
 # Do not change!

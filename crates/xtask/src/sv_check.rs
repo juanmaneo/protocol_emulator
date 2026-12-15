@@ -27,6 +27,9 @@ const QDF_PROGRAMS: [(&str, &str); 4] = [
     ),
 ];
 
+// Requires live USB input timing and serial-host readback, not constant-pin trace comparison.
+const USB_CAPTURE_PROGRAM: &str = "usb_fs_capture.hex";
+
 struct Check<'a> {
     root: &'a Path,
     work: &'a Path,
@@ -473,6 +476,35 @@ fn qdf_checks(check: &Check<'_>) -> Result<()> {
     Ok(())
 }
 
+fn usb_capture_checks(check: &Check<'_>) -> Result<()> {
+    let path = check.root.join("examples").join(USB_CAPTURE_PROGRAM);
+    fs::metadata(&path)
+        .with_context(|| format!("required USB capture example {}", path.display()))?;
+    println!(
+        "{}: pin-only TT USB capture and host packet validation",
+        path.display()
+    );
+    clean(
+        Command::new("cargo")
+            .current_dir(check.root)
+            .args(["test", "--locked", "--quiet", "--target-dir"])
+            .arg(check.root.join("target"))
+            .args([
+                "-p",
+                "protocol_emulator",
+                "--test",
+                "usb_firmware_capture",
+                "--test",
+                "usb_firmware_tt_capture",
+                "--",
+                "--include-ignored",
+            ]),
+        WARNINGS,
+        true,
+    )?;
+    Ok(())
+}
+
 fn examples(
     check: &Check<'_>,
     benches: &Benches,
@@ -492,6 +524,13 @@ fn examples(
             &padded,
             padded_listing(&text).with_context(|| format!("read listing {}", hex.display()))?,
         )?;
+        let usb_capture = hex
+            .file_name()
+            .is_some_and(|file| file == USB_CAPTURE_PROGRAM);
+        if usb_capture {
+            usb_capture_checks(check)?;
+            continue;
+        }
         if QDF_PROGRAMS
             .iter()
             .any(|(name, _)| hex.file_name().is_some_and(|file| file == *name))

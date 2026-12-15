@@ -1,9 +1,15 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
 // One Matriochki brick: a 32-bit CPU, one shared data SRAM, one eFPGA and one eTPU.
-// The fourth SRAM-arbiter slot is tied off; active clients are CPU (0), eTPU (1), and eFPGA (2).
+// SRAM clients are CPU (0), eTPU (1), eFPGA (2), and the optional TT serial host (3).
 // The four-lane ext/config/status ports are retained for the current Tiny Tapeout loader interface.
-// Only lane 0 is connected to hardware; lanes 1..3 are tied off, not additional brick blocks.
+// Only lane 0 is a fabric. SRAM_HOST reuses otherwise-unused legacy lanes for an internal
+// wrapper sideband, without changing the default interface or adding a fabric/SRAM:
+//   ext_in[1][3:0] = {select, go, shift, bit_in}; cfg_in[3] = independent SRAM/host reset_n;
+//   ext_out[1][1:0] = {rsp_bit, busy}. Requires N_EXT >= 4 and N_OUT >= 2 when enabled.
+// The serial protocol is br_efpga_client's.
+// In this mode rst_n still resets all original clients, but not the SRAM arbiter. The wrapper
+// must mask the sideband out of its legacy fabric views. All other legacy lanes remain ignored.
 module br_brick #(
     parameter int N_EXT = 8,
     parameter int N_LUT = 4,
@@ -14,7 +20,8 @@ module br_brick #(
     parameter logic [5:0] ETPU_BASE_ADDR = 6'd0,
     parameter logic [5:0] ETPU_STREAM_ADDR = 6'd2,
     parameter logic [5:0] ETPU_STREAM_COUNT = 6'd2,
-    parameter logic [5:0] ETPU_RESULT_ADDR = 6'd4
+    parameter logic [5:0] ETPU_RESULT_ADDR = 6'd4,
+    parameter bit SRAM_HOST = 1'b0
 ) (
     input  logic                  clk,
     input  logic                  rst_n,
@@ -85,6 +92,14 @@ module br_brick #(
   logic        efpga_req_ready;
   logic        efpga_rsp_valid;
   logic [15:0] efpga_rsp_data;
+
+  logic        host_req_valid;
+  logic        host_req_write;
+  logic [5:0]  host_req_addr;
+  logic [15:0] host_req_wdata;
+  logic        sram_rst_n;
+
+  localparam bit HOST_WIDTHS_VALID = (N_EXT >= 4) && (N_OUT >= 2);
 
   logic [3:0]       req_valid;
   logic [3:0]       req_write;
@@ -219,17 +234,57 @@ module br_brick #(
       .rsp_data(etpu_rsp_data)
   );
 
+  if (SRAM_HOST && !HOST_WIDTHS_VALID) begin : g_invalid_sram_host
+    initial $fatal(1, "SRAM_HOST requires N_EXT >= 4 and N_OUT >= 2");
+  end
+
+  if (SRAM_HOST && HOST_WIDTHS_VALID) begin : g_sram_host
+    logic host_busy;
+    logic host_rsp_bit;
+
+    assign sram_rst_n = cfg_in[3];
+    assign ext_out[1] = N_OUT'({host_rsp_bit, host_busy});
+    br_efpga_client host_memory (
+        .clk,
+        .rst_n    (cfg_in[3] && ext_in[1][3]),
+        .bit_in   (ext_in[1][0]),
+        .shift    (ext_in[1][1]),
+        .go       (ext_in[1][2]),
+        .busy     (host_busy),
+        .rsp_bit  (host_rsp_bit),
+        .req_valid(host_req_valid),
+        .req_write(host_req_write),
+        .req_addr (host_req_addr),
+        .req_wdata(host_req_wdata),
+        .req_ready(req_ready[3]),
+        .rsp_valid(rsp_valid[3]),
+        .rsp_data
+    );
+  end else begin : g_no_sram_host
+    assign sram_rst_n = rst_n;
+    assign host_req_valid = 1'b0;
+    assign host_req_write = 1'b0;
+    assign host_req_addr = '0;
+    assign host_req_wdata = '0;
+    assign ext_out[1] = '0;
+  end
+
   always_comb begin
-    req_valid = {1'b0, efpga_req_valid, etpu_req_valid, cpu_sram_req_valid};
-    req_write = {1'b0, efpga_req_write, etpu_req_write, cpu_sram_req_write};
+    // Load mode may reset the clients while the host keeps the arbiter running. In particular,
+    // an eTPU in a write state must not commit another write on its reset edge.
+    req_valid = {host_req_valid,
+                 {3{rst_n}} & {efpga_req_valid, etpu_req_valid, cpu_sram_req_valid}};
+    req_write = {host_req_write, efpga_req_write, etpu_req_write, cpu_sram_req_write};
     req_addr = '0;
     req_addr[0] = cpu_sram_req_addr;
     req_addr[1] = etpu_req_addr;
     req_addr[2] = efpga_req_addr;
+    req_addr[3] = host_req_addr;
     req_wdata = '0;
     req_wdata[0] = cpu_sram_req_wdata;
     req_wdata[1] = etpu_req_wdata;
     req_wdata[2] = efpga_req_wdata;
+    req_wdata[3] = host_req_wdata;
   end
 
   assign cpu_sram_req_ready = req_ready[0];
@@ -244,7 +299,7 @@ module br_brick #(
 
   br_sram_arbiter sram_arbiter (
       .clk,
-      .rst_n,
+      .rst_n(sram_rst_n),
       .req_valid,
       .req_write,
       .req_addr,
@@ -271,12 +326,10 @@ module br_brick #(
       .rdata(sram_rdata)
   );
 
-  always_comb begin
-    ext_out = '0;
-    ext_out[0] = efpga_ext_out;
-    etpu_busy[3:1] = '0;
-    etpu_done[3:1] = '0;
-  end
+  assign ext_out[0] = efpga_ext_out;
+  assign ext_out[3:2] = '0;
+  assign etpu_busy[3:1] = '0;
+  assign etpu_done[3:1] = '0;
 
   wire _unused = &{
     snoop_valid, snoop_addr, snoop_client, ext_in[3:1], cfg_shift[3:1], cfg_in[3:1],
