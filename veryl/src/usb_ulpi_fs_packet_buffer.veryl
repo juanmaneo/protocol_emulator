@@ -1,0 +1,334 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// Two packet slots per direction around the FS/LS frontend, all in the ULPI clock
+// domain. See docs/usb_ulpi.md for the complete handshake and loss contract.
+module usb_ulpi_fs_packet_buffer #(
+    param MAX_PACKET_BYTES: i32 = 128,
+) (
+    clk              : input  clock         ,
+    rst_n            : input  logic         ,
+    ulpi_data_i      : input  logic<(7 + 1)>,
+    ulpi_dir         : input  logic         ,
+    ulpi_nxt         : input  logic         ,
+    ulpi_data_o      : output logic<(7 + 1)>,
+    ulpi_data_oe     : output logic         ,
+    ulpi_stp         : output logic         ,
+    tx_allow         : input  logic         ,
+    tx_abort         : input  logic         ,
+    tx_valid         : input  logic         ,
+    tx_ready         : output logic         ,
+    tx_data          : input  logic<(7 + 1)>,
+    tx_last          : input  logic         ,
+    tx_active        : output logic         ,
+    tx_result_valid  : output logic         ,
+    tx_result_ready  : input  logic         ,
+    tx_result_status : output logic<(2 + 1)>,
+    rx_valid         : output logic         ,
+    rx_ready         : input  logic         ,
+    rx_data          : output logic<(7 + 1)>,
+    rx_last          : output logic         ,
+    rx_empty         : output logic         ,
+    rx_error         : output logic<(1 + 1)>,
+    rx_overflow      : output logic         ,
+    rx_overflow_clear: input  logic         ,
+    rx_cmd_valid     : output logic         ,
+    rx_cmd           : output logic<(7 + 1)>,
+) {
+    var continuous_tx_ready: tri logic;
+    assign tx_ready = continuous_tx_ready;
+    var continuous_tx_active: tri logic;
+    assign tx_active = continuous_tx_active;
+    var continuous_tx_result_valid: tri logic;
+    assign tx_result_valid = continuous_tx_result_valid;
+    var continuous_tx_result_status: tri logic<(2 + 1)>;
+    assign tx_result_status = continuous_tx_result_status;
+    var continuous_rx_valid: tri logic;
+    assign rx_valid = continuous_rx_valid;
+    var continuous_rx_data: tri logic<(7 + 1)>;
+    assign rx_data = continuous_rx_data;
+    var continuous_rx_last: tri logic;
+    assign rx_last = continuous_rx_last;
+    var continuous_rx_empty: tri logic;
+    assign rx_empty = continuous_rx_empty;
+    var continuous_rx_error: tri logic<(1 + 1)>;
+    assign rx_error = continuous_rx_error;
+    var continuous_rx_overflow: tri logic;
+    assign rx_overflow = continuous_rx_overflow;
+    const INDEX_WIDTH             : i32                        = (if (MAX_PACKET_BYTES >: 1) ?
+        $clog2(MAX_PACKET_BYTES)
+    :
+        1
+    );
+    const LENGTH_WIDTH            : i32                        = (if (MAX_PACKET_BYTES >: 0) ?
+        $clog2((MAX_PACKET_BYTES + 1))
+    :
+        1
+    );
+    type cast_signed_LENGTH_WIDTH = signed logic<LENGTH_WIDTH>;
+    const MAX_LENGTH              : logic       <LENGTH_WIDTH> = ((MAX_PACKET_BYTES) as cast_signed_LENGTH_WIDTH);
+    const TX_TOO_LONG             : logic       <(2 + 1)>      = 3'd5;
+    if (MAX_PACKET_BYTES <: 1) :g_bad_packet_size {
+        embed (inline) sv{{{
+            $error("usb_ulpi_fs_packet_buffer MAX_PACKET_BYTES must be at least 1");
+        }}}
+    }
+    enum tx_state_t: logic<(1 + 1)> {
+        TX_WAIT,
+        TX_RUN,
+        TX_RESULT,
+    }
+    var tx_mem                      : logic     <(7 + 1)>      [2, MAX_PACKET_BYTES];
+    var tx_length                   : logic     <LENGTH_WIDTH> [2]                  ;
+    var tx_too_long                 : logic                    [2]                  ;
+    var tx_write_slot_q             : logic                                         ;
+    var tx_read_slot_q              : logic                                         ;
+    var tx_write_length_q           : logic     <LENGTH_WIDTH>                      ;
+    var tx_read_index_q             : logic     <LENGTH_WIDTH>                      ;
+    var tx_filling_q                : logic                                         ;
+    var tx_discard_q                : logic                                         ;
+    var tx_count_q                  : logic     <(1 + 1)>                           ;
+    var tx_state_q                  : tx_state_t                                    ;
+    var tx_result_q                 : logic     <(2 + 1)>                           ;
+    var tx_accept                   : tri logic                                     ;
+    var tx_enqueue                  : tri logic                                     ;
+    var tx_pop                      : tri logic                                     ;
+    var rx_mem                      : logic     <(7 + 1)>      [2, MAX_PACKET_BYTES];
+    var rx_length                   : logic     <LENGTH_WIDTH> [2]                  ;
+    var rx_packet_error             : logic     <(1 + 1)>      [2]                  ;
+    var rx_write_slot_q             : logic                                         ;
+    var rx_read_slot_q              : logic                                         ;
+    var rx_write_length_q           : logic     <LENGTH_WIDTH>                      ;
+    var rx_read_index_q             : logic     <LENGTH_WIDTH>                      ;
+    var rx_capture_q                : logic                                         ;
+    var rx_count_q                  : logic     <(1 + 1)>                           ;
+    var rx_overflow_q               : logic                                         ;
+    var rx_has_space                : tri logic                                     ;
+    var rx_enqueue                  : tri logic                                     ;
+    var rx_pop                      : tri logic                                     ;
+    var rx_loss                     : tri logic                                     ;
+    var frontend_tx_valid           : logic                                         ;
+    var continuous_frontend_tx_valid: tri logic                                     ;
+    assign frontend_tx_valid = continuous_frontend_tx_valid;
+    var frontend_tx_ready          : logic             ;
+    var frontend_tx_data           : logic    <(7 + 1)>;
+    var continuous_frontend_tx_data: tri logic<(7 + 1)>;
+    assign frontend_tx_data = continuous_frontend_tx_data;
+    var frontend_tx_last           : logic    ;
+    var continuous_frontend_tx_last: tri logic;
+    assign frontend_tx_last = continuous_frontend_tx_last;
+    var frontend_tx_busy            : logic             ;
+    var frontend_tx_done            : logic             ;
+    var frontend_tx_status          : logic    <(2 + 1)>;
+    var frontend_rx_start           : logic             ;
+    var frontend_rx_valid           : logic             ;
+    var frontend_rx_ready           : logic             ;
+    var continuous_frontend_rx_ready: tri logic         ;
+    assign frontend_rx_ready = continuous_frontend_rx_ready;
+    var frontend_rx_data : logic<(7 + 1)>;
+    var frontend_rx_end  : logic         ;
+    var frontend_rx_error: logic<(1 + 1)>;
+    inst frontend: usb_ulpi_fs_frontend (
+        clk         : clk               ,
+        rst_n       : rst_n             ,
+        ulpi_data_i : ulpi_data_i       ,
+        ulpi_dir    : ulpi_dir          ,
+        ulpi_nxt    : ulpi_nxt          ,
+        ulpi_data_o : ulpi_data_o       ,
+        ulpi_data_oe: ulpi_data_oe      ,
+        ulpi_stp    : ulpi_stp          ,
+        tx_allow    : tx_allow          ,
+        tx_valid    : frontend_tx_valid ,
+        tx_ready    : frontend_tx_ready ,
+        tx_data     : frontend_tx_data  ,
+        tx_last     : frontend_tx_last  ,
+        tx_abort    : tx_abort          ,
+        tx_busy     : frontend_tx_busy  ,
+        tx_done     : frontend_tx_done  ,
+        tx_status   : frontend_tx_status,
+        rx_start    : frontend_rx_start ,
+        rx_valid    : frontend_rx_valid ,
+        rx_ready    : frontend_rx_ready ,
+        rx_data     : frontend_rx_data  ,
+        rx_end      : frontend_rx_end   ,
+        rx_error    : frontend_rx_error ,
+        rx_cmd_valid: rx_cmd_valid      ,
+        rx_cmd      : rx_cmd            ,
+    );
+    // A slot becomes reusable on the result handshake, including on that same edge.
+    assign continuous_tx_result_valid  = (rst_n && (tx_state_q == tx_state_t::TX_RESULT));
+    assign continuous_tx_result_status = (if tx_result_valid ? tx_result_q : 3'd0);
+    assign tx_pop                      = (tx_result_valid && tx_result_ready);
+    assign continuous_tx_ready         = (rst_n && ((tx_filling_q || (tx_count_q <: 2)) || tx_pop));
+    assign tx_accept                   = (tx_valid && tx_ready);
+    assign tx_enqueue                  = (tx_accept && tx_last);
+    assign continuous_tx_active        = frontend_tx_busy;
+    // Fully stage each packet before sending it. In particular, a bad PID can
+    // complete immediately while the frontend is still idle; never offer its tail
+    // as the PID of another packet.
+    assign continuous_frontend_tx_valid = (rst_n
+        && ((((tx_state_q == tx_state_t::TX_WAIT) && (tx_count_q != 0)) && !tx_too_long[tx_read_slot_q])
+            || ((((tx_state_q == tx_state_t::TX_RUN) && frontend_tx_busy) && !frontend_tx_done)
+                && (tx_read_index_q <: tx_length[tx_read_slot_q]))));
+    assign continuous_frontend_tx_data  = (if frontend_tx_valid ?
+        tx_mem[tx_read_slot_q][tx_read_index_q[(INDEX_WIDTH - 1):0]]
+    :
+        8'h00
+    );
+    assign continuous_frontend_tx_last  = (frontend_tx_valid
+        && ((tx_read_index_q + 1'b1) == tx_length[tx_read_slot_q]));
+    always_ff (clk) {
+        if !rst_n {
+            tx_write_slot_q   = 1'b0;
+            tx_write_length_q = '0;
+            tx_filling_q      = 1'b0;
+            tx_discard_q      = 1'b0;
+        } else if tx_accept {
+            if (tx_write_length_q <: MAX_LENGTH) {
+                tx_mem[tx_write_slot_q][tx_write_length_q[(INDEX_WIDTH - 1):0]] = tx_data;
+                tx_write_length_q                                               = (tx_write_length_q + 1'b1);
+            } else {
+                tx_discard_q = 1'b1;
+            }
+            tx_filling_q = !tx_last;
+            if tx_last {
+                tx_length[tx_write_slot_q]   = (if (tx_write_length_q <: MAX_LENGTH) ?
+                    (tx_write_length_q + 1'b1)
+                :
+                    tx_write_length_q
+                );
+                tx_too_long[tx_write_slot_q] = (tx_discard_q || (tx_write_length_q == MAX_LENGTH));
+                tx_write_slot_q              = !tx_write_slot_q;
+                tx_write_length_q            = '0;
+                tx_discard_q                 = 1'b0;
+            }
+        }
+    }
+    always_ff (clk) {
+        if !rst_n {
+            tx_count_q = 2'd0;
+        } else {
+            if ({tx_enqueue, tx_pop} == 2'b10) {
+                tx_count_q = (tx_count_q + 1'b1);
+            } else if ({tx_enqueue, tx_pop} == 2'b01) {
+                tx_count_q = (tx_count_q - 1'b1);
+            } else {
+                tx_count_q = tx_count_q;
+            }
+        }
+    }
+    always_ff (clk) {
+        if !rst_n {
+            tx_state_q      = tx_state_t::TX_WAIT;
+            tx_read_slot_q  = 1'b0;
+            tx_read_index_q = '0;
+            tx_result_q     = 3'd0;
+        } else {
+            if (tx_state_q == tx_state_t::TX_WAIT) {
+                if (tx_count_q != 0) {
+                    if tx_too_long[tx_read_slot_q] {
+                        tx_result_q = TX_TOO_LONG;
+                        tx_state_q  = tx_state_t::TX_RESULT;
+                    } else if (frontend_tx_valid && frontend_tx_ready) {
+                        tx_read_index_q = (tx_read_index_q + 1'b1);
+                        tx_state_q      = tx_state_t::TX_RUN;
+                    }
+                }
+            } else if (tx_state_q == tx_state_t::TX_RUN) {
+                if frontend_tx_done {
+                    tx_result_q = frontend_tx_status;
+                    tx_state_q  = tx_state_t::TX_RESULT;
+                } else if (frontend_tx_valid && frontend_tx_ready) {
+                    tx_read_index_q = (tx_read_index_q + 1'b1);
+                }
+            } else if (tx_state_q == tx_state_t::TX_RESULT) {
+                if tx_pop {
+                    tx_read_slot_q  = !tx_read_slot_q;
+                    tx_read_index_q = '0;
+                    tx_state_q      = tx_state_t::TX_WAIT;
+                }
+            } else {
+                tx_state_q = tx_state_t::TX_WAIT;
+            }
+        }
+    }
+    // The output is a complete packet, so its error bits are known on every beat.
+    // An empty RxActive interval is represented by one empty/last beat.
+    assign continuous_rx_valid          = (rst_n && (rx_count_q != 0));
+    assign continuous_rx_empty          = (rx_valid && (rx_length[rx_read_slot_q] == 0));
+    assign continuous_rx_last           = (rx_valid
+        && (rx_empty || ((rx_read_index_q + 1'b1) == rx_length[rx_read_slot_q])));
+    assign continuous_rx_data           = (if (rx_valid && !rx_empty) ?
+        rx_mem[rx_read_slot_q][rx_read_index_q[(INDEX_WIDTH - 1):0]]
+    :
+        8'h00
+    );
+    assign continuous_rx_error          = (if rx_valid ? rx_packet_error[rx_read_slot_q] : 2'b00);
+    assign rx_pop                       = ((rx_valid && rx_ready) && rx_last);
+    assign rx_has_space                 = ((rx_count_q <: 2) || rx_pop);
+    assign rx_enqueue                   = (frontend_rx_end && rx_capture_q);
+    assign continuous_frontend_rx_ready = ((rst_n && rx_capture_q) && (rx_write_length_q <: MAX_LENGTH));
+    assign rx_loss                      = ((frontend_rx_start && !rx_has_space)
+        || (frontend_rx_valid && !frontend_rx_ready));
+    assign continuous_rx_overflow       = (rst_n && rx_overflow_q);
+    always_ff (clk) {
+        if !rst_n {
+            rx_write_slot_q   = 1'b0;
+            rx_write_length_q = '0;
+            rx_capture_q      = 1'b0;
+        } else {
+            if frontend_rx_start {
+                rx_capture_q      = rx_has_space;
+                rx_write_length_q = '0;
+            }
+            if (frontend_rx_valid && frontend_rx_ready) {
+                rx_mem[rx_write_slot_q][rx_write_length_q[(INDEX_WIDTH - 1):0]] = frontend_rx_data;
+                rx_write_length_q                                               = (rx_write_length_q + 1'b1);
+            }
+            if frontend_rx_end {
+                rx_capture_q = 1'b0;
+                if rx_capture_q {
+                    rx_length[rx_write_slot_q]       = rx_write_length_q;
+                    rx_packet_error[rx_write_slot_q] = frontend_rx_error;
+                    rx_write_slot_q                  = !rx_write_slot_q;
+                }
+            }
+        }
+    }
+    always_ff (clk) {
+        if !rst_n {
+            rx_count_q = 2'd0;
+        } else {
+            if ({rx_enqueue, rx_pop} == 2'b10) {
+                rx_count_q = (rx_count_q + 1'b1);
+            } else if ({rx_enqueue, rx_pop} == 2'b01) {
+                rx_count_q = (rx_count_q - 1'b1);
+            } else {
+                rx_count_q = rx_count_q;
+            }
+        }
+    }
+    always_ff (clk) {
+        if !rst_n {
+            rx_read_slot_q  = 1'b0;
+            rx_read_index_q = '0;
+        } else if (rx_valid && rx_ready) {
+            if rx_last {
+                rx_read_slot_q  = !rx_read_slot_q;
+                rx_read_index_q = '0;
+            } else {
+                rx_read_index_q = (rx_read_index_q + 1'b1);
+            }
+        }
+    }
+    // No finite FIFO can retain arbitrary PHY traffic. Loss has priority over a
+    // simultaneous clear so even a completely unbufferable interval is reported.
+    always_ff (clk) {
+        if !rst_n {
+            rx_overflow_q = 1'b0;
+        } else if rx_loss {
+            rx_overflow_q = 1'b1;
+        } else if rx_overflow_clear {
+            rx_overflow_q = 1'b0;
+        }
+    }
+}
