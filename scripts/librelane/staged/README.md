@@ -13,17 +13,234 @@ These are **separate diagnostic structural copies**, not replacements for produc
 - `tb_br_stage.sv` runs instructions on the actual CPU. No forced internal nets,
   substitute CPU, bypassed cache, fake responding memory or SRAM-size reduction.
 
+## Host-enabled Tiny Tapeout U flow
+
+**Spatial ECO reservation resolves the helper/functional displacement blocker;
+the routed, filled candidate now passes the real pinned Tiny Tapeout precheck
+(10/10 applicable checks), including the actual CMOS5L DRC deck.** This is
+**not integrated signoff**: the unchanged full native flow exits 1 with
+**four Magic DRC errors** and extracted slow-corner setup **−3.3134 ns /
+67 violations**. Six antenna violations and SRAM slew/capacitance failures
+also remain. Native CMOS5L KLayout DRC and hierarchical/block-level LVS pass;
+this does not waive Magic, timing, electrical or antenna failures. The initial actual precheck
+fails 20 power-pin LEF edge checks; a target-only native terminal-export
+prototype corrects which physically continuous PG stripes are external pins.
+All internal PG metal, placement, signal/clock routing and connectivity are
+unchanged, independently checked before regenerating GDS/LEF and rerunning the
+full precheck. No LEF text or checker is patched.
+
+The subsequent PG-aware macro-clearance candidate removes all four Magic
+markers in a **filled/tapped diagnostic**; full native Magic and CMOS5L KLayout
+DRC both report zero. That input has unfinished antenna repair and is not an
+accepted route/signoff result, so no experimental PDN/configuration is promoted.
+Fresh all-corner electrical checkers now reject measured violations instead of
+silently using native empty corner selectors. Repeated native legalization
+exposes a pinned algorithm-state bug: after the first diamond finishing pass,
+a later explicit false diamond argument still selects diamond search. The
+incremental-only policy fails to solve that state issue. A target-only
+fresh-process-per-antenna-batch prototype preserves the complete original
+history across process boundaries. Both full attempts finish all six internal
+routes and all five diode batches without the legalizer failure, but exhaust
+the unchanged repair budget with **5 and 7 antenna violations**. Neither has an
+accepted outer route or new submission precheck. A separate supported native
+global-guide attempt inserts **six real jumpers**, reaches global antenna0,
+then ends actual detailed routing at **DRC0 / five Metal3 antenna violations**.
+The detailed reports show diode diffusion protection only becomes available
+at Metal4 on those gates; merely adding more diodes does not ensure earlier
+Metal3 protection. Native Metal3 jumpers require Metal5, above the unchanged
+Metal4 signal ceiling. The next physical capability must provide real
+victim-to-diode lower-metal connectivity or reduce the exposed Metal3 area,
+not widen rules/layers or reset origins.
+
+These attempts start from separately audited extracted-RC native ECO
+candidates. Diagnostic fresh route0 extraction improves slow setup from
+−3.3134 ns to −1.5271 ns; a second, stricter internal optimization target reaches
+−0.7557 ns / 10 violations, but still has three SRAM slew and two
+output-capacitance failures. Fresh extraction of the final jumper view measures
+**−0.696809 ns / four setup violations**, one SRAM slew (`A_DIN[7]`
+0.599175 ns > 0.595200 ns), zero capacitance violations in all corners and no
+negative hold slack; clock leaf37 still exceeds fanout8. Its independent
+full-history/row/ownership/capacity/native/PG audit passes, not its antenna or
+timing gate. The four setup failures include three harness I/O paths as well
+as the carry/zero path. Neither provisional optimizer slack nor diagnostic
+extracted timing/DRC0 is integrated signoff. No new process-lifetime, ECO,
+jumper or PDN capability is promoted. BL's passing precheck artifacts remain
+intact; fresh fill/signoff/precheck for these newer candidates is blocked by
+the real detailed-antenna gate. All own physical containers have exited.
+
+The retained opt-in reservation capability passes native lifecycle and strict
+production-factory CTS/post-CTS replay. The 2,751 hold buffers consume
+whitespace established before CTS, not extra displacement allowance. The worst
+sampled shared raw-demand window falls to 67.9605%; both native post-CTS passes
+keep the same first origins and 500/100 µm guards. Four full detailed routes
+finish at zero native DRC; independent routed and filled-view audits pass on
+24,722 routed cells plus 59,911 actual filler/decap cells. Native routing DRC0
+does not waive the seven unsupported `DRT-0349` enclosure warnings.
+
+The 60 µm westward rebudget, lower-metal PDN and continuous-terminal export
+remain target-only; the default plan/grid is unchanged. Earlier unreserved
+continuations still fail functional post-CTS displacement. The historical
+unfilled/unrouted 1,550-`NW.b` report is not substituted for fresh final DRC.
+See [RESULTS.md](RESULTS.md) for exact commands, accepted boundaries, failed
+attempts, final native signoff status, fingerprints and remaining blockers.
+
+`physical_config.py standalone --tt-config <json>` integrates the current
+`tt_um_protocol_emulator` with the same U geometry and physical factory used
+below. The JSON must be the output of the pinned tt-support-tools
+`librelane_user_config` for `ihp-sg13cmos5l`, `8x4`, the current manifest's
+17 sources, and its unmodified `tt_block_8x4_pgvdd.def`. The generator verifies
+the exact top, die and complete canonical source sequence and fingerprints the
+harness template. The generated configuration retains `RT_MAX_LAYER=Metal4`,
+the 10.4 ns clock, both synthesis checkers, fixed SRAM/views/supplies, all
+placement/timing/power limits and signoff checks. It does not inherit the
+standalone characterization `AREA 0` strategy: the current wrapper keeps the
+production `DELAY 4` default. Explicit canonical wrapper strategy overrides are
+preserved.
+
+Fresh generated configs explicitly select every corner for native
+`MAX_SLEW_VIOLATION_CORNERS` and `MAX_CAP_VIOLATION_CORNERS`, after merging
+external harness settings. The pinned checkers otherwise default to empty
+selectors even with all-corner timing enabled. This makes measured electrical
+failures fatal; it is not electrical repair. Historical configs remain
+immutable and need a separate explicit all-corner check, not an inferred pass
+from their native default checker returns.
+
+```sh
+python3 -B -m scripts.librelane.staged.physical_config standalone \
+  --pdk-root target/pdk --output-root target/tt-physical-new \
+  --tt-config target/tt-user-config.json
+```
+
+Generate the harness JSON through the pinned support-tools helper, not by
+inventing pin locations. Materialize source aliases and the DEF in a new
+read-only snapshot for actual runs; preserve old outputs. The fresh preparation
+and detached launch commands, exact helper/tool/PDK pins and measured stage
+boundaries are in [RESULTS.md](RESULTS.md). Use `physical_flow_class()`, not plain
+Classic, to run the generated config. The root `scripts/tt_precheck.sh` remains
+the compatibility entry point for the separate Rust-owned TT workflow; invoking
+its legacy build does not automatically install these staged hooks.
+
+The physical inventory strips only the literal `brick/` hierarchy boundary.
+Paired nibble, shared fetch, eFPGA, SRAM and eTPU ownership remains unchanged.
+Mapped wrapper glue (`_N_`) consumes shared capacity; mapped brick glue and the
+required live `brick/g_sram_host/host_memory` consume SRAM-region capacity.
+Unknown child hierarchies, excess hardware, wrong/missing macros and missing
+host logic still fail closed. The legacy PDN-time CPU fence is not combined
+with the staged fences. The generated default still uses the inherited PDK
+grid. The target-only lower-metal PDN experiment is not a production default.
+
+Every legalization snapshots all actual cell origins immediately before stock
+detailed placement and independently checks the resulting displacement against
+the unchanged 500/100 µm limits. CTS uses native diamond. Ordinary diamond and
+negotiation can move existing cells beyond the configured native search window,
+so native success never replaces the independent raw-origin audit. Nested TT
+detailed-route diode repair uses incremental negotiation first: repacking an
+already legal design stranded an existing diode despite available regional
+capacity. Other TT boundaries retain stock full negotiation. An incremental
+diamond finishing pass remains at post-GPL, post-CTS, post-GRT and antenna
+repair for cut-row/blocked-pin recovery. Both passes are
+audited against the **same first raw origins**; the finishing pass never gets
+a new displacement reference. Bare-brick targets retain diamond. Neither algorithm nor regrouping can rebase that snapshot
+or waive a displacement failure. Append-only `legalization-inputs.tcl-list`
+records retain original coordinates, assignments and electrical owner proofs.
+Unexpected instance inventory changes also fail. This is separate from placement
+legality, outlines, 85% regional row capacity and actual zero PDN counters.
+Successful legalization boundaries also run fresh `check_power_grid` on VPWR and VGND before accepting
+views; inherited PDN-generation counters cannot qualify new cell placement.
+An unlegalized global placement is not a physical-power result. A completed
+physical stage is not timing closure, routing/signoff or Tiny Tapeout precheck
+acceptance.
+
+For the TT wrapper, hierarchy-unowned data and clock buffers are not forced
+into shared fetch or a remote sink fence. Every loaded Liberty view must prove
+a non-inverting, non-tristate A→X buffer. Checked, single-driver connectivity determines real
+source and sink regions. Local buffers are restricted to that endpoint region;
+cross-region link buffers may also use shared infrastructure. The nearest
+eligible fence must contain an actual complete row and aligned site reachable
+within the existing x/y displacement budgets; a continuous rectangle alone is
+not sufficient near a fence edge. No eligible owner is a hard failure, not
+permission to borrow an unrelated region. Selection changes group membership
+only. Explicit RTL hierarchy remains authoritative, and all helpers consume
+regional capacity and pass the same
+placement, supply/grid and timing checks as other cells. Clock and data proofs
+are recorded separately. TT clock-only output-disconnected dummy loads now
+use their driving subnet's real source/sink candidates and the same reachable
+row/site selection, with separate `load_proofs`. Their buffer or inverter
+function and non-tristate ports must match in every loaded Liberty corner;
+the output must be disconnected and the input must be a clock. A mixed eTPU/
+tiny2 subnet does not make its passive load shared-fetch logic. Assignment
+never moves a load or rewrites its insertion origin. Hold delays retain their
+checked downstream-region policy. Neither kind is exempt from displacement,
+capacity, placement or power checks.
+
+Native antenna repair is also an insertion boundary. The local flow subclass
+wraps the pinned `RepairAntennas` composite's actual `DiodeInsertion` child and
+intercepts native `repair_antennas` calls inside `DetailedRouting`. Only native
+`ANTENNA_<number>` instances of `sg13cmos5l_antennanp`, with one connected input,
+no logic output and checked passive Liberty views, can be added. Their real
+source/sink connectivity determines eligible owners just like link buffers;
+passive diodes are never treated as functional endpoints. They consume capacity.
+Existing cells keep their **pre-native-insertion** displacement references;
+new diodes use their first observed native output coordinates. Repeated detailed
+routing repair extends that same reference with new diodes only, never resetting
+old entries. `insertion-inputs.tcl-list`, `antenna-insertions.tcl-list` and
+`route-inputs.tcl-list` retain the relevant native and accepted references, while
+`observed_locations` distinguishes current proof coordinates from the acceptance
+budget. Nonzero post-DRT insertion explicitly rips up old ordinary signal/clock
+wires before re-legalizing: moving cells invalidates their existing routing,
+not just the diode net. A zero-insertion native return must preserve the exact
+instance census and coordinates; existing detailed wires are retained because
+native DRT may skip rerouting that case. Power/ground routing is never removed. Checked regrouping and
+legalization are followed by fresh global routing, the pinned native
+`set_power_nets.tcl` initializer and normal supply reconnection, then
+placement/outlines/VPWR/VGND checks. Derived `VDD_NET`/`GND_NET` aliases must not
+be assumed to survive between tool processes or replaced with hardcoded nets.
+Moving a diode can change antenna results;
+the real downstream antenna check and all final signoff checks remain enabled.
+
+### Opt-in pre-CTS/ECO row-site reservation
+
+`eco_reservation.tcl` is a retained physical capability, not a grid waiver.
+A new snapshot may explicitly set integer `physical_target.eco_row_reservation`
+to `1`; omission or `0` leaves the default flow unreserved. It is qualified only
+for the current TT wrapper, not bare-brick variants. The executed candidate uses
+the target-only BB geometry rebudget; the unrebudgeted default plus reservation
+has not been physically qualified.
+
+The policy withholds every fourth complete actual row, phase 1, in shared and
+eFPGA before real global placement. It cuts actual row sites for fenced DPL and
+adds matching hard shadows for GPL density modeling. Blockages alone were
+ignored by fenced DPL; cuts alone did not change GPL's raw placement. The tested
+combined representation reserves 61 segments, 63,273.5712/21,065.184 µm² in
+shared/eFPGA. Remaining real-site capacity must still meet the 85% guard. SRAM
+pin-access halo sites, existing obstacles, PG wiring and all cell coordinates
+are unchanged.
+
+Reservations persist in the ODB. Immediately before native CTS insertion, the
+hook proves all withheld sites empty, restores the exact original rows and
+removes only its own tagged shadows. It proves no cell moved. Missing or corrupt
+persistence, changed original rows/obstacles, occupied vacancies, implicit
+adoption and recreation after release fail closed. No functional/helper cell is
+fixed, repositioned or given a new origin by this capability. Normal CTS/hold
+insertion and both native legalization passes retain the existing raw-origin,
+ownership, outline, placement and fresh VPWR/VGND checks.
+
+`physical_config.py` copies and fingerprints the module in each new immutable
+configuration. Regenerate into a fresh `target/` output after this interface
+change: older generated configurations do not contain this hook and must not be
+mixed with the newer factory. `test_eco_reservation.py` covers configuration and
+lifecycle failures; `tb_eco_reservation.tcl` exercises real OpenDB site creation,
+persistence, negative release and exact restoration/placement/PG integration.
+Executed native argv and receipts are linked from [RESULTS.md](RESULTS.md).
+
 ## Current single-brick U flow
 
-**Revision boundary:** accepted m CTS below is for its frozen older RTL, not
-current host-enabled `tt_um_protocol_emulator`. Fresh production run **y**
-passes synthesis and both enabled checkers for the final-review generate-host/
-reset-gated source fingerprints below; **z** passes three-corner linked
-library/port/logical-power audits of y's **new** netlist. v/x apply only to their
-earlier source, not this final revision. **No current-source STA or physical
-stage is qualified.** Full staged-U integration for this wrapper is still
-absent; its legacy CPU fence is not a substitute. See
-[the final-review production evidence](RESULTS.md#final-review-host-enabled-wrapper--accepted-production-synthesis-y-and-linked-views-z).
+**Revision boundary:** accepted m CTS below is for its frozen older bare-brick
+RTL, not current host-enabled `tt_um_protocol_emulator`. y/z are earlier
+synthesis/linked-only audits of the host-enabled revision. The new wrapper
+integration above and fresh executions in [RESULTS.md](RESULTS.md) supersede
+only the explicitly measured stages, not any remaining timing, routing, signoff
+or precheck gate. The historical legacy CPU fence is not a staged-U result.
 
 The production `br_brick` target is separate from the historical diagnostic
 copies below. `physical_config.py` uses one SRAM, four paired-nibble U fences,
@@ -43,8 +260,9 @@ not a higher capacity limit or lower timing margin.
 Ownership follows checked connectivity for hierarchy-unowned clock branches,
 clock-only dummy loads and the three supported hold-delay masters. A helper
 moves only when every real downstream sink belongs to one region; cross-region
-branches stay shared. Ordinary data buffers are traversed, never reassigned;
-explicit RTL hierarchy remains authoritative. Multiple drivers, cycles, missing
+branches stay shared. For these bare-brick targets, ordinary data buffers are
+traversed, never reassigned; the TT-specific data-link policy is described above.
+Explicit RTL hierarchy remains authoritative. Multiple drivers, cycles, missing
 real endpoints and malformed pins fail before group changes. All cells count.
 The **85%** regional guard, **10.4 ns** clock, **0.25 ns** hold uncertainty,
 **0.1 ns** hold-repair margin, SDC, RTL and power rules are unchanged.

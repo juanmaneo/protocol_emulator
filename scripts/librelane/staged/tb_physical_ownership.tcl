@@ -33,6 +33,22 @@ namespace eval ownership_fixture {
                 return
             }
             findGroup { return [dict get $objects $handle groups [lindex $args 0]] }
+            findInst {
+                foreach inst [$handle getInsts] {
+                    if {[$inst getName] eq [lindex $args 0]} { return $inst }
+                }
+                return NULL
+            }
+            liberty_port_iterator {
+                return [object [dict create ports [$handle ports] index 0]]
+            }
+            has_next { return [expr {[$handle index] < [llength [$handle ports]]}] }
+            next {
+                set index [$handle index]
+                dict set objects $handle index [expr {$index+1}]
+                return [lindex [$handle ports] $index]
+            }
+            finish { return }
             default { return [dict get $objects $handle $method] }
         }
     }
@@ -69,7 +85,9 @@ namespace eval ownership_fixture {
             set_property $view getWidth 236800
             set_property $view getHeight 64360
         }
-        set inst [object [dict create getName $name getMaster $view getITerms {} getGroup NULL]]
+        set bbox [object [dict create xMin 500000 yMin 400000 xMax 501920 yMax 403780]]
+        set inst [object [dict create getName $name getMaster $view getITerms {} getGroup NULL \
+            getLocation {500000 400000} getBBox $bbox]]
         append_property $block getInsts $inst
         return $inst
     }
@@ -82,11 +100,11 @@ namespace eval ownership_fixture {
     }
 
     proc base {plan} {
-        set block [object [dict create getDbUnitsPerMicron 1000 getInsts {} getRows {}]]
-        foreach prefix [physical::required_prefixes] {
+        set block [object [dict create getDbUnitsPerMicron 1000 getInsts {} getRows {} fixture_plan $plan]]
+        foreach prefix [physical::required_prefixes $plan] {
             cell $block $prefix/reg_q sg13cmos5l_dfrbp_1
         }
-        cell $block data_sram/u_macro RM_IHPSG13_1P_64x16_c2 1
+        cell $block [dict get $plan sram_instance] RM_IHPSG13_1P_64x16_c2 1
         dict for {region spec} [dict get $plan regions] {
             set group [object [dict create getName physical_$region getInsts {}]]
             variable objects
@@ -102,7 +120,10 @@ namespace eval ownership_fixture {
 
     proc sink {block wire region {direction INPUT}} {
         variable serial
-        set inst [cell $block [lindex [dict get $::plan regions $region prefixes] 0]/sink$serial sg13cmos5l_dfrbp_1]
+        set local_plan [$block fixture_plan]
+        set prefix [lindex [dict get $local_plan regions $region prefixes] 0]
+        if {[dict get $local_plan top] eq "tt_um_protocol_emulator"} { set prefix brick/$prefix }
+        set inst [cell $block $prefix/sink$serial sg13cmos5l_dfrbp_1]
         pin $inst $wire $direction
         return $inst
     }

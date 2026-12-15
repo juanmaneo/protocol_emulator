@@ -36,6 +36,7 @@ class ToolStep:
     step_dir: str
     updates: dict[str, object]
     id: ClassVar[str] = "external"
+    config_vars: ClassVar[tuple[types.SimpleNamespace, ...]] = ()
     calls: int = 0
 
     def get_script_path(self) -> str:
@@ -64,6 +65,7 @@ class PhysicalFixture(unittest.TestCase):
         for name in (
             "plan.json",
             "physical.tcl",
+            "eco_reservation.tcl",
             "floorplan.tcl",
             "staged.sdc",
         ):
@@ -124,6 +126,24 @@ class PhysicalConfigTests(PhysicalFixture):
             )
             observed.add(tuple(config["SYNTH_PARAMETERS"][:2]))
         self.assertEqual(len(observed), len(physical_config.Variant))
+
+    def test_all_variants_check_every_electrical_corner(self) -> None:
+        """Native empty selectors must not hide slew/cap violations."""
+        for variant in physical_config.Variant:
+            path = physical_config.generate(
+                variant, root=self.root, pdk_root=self.pdk
+            )
+            config = json.loads(path.read_text(encoding="utf-8"))
+            for key in (
+                "MAX_SLEW_VIOLATION_CORNERS",
+                "MAX_CAP_VIOLATION_CORNERS",
+            ):
+                with self.subTest(variant=variant, selector=key):
+                    self.assertEqual(
+                        config[key],
+                        ["*"],
+                        "electrical checks must select every timing corner",
+                    )
 
     def test_actual_single_brick_config(self) -> None:
         """Exclude legacy hardware and FPGA SRAM from the config."""
@@ -541,7 +561,7 @@ class PhysicalContractTests(PhysicalFixture):
         self.assertIn("-use_diamond_legalizer", wrapper)
         self.assertLess(
             wrapper.index("physical::repair"),
-            wrapper.index("physical_original_placement -use_diamond"),
+            wrapper.index("physical_original_placement {*}$options"),
         )
 
     def test_stock_io_reload_keeps_pre_cts_hook(self) -> None:
@@ -556,10 +576,15 @@ class PhysicalContractTests(PhysicalFixture):
         hooks.mkdir(parents=True)
         common.mkdir(parents=True)
         (output / "plan.tcl").write_text(
-            "set ::physical_plan {}\n", encoding="utf-8"
+            "set ::physical_plan [dict create top $::target_top]\n",
+            encoding="utf-8",
         )
         (output / "current-metrics.tcl").write_text(
             "set ::physical_metrics {}\n", encoding="utf-8"
+        )
+        (hooks / "eco_reservation.tcl").write_text(
+            "namespace eval physical_eco {proc sync {args} {}}\n",
+            encoding="utf-8",
         )
         (hooks / "physical.tcl").write_text(
             "namespace eval physical {\n"
@@ -567,9 +592,20 @@ class PhysicalContractTests(PhysicalFixture):
             "proc require_zero_pdn {args} {lappend ::events pdn}\n"
             "proc require_zero_placement {args} {lappend ::events placement}\n"
             "proc repair {args} {lappend ::events repair}\n"
+            "proc locations {} {\n"
+            "    lappend ::events origins; return {wire {123 456}}\n}\n"
+            "proc record_input {args} {lappend ::events record}\n"
+            "proc audit_displacement {origins x y} {\n"
+            "    if {$origins ne {wire {123 456}} || $x != 500 || "
+            "$y != 100} {error {displacement reference changed}}\n"
+            "    lappend ::events displacement\n}\n"
             "proc audit_outlines {args} {lappend ::events audit}\n}\n"
-            "proc detailed_placement {args} {lappend ::events legalize}\n"
+            "proc detailed_placement {args} {\n"
+            "    set ::legalizer_args $args\n"
+            "    lappend ::events legalize\n}\n"
             "proc check_placement {args} {lappend ::events check}\n"
+            "proc check_power_grid {args} {\n"
+            "    lappend ::events [lindex $args 1]\n}\n"
             "proc write_views {} {lappend ::events write}\n",
             encoding="utf-8",
         )
@@ -584,29 +620,104 @@ class PhysicalContractTests(PhysicalFixture):
             "read_current_odb\ndetailed_placement\n",
             encoding="utf-8",
         )
-        interp = tkinter.Tcl()
-        interp.setvar("env(SCRIPTS_DIR)", str(output / "tools"))
-        interp.setvar("events", ())
-        interp.eval(
-            physical_config.wrapper_text(output, "OpenROAD.CTS", str(original))
-        )
-        self.assertEqual(
-            interp.splitlist(interp.getvar("events")),
+        cts = "OpenROAD.CTS"
+        grt = "OpenROAD.RepairDesignPostGRT"
+        gpl = "OpenROAD.RepairDesignPostGPL"
+        before_cts = ("placement", "read", "audit")
+        for top, step, options, before, extra in (
             (
-                "pdn",
-                "placement",
-                "read",
-                "audit",
-                "repair",
-                "repair",
-                "legalize",
-                "repair",
-                "check",
-                "audit",
-                "write",
+                "br_brick",
+                cts,
+                ("-use_diamond_legalizer",),
+                before_cts,
+                (),
             ),
-            "stock io reloads must retain the geometry gates",
-        )
+            (
+                "tt_um_protocol_emulator",
+                cts,
+                ("-use_diamond_legalizer",),
+                before_cts,
+                (),
+            ),
+            (
+                "br_brick",
+                "OpenROAD.ResizerTimingPostCTS",
+                ("-use_diamond_legalizer",),
+                ("read",),
+                (),
+            ),
+            (
+                "tt_um_protocol_emulator",
+                "OpenROAD.ResizerTimingPostCTS",
+                ("-incremental", "-use_diamond_legalizer"),
+                ("read",),
+                ("legalize", "displacement"),
+            ),
+            (
+                "br_brick",
+                gpl,
+                ("-use_diamond_legalizer",),
+                ("read",),
+                (),
+            ),
+            (
+                "tt_um_protocol_emulator",
+                gpl,
+                ("-incremental", "-use_diamond_legalizer"),
+                ("read",),
+                ("legalize", "displacement"),
+            ),
+            (
+                "br_brick",
+                grt,
+                ("-use_diamond_legalizer",),
+                ("read",),
+                (),
+            ),
+            (
+                "tt_um_protocol_emulator",
+                grt,
+                ("-incremental", "-use_diamond_legalizer"),
+                ("read",),
+                ("legalize", "displacement"),
+            ),
+        ):
+            with self.subTest(top=top, step=step):
+                interp = tkinter.Tcl()
+                interp.setvar("target_top", top)
+                interp.setvar("env(SCRIPTS_DIR)", str(output / "tools"))
+                interp.setvar("env(PL_MAX_DISPLACEMENT_X)", 500)
+                interp.setvar("env(PL_MAX_DISPLACEMENT_Y)", 100)
+                interp.setvar("events", ())
+                interp.eval(
+                    physical_config.wrapper_text(output, step, str(original))
+                )
+                self.assertEqual(
+                    interp.splitlist(interp.getvar("legalizer_args")),
+                    options,
+                    "CTS uses diamond; TT repair policies stay separate",
+                )
+                self.assertEqual(
+                    interp.splitlist(interp.getvar("events")),
+                    (
+                        "pdn",
+                        *before,
+                        "repair",
+                        "repair",
+                        "origins",
+                        "record",
+                        "legalize",
+                        "displacement",
+                        *extra,
+                        "repair",
+                        "check",
+                        "audit",
+                        "VPWR",
+                        "VGND",
+                        "write",
+                    ),
+                    "stock io reloads must retain the geometry gates",
+                )
 
     def test_unsupported_wrappers(self) -> None:
         """Refuse an unsupported step or a non-Tcl script."""
@@ -631,6 +742,7 @@ class PhysicalContractTests(PhysicalFixture):
             physical_config.Variant.MIDDLE,
             pdk_root=None,
             output_root=output,
+            tt_config=None,
         )
 
     def test_cli_is_generate_only(self) -> None:
@@ -650,16 +762,44 @@ class PhysicalFlowTests(PhysicalFixture):
         """Get production subclasses over fake external tools."""
         identifiers = (
             physical_config.GLOBAL_STEPS
-            | physical_config.LEGALIZATION_STEPS
+            | (
+                physical_config.LEGALIZATION_STEPS
+                - {"OpenROAD.DiodeInsertion"}
+            )
             | {
                 "OpenROAD.Floorplan",
                 "OpenROAD.GeneratePDN",
                 "Odb.ManualMacroPlacement",
             }
         )
+        common = types.SimpleNamespace(name="COMMON")
+        dpl = tuple(
+            types.SimpleNamespace(name=name)
+            for name in ("PL_MAX_DISPLACEMENT_X", "PL_MAX_DISPLACEMENT_Y")
+        )
         external = [
-            type(name, (ToolStep,), {"id": name}) for name in identifiers
+            type(
+                name,
+                (ToolStep,),
+                {
+                    "id": name,
+                    "config_vars": (common,)
+                    + (dpl if name == "OpenROAD.DetailedPlacement" else ()),
+                },
+            )
+            for name in identifiers
         ]
+        children = [
+            type(name, (ToolStep,), {"id": name})
+            for name in ("OpenROAD.DiodeInsertion", "OpenROAD.CheckAntennas")
+        ]
+        external.append(
+            type(
+                "RepairAntennas",
+                (ToolStep,),
+                {"id": "OpenROAD.RepairAntennas", "Steps": children},
+            )
+        )
         classic = type("Classic", (), {"Steps": external})
         module = types.SimpleNamespace(
             Flow=types.SimpleNamespace(
@@ -670,7 +810,11 @@ class PhysicalFlowTests(PhysicalFixture):
         )
         with mock.patch("importlib.import_module", return_value=module):
             flow = physical_config.physical_flow_class()
-        return {step.id: cast("type[ToolStep]", step) for step in flow.Steps}
+        steps = {step.id: cast("type[ToolStep]", step) for step in flow.Steps}
+        for step in flow.Steps:
+            for child in getattr(step, "Steps", ()):
+                steps[child.id] = cast("type[ToolStep]", child)
+        return steps
 
     def step(self, identifier: str, updates: dict[str, object]) -> ToolStep:
         """Create one runnable boundary using real generated hooks."""
@@ -781,7 +925,8 @@ class PhysicalFlowTests(PhysicalFixture):
         )
         self.assertIn(
             "physical::repair $::physical_plan\n"
-            "    uplevel 1 [list physical_original_placement",
+            "    set origins [physical::locations]\n"
+            "    physical::record_input $::physical_plan ",
             wrapper,
             "capacity and ownership must be checked before legalization",
         )
@@ -789,7 +934,9 @@ class PhysicalFlowTests(PhysicalFixture):
             wrapper.endswith(
                 "physical::repair $::physical_plan\n"
                 "check_placement -verbose\n"
-                "physical::audit_outlines $::physical_plan\nwrite_views\n"
+                "physical::audit_outlines $::physical_plan\n"
+                "check_power_grid -net VPWR\n"
+                "check_power_grid -net VGND\nwrite_views\n"
             ),
             "repaired views need final capacity, legality and outline gates",
         )
@@ -864,6 +1011,345 @@ class PhysicalFlowTests(PhysicalFixture):
         metrics[physical_config.PDN_KEYS[0] + "__net:OTHER"] = 1
         with self.assertRaises(physical_config.PhysicalGateError):
             physical_config.validate_metrics(metrics)
+
+
+class PhysicalAntennaFlowTests(PhysicalFixture):
+    """Keep nested native antenna repair inside the physical guards."""
+
+    def step(
+        self,
+        updates: dict[str, object],
+        *,
+        identifier: str = "OpenROAD.DiodeInsertion",
+    ) -> ToolStep:
+        """Create the subclass over a fake native tool."""
+        path = self.generate()
+        folder = self.root / "step"
+        folder.mkdir(exist_ok=True)
+        return PhysicalFlowTests.make_steps()[identifier](
+            {"DESIGN_DIR": str(path.parent)}, str(folder), updates
+        )
+
+    def test_requires_fresh_placement(self) -> None:
+        """Antenna substeps cannot bypass the staged placement gate."""
+        before: dict[str, object] = dict.fromkeys(physical_config.PDN_KEYS, 0)
+        before[physical_config.PLACEMENT_KEY] = 0
+        for identifier in physical_config.ANTENNA_STEPS:
+            with self.subTest(identifier=identifier):
+                step = self.step({}, identifier=identifier)
+                with self.assertRaises(physical_config.PhysicalGateError):
+                    step.run(State(before))
+                self.assertEqual(step.calls, 1)
+
+    def test_wrapper_orders_repair_and_reroute(self) -> None:
+        """Require checked diode owners and fresh routing guides."""
+        before: dict[str, object] = dict.fromkeys(physical_config.PDN_KEYS, 0)
+        before[physical_config.PLACEMENT_KEY] = 0
+        after: dict[str, object] = {physical_config.PLACEMENT_KEY: 0}
+        step = self.step(after)
+        self.assertEqual(step.run(State(before))[1], after)
+        wrapper = Path(step.get_script_path()).read_text(encoding="utf-8")
+        self.assertLess(
+            wrapper.index("set ::physical_antenna_origins"),
+            wrapper.index("source {/tools/original.tcl}"),
+        )
+        dpl = "source $::env(SCRIPTS_DIR)/openroad/common/dpl.tcl"
+        grt = "source $::env(SCRIPTS_DIR)/openroad/common/grt.tcl"
+        self.assertLess(
+            wrapper.index("physical::audit_antenna_insertion"),
+            wrapper.index(dpl),
+        )
+        self.assertLess(wrapper.index(dpl), wrapper.index(grt))
+        self.assertEqual(wrapper.count("set origins [physical::locations]"), 1)
+        self.assertEqual(
+            wrapper.count("physical::audit_displacement $origins"), 2
+        )
+
+    def test_routing_exports_native_placement_variables(self) -> None:
+        """Export pinned DPL inputs only on the local subclass."""
+        route = PhysicalFlowTests.make_steps()["OpenROAD.DetailedRouting"]
+        self.assertEqual(
+            [variable.name for variable in route.config_vars],
+            ["COMMON", "PL_MAX_DISPLACEMENT_X", "PL_MAX_DISPLACEMENT_Y"],
+        )
+        native = cast("type[ToolStep]", route.__bases__[0])
+        self.assertEqual(
+            [variable.name for variable in native.config_vars],
+            ["COMMON"],
+            "vendor class definitions must not be mutated",
+        )
+
+    def routing_fixture(self) -> Path:
+        """Provide fake native tools below the real routing wrapper."""
+        output = self.root / "routing"
+        hooks = output / "hooks"
+        common = output / "tools/openroad/common"
+        hooks.mkdir(parents=True)
+        common.mkdir(parents=True)
+        (output / "plan.tcl").write_text(
+            "set ::physical_plan {top tt_um_protocol_emulator}\n",
+            encoding="utf-8",
+        )
+        (output / "current-metrics.tcl").write_text(
+            "set ::physical_metrics {}\n", encoding="utf-8"
+        )
+        (hooks / "eco_reservation.tcl").write_text(
+            "namespace eval physical_eco {proc sync {args} {}}\n",
+            encoding="utf-8",
+        )
+        (hooks / "physical.tcl").write_text(
+            "namespace eval physical {\n"
+            "proc validate {args} {}\n"
+            "proc require_zero_pdn {args} {}\n"
+            "proc require_zero_placement {args} {}\n"
+            "proc repair {args} {lappend ::events repair}\n"
+            "proc ripup_signals {} {\n"
+            "    lappend ::events ripup; set ::has_routes 0\n}\n"
+            "proc audit_outlines {args} {lappend ::events outlines}\n"
+            "proc locations {} {return $::positions}\n"
+            "proc record_input {plan path origins} {\n"
+            "    lappend ::records [list [file tail $path] $origins]\n}\n"
+            "proc audit_antenna_insertion {origins x y} {\n"
+            "    if {$::failure eq {insertion}} {error insertion}\n"
+            "    dict for {name origin} $::positions {\n"
+            "        if {![dict exists $origins $name]} {\n"
+            "            dict set origins $name $origin\n"
+            "        }\n    }\n"
+            "    audit_displacement $origins $x $y\n"
+            "    return $origins\n}\n"
+            "proc audit_unchanged {origins} {\n"
+            "    if {$origins ne $::positions} {error unexpected_move}\n"
+            "    lappend ::events unchanged\n}\n"
+            "proc audit_displacement {origins x y} {\n"
+            "    if {$::failure eq {displacement}} {error displacement}\n"
+            "    if {[dict get $origins wire] ne {123 456} || "
+            "$x != 500 || $y != 100} {error rebase}\n"
+            "    if {[dict exists $origins ANTENNA_1] && "
+            "[dict get $origins ANTENNA_1] ne {777 888}} {error rebase}\n"
+            "    lappend ::events displacement\n}\n}\n"
+            "proc detailed_placement {args} {\n"
+            "    if {$::has_routes} {error {old routed wires remain}}\n"
+            "    lappend ::events legalize\n"
+            "    lappend ::placement_options $args\n"
+            "    if {$::failure eq {legalize}} {error legalize}\n"
+            "    if {$::failure eq {finish} && "
+            "[llength $::placement_options] == 2} {error finish}\n"
+            "    dict set ::positions wire {140 456}\n"
+            "    dict set ::positions ANTENNA_1 {780 888}\n}\n"
+            "proc repair_antennas {args} {\n"
+            "    incr ::iteration\n"
+            "    set ::connected 0; set ::has_routes 1\n"
+            "    lappend ::events native\n"
+            "    if {$::iteration == 1} {\n"
+            "        dict set ::positions ANTENNA_1 {777 888}\n"
+            "    } else {dict set ::positions ANTENNA_2 {900 888}}\n"
+            "    return 1\n}\n"
+            "proc set_global_connections {} {\n"
+            "    if {$::env(VDD_NET) ne {VPWR} || "
+            "$::env(GND_NET) ne {VGND}} {error supplies}\n"
+            "    lappend ::events connect; set ::connected 1\n}\n"
+            "proc check_placement {args} {lappend ::events placement}\n"
+            "proc check_power_grid {args} {\n"
+            "    if {!$::connected} {error {new diode supply missing}}\n"
+            "    set net [lindex $args 1]\n"
+            "    if {$::failure eq $net} {error $net}\n"
+            "    lappend ::events $net\n}\n"
+            "proc write_views {} {lappend ::events write}\n",
+            encoding="utf-8",
+        )
+        (common / "io.tcl").write_text(
+            "proc read_current_odb {} {}\n", encoding="utf-8"
+        )
+        (common / "set_power_nets.tcl").write_text(
+            "set ::env(VDD_NET) VPWR\nset ::env(GND_NET) VGND\n",
+            encoding="utf-8",
+        )
+        (common / "dpl.tcl").write_text(
+            "detailed_placement\n", encoding="utf-8"
+        )
+        (common / "grt.tcl").write_text(
+            "lappend ::events route\n", encoding="utf-8"
+        )
+        (output / "native.tcl").write_text(
+            "source $::env(SCRIPTS_DIR)/openroad/common/io.tcl\n"
+            "read_current_odb\n"
+            "repair_antennas diode -ratio_margin 10\n"
+            "lappend ::events drt\n"
+            "repair_antennas diode -ratio_margin 10\n"
+            "lappend ::events drt\n",
+            encoding="utf-8",
+        )
+        return output
+
+    def test_zero_diode_repair_preserves_routes(self) -> None:
+        """Keep routing when native repair does not insert a diode."""
+        try:
+            tkinter = importlib.import_module("tkinter")
+        except ImportError as error:
+            self.skipTest(str(error))
+        output = self.routing_fixture()
+        native = output / "native.tcl"
+        native.write_text(
+            "source $::env(SCRIPTS_DIR)/openroad/common/io.tcl\n"
+            "read_current_odb\n"
+            "repair_antennas diode -ratio_margin 10\n",
+            encoding="utf-8",
+        )
+        hook = output / "hooks/physical.tcl"
+        hook.write_text(
+            hook.read_text(encoding="utf-8")
+            + "proc repair_antennas {args} {\n"
+            "    if {$::moved} {dict set ::positions wire {124 456}}\n"
+            "    return 0\n}\n",
+            encoding="utf-8",
+        )
+        wrapper = physical_config.wrapper_text(
+            output, "OpenROAD.DetailedRouting", str(native)
+        )
+        for moved in (False, True):
+            with self.subTest(moved=moved):
+                interp = tkinter.Tcl()
+                interp.setvar("env(SCRIPTS_DIR)", str(output / "tools"))
+                interp.setvar("env(PL_MAX_DISPLACEMENT_X)", 500)
+                interp.setvar("env(PL_MAX_DISPLACEMENT_Y)", 100)
+                interp.setvar("failure", "")
+                interp.setvar("moved", int(moved))
+                interp.eval(
+                    "set positions {wire {123 456}}; set events {}; "
+                    "set records {}; set connected 1; set has_routes 1"
+                )
+                if moved:
+                    with self.assertRaisesRegex(
+                        tkinter.TclError, "unexpected_move"
+                    ):
+                        interp.eval(wrapper)
+                else:
+                    interp.eval(wrapper)
+                    events = interp.splitlist(interp.getvar("events"))
+                    self.assertIn("unchanged", events)
+                    self.assertNotIn("legalize", events)
+                    self.assertNotIn("route", events)
+                    self.assertIn("VPWR", events)
+                    self.assertIn("VGND", events)
+                self.assertEqual(
+                    interp.getvar("has_routes"),
+                    "1",
+                    "zero-insertion repair must not destroy routed wires",
+                )
+
+    def test_routing_initializes_native_supply_aliases(self) -> None:
+        """Initialize native supplies before reconnecting diodes."""
+        wrapper = physical_config.wrapper_text(
+            self.root, "OpenROAD.DetailedRouting", "/tools/drt.tcl"
+        )
+        initialize = (
+            "source $::env(SCRIPTS_DIR)/openroad/common/set_power_nets.tcl"
+        )
+        self.assertLess(
+            wrapper.index(initialize),
+            wrapper.index("    set_global_connections\n"),
+        )
+        self.assertNotIn("set ::env(VDD_NET)", wrapper)
+        self.assertNotIn("set ::env(GND_NET)", wrapper)
+
+    def test_detailed_route_uses_incremental_only_for_tt(self) -> None:
+        """Keep routed TT legalization incremental, not bare bricks."""
+        try:
+            tkinter = importlib.import_module("tkinter")
+        except ImportError as error:
+            self.skipTest(str(error))
+        output = self.routing_fixture()
+        wrapper = physical_config.wrapper_text(
+            output, "OpenROAD.DetailedRouting", str(output / "native.tcl")
+        )
+        for top in ("tt_um_protocol_emulator", "br_brick"):
+            with self.subTest(top=top):
+                (output / "plan.tcl").write_text(
+                    f"set ::physical_plan {{top {top}}}\n",
+                    encoding="utf-8",
+                )
+                interp = tkinter.Tcl()
+                interp.setvar("env(SCRIPTS_DIR)", str(output / "tools"))
+                interp.setvar("env(PL_MAX_DISPLACEMENT_X)", 500)
+                interp.setvar("env(PL_MAX_DISPLACEMENT_Y)", 100)
+                interp.setvar("failure", "")
+                interp.eval(
+                    "set positions {wire {123 456}}; set events {}; "
+                    "set records {}; set iteration 0; set connected 1; "
+                    "set has_routes 1; set placement_options {}"
+                )
+                interp.eval(wrapper)
+                actual = [
+                    interp.splitlist(options)
+                    for options in interp.splitlist(
+                        interp.eval("set placement_options")
+                    )
+                ]
+                expected = (
+                    [
+                        ("-incremental",),
+                        ("-incremental", "-use_diamond_legalizer"),
+                    ]
+                    * 2
+                    if top == "tt_um_protocol_emulator"
+                    else [("-use_diamond_legalizer",)] * 2
+                )
+                self.assertEqual(
+                    actual,
+                    expected,
+                    "only TT routed diode repair changes initial mode",
+                )
+
+    def test_detailed_route_keeps_first_origins_and_errors(self) -> None:
+        """Audit native insertions and rerouting without rebasing."""
+        try:
+            tkinter = importlib.import_module("tkinter")
+        except ImportError as error:
+            self.skipTest(str(error))
+        output = self.routing_fixture()
+        wrapper = physical_config.wrapper_text(
+            output, "OpenROAD.DetailedRouting", str(output / "native.tcl")
+        )
+        for failure in (
+            "",
+            "insertion",
+            "displacement",
+            "legalize",
+            "finish",
+            "VPWR",
+            "VGND",
+        ):
+            with self.subTest(failure=failure):
+                interp = tkinter.Tcl()
+                interp.setvar("env(SCRIPTS_DIR)", str(output / "tools"))
+                interp.setvar("env(PL_MAX_DISPLACEMENT_X)", 500)
+                interp.setvar("env(PL_MAX_DISPLACEMENT_Y)", 100)
+                interp.setvar("failure", failure)
+                interp.eval("unset -nocomplain env(VDD_NET) env(GND_NET)")
+                interp.eval(
+                    "set positions {wire {123 456}}; set events {}; "
+                    "set records {}; set iteration 0; set connected 1; "
+                    "set has_routes 1"
+                )
+                if failure:
+                    with self.assertRaisesRegex(tkinter.TclError, failure):
+                        interp.eval(wrapper)
+                    continue
+                interp.eval(wrapper)
+                events = interp.splitlist(interp.getvar("events"))
+                self.assertEqual(events.count("native"), 2)
+                self.assertEqual(events.count("legalize"), 4)
+                self.assertEqual(events.count("route"), 2)
+                self.assertEqual(events.count("connect"), 2)
+                self.assertEqual(events.count("ripup"), 2)
+                self.assertEqual(events.count("VPWR"), 3)
+                self.assertEqual(events.count("VGND"), 3)
+                self.assertEqual(events[-1], "write")
+                self.assertEqual(
+                    interp.eval("dict get $physical_antenna_origins wire"),
+                    "123 456",
+                    "native repair and repeated legalizers share one budget",
+                )
 
 
 if __name__ == "__main__":

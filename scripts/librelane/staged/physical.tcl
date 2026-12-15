@@ -26,9 +26,26 @@ namespace eval physical {
             [regexp {^sg13cmos5l_dlygate4sd[123]_1$} $master]}]
     }
 
+    proc antenna_diode {name master} {
+        return [expr {[regexp {^ANTENNA_[0-9]+$} $name] && $master eq "sg13cmos5l_antennanp"}]
+    }
+
+    proc check_antenna_diode {inst} {
+        set pins 0
+        foreach pin [$inst getITerms] {
+            if {[$pin getSigType] in {POWER GROUND}} { continue }
+            set net [$pin getNet]
+            if {[$pin getIoType] ne "INPUT" || $net eq "NULL" || [$net getSigType] ni {SIGNAL CLOCK}} {
+                fail "invalid antenna diode connection: [$inst getName]"
+            }
+            incr pins
+        }
+        if {$pins != 1} { fail "invalid antenna diode pins: [$inst getName]" }
+    }
+
     proc helper {master {name ""}} {
         return [expr {[regexp {^sg13cmos5l_(tiehi|tielo|buf_[0-9]+)$} $master] ||
-            [cts_load $name $master] || [hold_delay $name $master]}]
+            [cts_load $name $master] || [hold_delay $name $master] || [antenna_diode $name $master]}]
     }
 
     # The PDK's three delay masters implement X=A. Repair inserts these at
@@ -112,7 +129,9 @@ namespace eval physical {
     }
 
     proc validate {plan} {
-        if {[dict get $plan top] ne "br_brick"} { fail "requires current br_brick, not br_stage" }
+        set wrapper [expr {[dict get $plan top] eq "tt_um_protocol_emulator"}]
+        if {!$wrapper && [dict get $plan top] ne "br_brick"} { fail "requires current br_brick, not br_stage" }
+        set macro_path [expr {$wrapper ? "brick/data_sram/u_macro" : "data_sram/u_macro"}]
         if {[dict get $plan die] ne {0 0 1724.16 710.64}} { fail "wrong fixed die" }
         set parameters [dict get $plan synth_parameters]
         if {[llength $parameters] != 6 ||
@@ -124,7 +143,7 @@ namespace eval physical {
         set d [dict get $plan corridor_um]
         if {![finite $d] || $d <= 0 || $d >= 355.32} { fail "invalid corridor" }
         if {[dict get $plan sram_master] ne "RM_IHPSG13_1P_64x16_c2" ||
-            [dict get $plan sram_instance] ne "data_sram/u_macro" ||
+            [dict get $plan sram_instance] ne $macro_path ||
             [dict get $plan sram_size] ne {236.8 64.36} || [dict get $plan sram_halo_um] <= 0} {
             fail "wrong SRAM contract"
         }
@@ -185,6 +204,15 @@ namespace eval physical {
     # fetch just because both live below cpu. Matching is at a path boundary.
     proc owner {plan name} {
         set name [staged::normalized $name]
+        if {[dict get $plan top] eq "tt_um_protocol_emulator"} {
+            # Mapped wrapper/brick glue has no child hierarchy. Do not turn an
+            # unknown child module into shared logic via a blanket prefix.
+            if {[regexp {^_[0-9]+_$} $name]} { return shared }
+            if {[regexp {^brick/_[0-9]+_$} $name]} { return sram }
+            if {[staged::belongs $name {brick/g_sram_host/host_memory}]} { return sram }
+            if {![string match "brick/*" $name]} { return "" }
+            set name [string range $name 6 end]
+        }
         set result ""
         set length -1
         dict for {region spec} [dict get $plan regions] {
@@ -198,13 +226,17 @@ namespace eval physical {
         return $result
     }
 
-    proc required_prefixes {} {
+    proc required_prefixes {{plan ""}} {
         set result {cpu/u_core/u_imem cpu_memory fabric efpga_memory sram_arbiter accelerator/port accelerator/matrix}
         for {set i 0} {$i < 8} {incr i} { lappend result [format {cpu/u_core/g_nib[%d]} $i] }
         # LUTs are generate statements inside br_efpga, not module instances;
         # synthesis may erase their generate names. N_LUT=4 is instead checked
         # in the synthesis contract and RTL capacity bench, never inferred from
         # arbitrary mapped-cell name counts.
+        if {$plan ne "" && [dict get $plan top] eq "tt_um_protocol_emulator"} {
+            set result [lmap prefix $result { string cat brick/ $prefix }]
+            lappend result brick/g_sram_host/host_memory
+        }
         return $result
     }
 
@@ -219,9 +251,13 @@ namespace eval physical {
         foreach entry $entries {
             lassign $entry name master block width height
             set n [staged::normalized $name]
-            if {[regexp {(^|/)(cache|g_bridge\[[0-9]+\]|g_etpu\[[0-9]+\])(/|$)} $n] ||
-                [regexp {^cpu/u_core/g_nib\[([0-9]+)\]/} $n -> i] && $i >= 8 ||
-                [regexp {^fabric/g_lut\[([0-9]+)\]/} $n -> i] && $i >= 4} {
+            set hardware_name $n
+            if {[dict get $plan top] eq "tt_um_protocol_emulator" && [string match "brick/*" $n]} {
+                set hardware_name [string range $n 6 end]
+            }
+            if {[regexp {(^|/)(cache|g_bridge\[[0-9]+\]|g_etpu\[[0-9]+\])(/|$)} $hardware_name] ||
+                [regexp {^cpu/u_core/g_nib\[([0-9]+)\]/} $hardware_name -> i] && $i >= 8 ||
+                [regexp {^fabric/g_lut\[([0-9]+)\]/} $hardware_name -> i] && $i >= 4} {
                 fail "legacy or excess hardware: $name"
             }
             set region [owner $plan $name]
@@ -233,7 +269,7 @@ namespace eval physical {
                 if {abs($width-$w) > 0.001 || abs($height-$h) > 0.001} { fail "SRAM dimensions disagree with LEF" }
                 incr srams
             } else {
-                foreach prefix [required_prefixes] {
+                foreach prefix [required_prefixes $plan] {
                     if {[staged::belongs $n [list $prefix]] && ![helper $master $name]} { dict set seen $prefix 1 }
                 }
             }
@@ -244,7 +280,7 @@ namespace eval physical {
             dict set owners $name $region
         }
         if {$srams != 1} { fail "expected exactly one SRAM, found $srams" }
-        foreach prefix [required_prefixes] {
+        foreach prefix [required_prefixes $plan] {
             if {![dict exists $seen $prefix]} { fail "missing live hierarchy: $prefix" }
         }
         return $owners
@@ -257,6 +293,7 @@ namespace eval physical {
             set m [$inst getMaster]
             if {[cts_load [$inst getName] [$m getName]]} { check_cts_load $inst }
             if {[hold_delay [$inst getName] [$m getName]]} { check_hold_delay $inst }
+            if {[antenna_diode [$inst getName] [$m getName]]} { check_antenna_diode $inst }
             lappend entries [list [$inst getName] [$m getName] [$m isBlock] \
                 [expr {double([$m getWidth])/$dbu}] [expr {double([$m getHeight])/$dbu}]]
         }
@@ -271,7 +308,16 @@ namespace eval physical {
         foreach inst [$block getInsts] {
             set name [$inst getName]
             set master [[$inst getMaster] getName]
-            if {[cts_load $name $master]} {
+            if {[antenna_diode $name $master]} {
+                check_antenna_diode $inst
+                set input ""
+                foreach pin [$inst getITerms] {
+                    if {[$pin getSigType] ni {POWER GROUND}} { set input [$pin getNet] }
+                }
+                dict set kinds $name diode
+                dict set links $name [list $input NULL]
+                continue
+            } elseif {[cts_load $name $master]} {
                 check_cts_load $inst
                 set kind load
             } elseif {[hold_delay $name $master]} {
@@ -355,6 +401,10 @@ namespace eval physical {
                 continue
             }
             set kind [dict get $topology kinds $name]
+            if {$kind eq "diode"} {
+                if {$direction ne "sink"} { fail "antenna diode drives net: $name" }
+                continue
+            }
             if {$kind eq "load"} {
                 if {$direction ne "sink"} { fail "clock load drives net: $name" }
                 continue
@@ -370,13 +420,120 @@ namespace eval physical {
         return $regions
     }
 
+    proc helper_views {master kind} {
+        set cells [get_lib_cells -quiet */$master]
+        if {![llength $cells]} { fail "missing $kind Liberty: $master" }
+        set views {}
+        foreach cell $cells {
+            set ports {}
+            set iterator [$cell liberty_port_iterator]
+            while {[$iterator has_next]} {
+                set port [$iterator next]
+                lappend ports [list [get_property $port name] [get_property $port direction] \
+                    [$port function] [$port tristate_enable]]
+            }
+            $iterator finish
+            if {$kind eq "diode"} {
+                if {[get_property $cell is_buffer] || [get_property $cell is_inverter] ||
+                    $ports ne {{A input {} {}}}} { fail "invalid antenna diode Liberty: $master" }
+            } elseif {$kind eq "load"} {
+                set buffer [expr {[get_property $cell is_buffer] && ![get_property $cell is_inverter] &&
+                    [lsort $ports] eq {{A input {} {}} {X output A {}}}}]
+                set inverter [expr {![get_property $cell is_buffer] && [get_property $cell is_inverter] &&
+                    [lsort $ports] eq {{A input {} {}} {Y output !A {}}}}]
+                if {!$buffer && !$inverter} { fail "invalid clock load Liberty: $master" }
+            } elseif {![get_property $cell is_buffer] || [get_property $cell is_inverter] ||
+                [lsort $ports] ne {{A input {} {}} {X output A {}}}} {
+                fail "nontransparent buffer helper: $master"
+            }
+            lappend views [list [get_property $cell full_name] [get_property $cell filename]]
+        }
+        return $views
+    }
+
+    # Functional hierarchy never moves. A local buffer belongs to its
+    # real endpoint region; a cross-region link may also use shared routing
+    # infrastructure. Select a reachable electrical owner, not arbitrary spare
+    # space. No instance location or displacement reference is changed here.
+    proc data_region {plan block inst candidates rows x_limit y_limit} {
+        foreach limit [list $x_limit $y_limit] {
+            if {![finite $limit] || $limit <= 0} { fail "invalid helper displacement limit" }
+        }
+        set dbu [$block getDbUnitsPerMicron]
+        if {$dbu <= 0} { fail "invalid helper database units" }
+        lassign [staged::rect_list [$inst getBBox]] ix0 iy0 ix1 iy1
+        set best Inf
+        set selected ""
+        foreach candidate [lsort -unique $candidates] {
+            lassign [db_box [dict get $plan regions $candidate rect] $dbu] x0 y0 x1 y1
+            # A continuous rectangle can be reachable while its last complete
+            # placement row is not. Test actual site origins, without moving
+            # the helper or treating the nearest site as a new origin.
+            foreach row $rows {
+                lassign $row rx0 ry0 rx1 ry1 pitch height
+                if {$iy1-$iy0 != $height || $ry0 < $y0 || $ry1 > $y1} { continue }
+                set first [expr {$rx0+ceil(double(max($rx0,$x0)-$rx0)/$pitch)*$pitch}]
+                set last [expr {$rx0+floor(double(min($rx1,$x1)-($ix1-$ix0)-$rx0)/$pitch)*$pitch}]
+                if {$first > $last} { continue }
+                set nearest [expr {$rx0+round(double($ix0-$rx0)/$pitch)*$pitch}]
+                set nx [expr {max($first,min($last,$nearest))}]
+                set dx [expr {abs($nx-$ix0)}]
+                set dy [expr {abs($ry0-$iy0)}]
+                if {$dx > $x_limit*$dbu || $dy > $y_limit*$dbu} { continue }
+                set distance [expr {double($dx)*$dx+double($dy)*$dy}]
+                if {$distance < $best} { set best $distance; set selected $candidate }
+            }
+        }
+        if {$selected eq ""} { fail "no reachable electrical owner: [$inst getName] candidates=$candidates" }
+        return $selected
+    }
+
     proc db_assignment {plan block} {
         set owners [inventory $plan [db_inventory $block]]
         set topology [db_topology $block]
         set movable {}
+        set proofs [dict create buffer {} clock {} load {} diode {}]
+        set views {}
         set memo {}
+        set rows {}
+        if {[dict get $plan top] eq "tt_um_protocol_emulator" ||
+            "diode" in [dict values [dict get $topology kinds]]} {
+            foreach row [$block getRows] {
+                set site [$row getSite]
+                set pitch [$site getWidth]
+                set height [$site getHeight]
+                if {$pitch <= 0 || $height <= 0} { fail "invalid helper row site" }
+                lappend rows [concat [staged::rect_list [$row getBBox]] [list $pitch $height]]
+            }
+        }
         dict for {name kind} [dict get $topology kinds] {
-            if {$kind ni {clock load hold} || [owner $plan $name] ne ""} { continue }
+            if {[owner $plan $name] ne ""} { continue }
+            if {$kind eq "diode" || ($kind in {buffer clock load} && [dict get $plan top] eq "tt_um_protocol_emulator")} {
+                set inst [$block findInst $name]
+                set master [[$inst getMaster] getName]
+                if {![dict exists $views $master]} {
+                    dict set views $master [helper_views $master [expr {$kind in {diode load} ? $kind : "buffer"}]]
+                }
+                lassign [dict get $topology links $name] input output
+                set sources [trace_regions $input source $topology $owners {} memo]
+                # Passive clock loads share their driving subnet's real
+                # endpoints; a mixed subnet does not imply fetch ownership.
+                set sink_net [expr {$kind in {diode load} ? $input : $output}]
+                set sinks [trace_regions $sink_net sink $topology $owners {} memo]
+                set candidates [lsort -unique [concat $sources $sinks]]
+                if {[llength $candidates] > 1} {
+                    set candidates [lsort -unique [concat $candidates {shared}]]
+                }
+                set region [data_region $plan $block $inst $candidates $rows \
+                    $::env(PL_MAX_DISPLACEMENT_X) $::env(PL_MAX_DISPLACEMENT_Y)]
+                dict set owners $name $region
+                dict set movable $name 1
+                dict set proofs $kind $name [dict create sources $sources sinks $sinks \
+                    candidates $candidates selected $region origin [$inst getLocation] \
+                    bbox [staged::rect_list [$inst getBBox]] views [dict get $views $master]]
+                continue
+            }
+            if {$kind ni {clock load hold}} { continue }
             lassign [dict get $topology links $name] input output
             # Even a locally terminating branch must have a connected,
             # unambiguous source. Trace loads via their driving clock subnet.
@@ -388,7 +545,19 @@ namespace eval physical {
             dict set owners $name $region
             dict set movable $name 1
         }
-        return [dict create owners $owners movable $movable]
+        return [dict create owners $owners movable $movable \
+                    data_proofs [dict get $proofs buffer] clock_proofs [dict get $proofs clock] \
+                    load_proofs [dict get $proofs load] diode_proofs [dict get $proofs diode]]
+    }
+
+    proc record_input {plan path origins} {
+        set assignment [db_assignment $plan [ord::get_db_block]]
+        set channel [open $path a]
+        try {
+            puts $channel [dict create origins $origins observed_locations [locations] assignment $assignment]
+        } finally {
+            close $channel
+        }
     }
 
     proc db_box {box dbu} {
@@ -477,6 +646,88 @@ namespace eval physical {
             }
         }
         capacity $plan $block
+    }
+
+    proc locations {} {
+        set result {}
+        foreach inst [[ord::get_db_block] getInsts] {
+            dict set result [$inst getName] [$inst getLocation]
+        }
+        return $result
+    }
+
+    proc audit_unchanged {origins} {
+        set current [locations]
+        if {[dict size $current] != [dict size $origins]} {
+            fail "zero-insertion antenna repair changed the instance inventory"
+        }
+        dict for {name origin} $origins {
+            if {![dict exists $current $name] || [dict get $current $name] ne $origin} {
+                fail "zero-insertion antenna repair moved or replaced $name"
+            }
+        }
+        puts "PHYSICAL_UNCHANGED_OK instances=[dict size $origins]"
+    }
+
+    proc audit_displacement {origins x_limit y_limit} {
+        foreach limit [list $x_limit $y_limit] {
+            if {![finite $limit] || $limit <= 0} { fail "invalid displacement limit" }
+        }
+        set block [ord::get_db_block]
+        set dbu [$block getDbUnitsPerMicron]
+        if {$dbu <= 0 || [dict size $origins] != [llength [$block getInsts]]} {
+            fail "legalization changed the instance inventory"
+        }
+        set max_x 0
+        set max_y 0
+        foreach inst [$block getInsts] {
+            set name [$inst getName]
+            if {![dict exists $origins $name]} { fail "new legalization instance: $name" }
+            lassign [dict get $origins $name] x y
+            lassign [$inst getLocation] nx ny
+            set dx [expr {abs($nx-$x)}]
+            set dy [expr {abs($ny-$y)}]
+            if {$dx > $x_limit*$dbu || $dy > $y_limit*$dbu} {
+                fail "original-input displacement exceeded: $name dx_um=[expr {double($dx)/$dbu}] dy_um=[expr {double($dy)/$dbu}] limits_um=$x_limit,$y_limit"
+            }
+            set max_x [expr {max($max_x,$dx)}]
+            set max_y [expr {max($max_y,$dy)}]
+        }
+        puts "PHYSICAL_DISPLACEMENT_OK max_x_um=[expr {double($max_x)/$dbu}] max_y_um=[expr {double($max_y)/$dbu}] limits_um=$x_limit,$y_limit"
+    }
+
+    # Re-legalizing after detailed routing invalidates all incident wires,
+    # not just the new diode's net. Rebuild signal/clock routing, never PG.
+    proc ripup_signals {} {
+        set count 0
+        foreach net [[ord::get_db_block] getNets] {
+            if {[$net getSigType] in {POWER GROUND}} { continue }
+            set wire [$net getWire]
+            if {$wire eq "NULL"} { continue }
+            odb::dbWire_destroy $wire
+            incr count
+        }
+        puts "PHYSICAL_SIGNAL_RIPUP wires=$count (power/ground untouched)"
+    }
+
+    proc audit_antenna_insertion {origins x_limit y_limit} {
+        set combined $origins
+        set added 0
+        foreach inst [[ord::get_db_block] getInsts] {
+            set name [$inst getName]
+            if {[dict exists $origins $name]} { continue }
+            if {![antenna_diode $name [[$inst getMaster] getName]]} {
+                fail "unexpected antenna insertion: $name"
+            }
+            check_antenna_diode $inst
+            dict set combined $name [$inst getLocation]
+            incr added
+        }
+        # Existing instances retain their pre-insertion origins. New diode
+        # coordinates are observed, never changed, before staged legalization.
+        audit_displacement $combined $x_limit $y_limit
+        puts "PHYSICAL_ANTENNA_INSERTION_OK new_diodes=$added (new origins are first observed insertion outputs)"
+        return $combined
     }
 
     proc require_zero_pdn {metrics} {

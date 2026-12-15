@@ -1,5 +1,1854 @@
 # Physical audit — 2026-12-15
 
+## Latest BN–CJ evidence — strict electrical guards and native repair integration
+
+**There is still no integrated signoff pass.** The immutable BL real submission
+precheck remains a 10/10 applicable-check pass, not timing/antenna/Magic
+qualification. New full continuations are separate candidates, not replacements
+for BL's submission or reports. No RTL, die, clock, uncertainty, hold constraint,
+500/100 µm first-origin limit, 85% regional capacity or PG guard is relaxed.
+The production plan/grid is unchanged; the shared-region rebudget, lower-metal
+PDN, macro-boundary routing reservations and terminal export remain target-only.
+
+### Actual extracted path and two material physical candidates
+
+The original BK extracted slow path is inspected before changing repair policy.
+BN's native repair retains the 10.4 ns clock and existing margins, enables
+post-GRT setup repair for all endpoints, and uses 20% slew/cap repair margins.
+GRT/DRT antenna repair uses actual native diodes, five iterations and a 30%
+repair ratio margin, not a changed antenna rule. The second BR/BW candidate
+additionally removes redundant pre-CTS buffers and lets native repair determine
+wire-length buffering (`DESIGN_REPAIR_MAX_WIRE_LENGTH=0` and its GRT equivalent).
+The zero selects the native computed wire optimum, not disabled electrical
+checking. BR is a bounded prefix integration, not completed routing/signoff.
+
+BN independently inspects all four actual BK Magic marker geometries. They
+occur at SRAM lower-metal boundaries: M2.f twice, M3.f once and M2.e once.
+Target-only 0.70 µm M2/M3 boundary reservations address the actual 0.600 µm
+wide-metal spacing rule. The lower M2 barrier leaves a 2 µm macro pin-escape
+channel. BO's initial rectangular reservations overlap existing PG extensions;
+fresh native `PSM-0069` correctly rejects them. BQ subtracts actual native PG
+geometry plus a 10 nm exclusion from eight desired rectangles, producing 25
+actual rectangles. Both grids and independent outline/ownership checks pass;
+that is not a DRC certificate and does not promote the PDN.
+
+BQ completes three native-DRC-zero detailed routes, then fails native
+**diamond search** after its third diode batch on existing `ANTENNA_9`.
+The initial unflagged call uses negotiation, but later unflagged calls silently
+retain diamond mode; CE isolates this pinned native state behavior below. Its raw origin
+and unchanged position are `(350.880,672.840)` µm; owner is shared and shared
+utilization is 57.48%. This is a legalizer repacking failure, not insufficient
+whole-region capacity. BQ has **no accepted DRT `state_out.json`**. Its completed
+routing intermediates are explicitly diagnostic only.
+
+BW independently completes three native-DRC-zero route passes. Native repair
+inserts 61, 24 and 17 diodes; the first two batches pass both same-origin
+legalizers with maximum motion 3.84/7.56 µm. The third initial call, which
+actually retains native diamond mode rather than negotiation, fails
+`delaybuf_0_clk` (`DPL-0017`). BW exits 1 on 2026-12-15 15:54:38 UTC, with **no
+accepted DRT output, filled signoff or fresh submission precheck**.
+
+### Focused retained legalizer correction and independent native proof
+
+For the current TT wrapper's **nested `OpenROAD.DetailedRouting` diode repair
+only**, `physical_config.py` requests native incremental negotiation,
+then retains the existing incremental-diamond finishing pass. Other TT
+boundaries still request full negotiation; CTS and bare-brick choices are
+unchanged. **Only the first pair is proven to select those two algorithms.**
+The pinned native diamond choice is sticky within a process, so this policy
+alone does not qualify repeated nested legalization. There are no
+cell-name exceptions, coordinate setters, origin resets, protected arbitrary
+instances or wider bounds. Both original displacement audits, native legality,
+connectivity-derived ownership, inventory/capacity/outlines and both fresh PG
+checks remain mandatory.
+
+BZ's finite native third-batch counterpart proves both legalization passes and
+an independent all-three-Liberty-corner audit. It reproduces every pre-existing
+coordinate/owner and the 14 violations/15 native diodes, but two genuinely new
+diodes, `ANTENNA_83/84`, swap adjacent raw positions. It is explicitly **not an
+identical replay** of BQ. Both the original BQ reference and actual counterpart
+raw map are retained and checked: original-reference maximum motion is
+26.88/37.80 µm; actual-counterpart raw maximum is 15.36/3.78 µm. All 210 original
+rows/eight obstacles, native legality, outlines/capacity and fresh grids pass.
+This is placement-only diagnostic evidence, not routed acceptance. Earlier
+replay identity, read-only-path and mismatched-assignment-proof failures remain
+preserved and are not called passes.
+
+CA freezes the final implementation and starts a full continuation from BQ's
+**accepted post-GRT `state_out.json`**, not any rejected/intermediate ODB.
+There is no `to=` stop. It completes three native-DRC-zero routes and inserts
+39, 17 and 15 real diodes. The first two batches pass both strict placement
+passes, same-first-origin motion 20.16/37.80 µm, native legality and fresh PG
+checks. At 17:15:13 UTC the third initial call fails `ANTENNA_9` with
+`DPL-0017`. Its log says diamond search, despite an explicit false native
+diamond argument. CA exits 1 with **no accepted DRT output, new filled signoff
+or new submission precheck**. Its diagnostic intermediate is not promoted.
+
+Fresh generated configs also force `MAX_SLEW_VIOLATION_CORNERS=["*"]` and
+`MAX_CAP_VIOLATION_CORNERS=["*"]` **after external TT settings merge**. Native
+checker defaults otherwise match no corners. CA's actual negative regression,
+without selector overrides, rejects BK's measured five slow-corner slew
+violations and one capacitance violation in each corner. This closes a checking
+hole, not the electrical violations themselves. Old generated configs remain
+immutable and require explicit supplementary electrical checks.
+
+### Diagnostic extraction and native ECO — not signoff evidence
+
+CA performs real native nominal RC extraction and all-three-corner STA on the
+completed, **unaccepted/unfilled** BQ route2 and BW route1 intermediates solely
+to distinguish buffering/mapping effects from estimates:
+
+| Diagnostic view | Slow setup (ns) | Setup violations | Slow slew/cap | Worst hold (ns) |
+| --- | ---: | ---: | ---: | ---: |
+| BQ route2 | −2.209810 | 61, TNS −47.163554 ns | 0 / 2 | +0.093681 |
+| BW route1 | −2.159295 | 95 | 56 / 10 | +0.021814 |
+
+These are not accepted main-flow measurements. BQ cap count is two in every
+corner; BW cap count is ten in every corner, and its fast/typ slew counts are
+2/11. Aggregate electrical metrics are maxima, not corner-count sums.
+BQ's two cap offenders are
+SRAM `A_DOUT[11]` (0.068077 pF) and `[8]` (0.065535 pF), both above 0.064 pF.
+BQ has a clock-leaf fanout 9 versus limit 8. The actual BQ worst path starts
+`brick.cpu.u_core._1269_` (EX/MEM writeback control), crosses fanout467/466,
+operand select, nibble0 carry prefix, `cy[1]/cy[2]`, nibble2 ALU/shift and
+`result_zero`, then ends at shared flag register `_1204_`. It has 37 cell arcs,
+11.901165 ns cell delay and 0.112718 ns explicit-net delay; eight buffer arcs
+contribute 3.210538 ns. Cell delay includes extracted load/slew effects, so
+this is not a zero-wire or logic-only decomposition. Nibble2 `nor4_1` alone
+contributes 1.622555 ns; the library has an eligible stronger `nor4_2`.
+
+The target-only native ECO prototype preserves every old first origin and adds
+new ones only at first native observation. It first exposes stale native GRT
+pin trees (`RSZ-0074`) if ordinary detailed wires are retained. Ripping up only
+ordinary wires and rebuilding actual guides fixes that; PG is untouched.
+Without enabling native incremental global-route parasitics, the optimizer
+reports `EST-0027` wire-load fallback, so its provisional +0.021 ns is **not
+closure evidence**. That placement nevertheless passes independent histories,
+all-corner ownership, legality, exact restored rows/obstacles and PG, with
+25.44/30.24 µm maximum original-reference motion.
+
+A separate corrected probe enables `estimate_parasitics -global_routing` before
+loading the immutable original extracted SPEF. There is no `EST-0027` fallback.
+Native setup repair makes 127 upsizes, 61 pin swaps and 48 buffers, but still
+warns `RSZ-0062` and reports provisional **−0.061 ns** optimizer WNS. Both
+legalization passes and the independent audit pass: 24,792 cells,
+13.44/22.68 µm maximum motion, complete first-native histories, unchanged
+210 rows/eight obstacles and both grids. No ECO capability/configuration is
+promoted, and neither estimate is called freshly extracted timing. A clean
+accepted routed seed, bounded native ECO, rerouting and fresh extraction are
+required before deciding whether RTL changes are necessary.
+
+A real **filled/tapped** diagnostic DRC on BQ's unaccepted route2 reports
+**Magic DRC0**: all four original macro-boundary markers are gone. The full
+native CMOS5L KLayout deck also completes with **DRC0** (425.61 s, completion
+16:24:53 UTC). This is separate from accepted signoff and from BL precheck;
+neither the diagnostic input nor the experimental PDN is promoted. No result
+is inferred from the earlier unfilled 1,550-NW.b report.
+
+### CC final target-only native ECO candidate from accepted BK routing
+
+CC starts from BK's **accepted detailed-routing state**, not BQ/BW diagnostic
+intermediates. It performs new native RC extraction on exactly that unfilled
+ODB and three-corner STA before changing anything. The fresh slow result
+reproduces BK's −3.313411 ns / 67 setup violations. It then adds the PG-aware
+25 macro-boundary reservations and runs a target-only native ECO prototype:
+ordinary-wire ripup, real GRT, incremental GRT estimates enabled before loading
+that exact matching immutable SPEF, native electrical/setup/hold repair, strict
+same-first-origin legalization, legality/outlines, both fresh grids, and fresh
+guides after every actual cell/coordinate change.
+
+Native setup repair makes **148 upsizes, 59 pin swaps and 83 buffers**, with
+`RSZ-0062` and provisional optimizer WNS **−0.071 ns**. No hold buffer is needed
+in that estimate. Both legalizers and the independent all-corner/native-history/
+row/ownership/capacity/PG audit pass, with maximum original-reference motion
+**15.36/18.90 µm**. `EST-0027` is a hard prototype failure; it is absent. Old
+SPEF/SDF/LIB views are invalidated after ECO rather than passed off as data for
+the changed netlist; inherited metrics are not rewritten. The strict production
+factory runs full detailed routing onward, **without a `to=` stop**. CC completes
+two native-DRC-zero routes and passes both legalizers after 23 and 18 inserted
+diodes; the second pair actually uses sticky diamond twice. It is intentionally
+stopped during the third route at 18:06:17 UTC (Docker exit 137, not OOM), freeing
+its 2 CPUs/6 GiB for independently audited CG below. This is neither a completed
+nor a naturally failed full flow. CE continues the same ECO netlist with corrected
+native process lifetime. The exact inspection, stop command and allocation reason
+are in CG's `result/resource-reallocation.json`. No accepted CC DRT, filled
+signoff or CD precheck exists. The prototype is not promoted, and no RTL changes.
+
+CE's separate real extraction of CC's completed **unaccepted/unfilled route0**
+measures slow setup **−1.527091385 ns**, 54 setup violations (44 register-to-register),
+TNS **−23.942878580 ns**, and fast worst hold **+0.052186312 ns** with no hold
+violations. Capacitance violations are zero in every corner; slew counts are
+fast/slow/typ **0/3/1**. SRAM slow slews are `A_ADDR[2]` 0.745238 ns, `A_DIN[4]`
+0.620818 ns and `A_ADDR[5]` 0.598572 ns, each above 0.595200 ns. Clock leaf37
+still has fanout9 versus limit8. This is diagnostic, not accepted route/signoff.
+The initial extraction adapter completes native RCX but fails JSON serialization
+of Decimal metrics; a separately named STA continuation consumes that exact
+completed extraction and writes through the native serializer. Both logs remain.
+
+The freshly extracted worst path starts `brick.cpu.u_core._1282_` (MEM/WB
+forwarding/register-select control), traverses nibble0 operand select/carry prefix,
+`cy[1]/cy[2]`, nibble2 ALU and `result_zero`, ending at shared flag register
+`_1204_`. Its 40 cell arcs contribute 11.305458 ns, including 12 buffer arcs /
+3.627382 ns; explicit net arcs add 0.110826 ns. Cell arcs include extracted
+load/slew effects, not zero-wire logic delay. The remaining nibble2 `nor4_2`
+contributes 0.887214 ns and is already the library's strongest NOR4. Several
+`buf_1` stages drive approximately 66 fF and cost approximately 0.4 ns each.
+The much better provisional optimizer WNS is therefore not timing closure.
+
+### CE native algorithm-state root cause and context-isolation prototype
+
+CE's finite one-core native test starts from BZ's legal placement-only
+counterpart, without setting any cell coordinates. It calls incremental
+placement, incremental-diamond placement, then incremental placement again.
+An execution trace at the real SWIG entry records diamond booleans **0, 1, 0**;
+the actual native algorithms are **negotiation, diamond, diamond**. All three
+calls retain the same first map, have zero displacement and pass native
+placement. This is a tool-state diagnostic, not routing/signoff acceptance.
+
+The published `26Q4` `src/dpl/src/Opendp.cpp:141` contains
+`use_diamond_legalizer_ |= use_diamond_legalizer`; the SWIG wrapper passes the
+boolean unchanged. The native trace independently demonstrates this behavior
+in the pinned binary. No vendor source, binary or tool pin is modified, and
+`set_extra_dpl_cmd` is not misused as a reset. Exact downloaded bytes, the
+native procedure body, argv and actual log are retained under CE.
+
+A second finite native regression runs **two fresh processes / four native
+placement calls** on the same legal diagnostic fixture. Each process selects
+negotiation then diamond, retains 26.88/37.80 µm same-original motion, and passes
+native legality, outlines/capacity and both fresh PG checks. Its first-origin
+map is byte-identical across processes (SHA256
+`84272b19730fd9d8c55e22e6b42931f83f82ed9adeaccb07588a0dcee1989cdf`).
+The first harness attempt fails because it omits the displacement environment
+variables required by ownership assignment. A separately named corrected
+harness supplies the unchanged 500/100 limits; both receipts remain intact.
+This validates process lifetime and original-map persistence, not routed
+acceptance or the complete orchestration.
+
+CE's separate **target-only** full continuation isolates each native antenna
+batch into a fresh process, starting from CC's independently audited native
+ECO state (itself from accepted BK routing), not a rejected detailed-route
+intermediate. It copies the pinned DRT setup/route arguments and retains the
+five-batch repair budget, seed42, native diode/routing flags, original native
+physical wrappers, all same-first-origin displacement/ownership/capacity/
+legality guards and fresh VPWR/VGND checks. Each process reads the preceding
+complete first-origin map as data; old entries are never recaptured. Only
+native new diodes receive their first observed raw origins. A complete
+independent combined-history/ownership/row/PG audit and actual native
+antenna0/DRC0 are required before the outer DRT result may continue to the
+unchanged full native fill/extraction/signoff sequence. Internal worker states
+are not final accepted DRT/signoff results. CE completes **all six internal
+routes and all five diode batches**, each with native routing DRC0. Fresh
+antenna counts after routes0–5 are **16, 12, 14, 15, 9, 5**; native diode batches
+are **23, 12, 14, 15, 9**. Every batch now actually selects negotiation then
+diamond, passing the unchanged original-origin/native/ownership/capacity/PG
+guards. The independent complete five-batch history/rows/PG audit passes,
+24,878 cells with maximum original-reference motion **30.24/18.90 µm**.
+CE naturally exits 1 at **21:33:54 UTC**, not OOM: the unchanged five-batch
+repair budget is exhausted with five antenna violations. There is **no accepted
+outer DRT state**, filled signoff or CF submission precheck. No production
+capability/configuration is promoted. CF's prepared export/precheck recipe
+requires the completed independently audited antenna0/DRC0 outer DRT and
+actual filled/streamed/IR outputs; it cannot consume these diagnostic workers.
+
+Commands executed for the diagnostic and full candidate:
+
+```sh
+python3 -B -m py_compile target/physical-audit/current-host-ce-20261215/launch-mode.py
+python3 -B target/physical-audit/current-host-ce-20261215/launch-mode.py
+python3 -B -m py_compile target/physical-audit/current-host-ce-20261215/context-flow.py target/physical-audit/current-host-ce-20261215/launch-context.py
+python3 -B target/physical-audit/current-host-ce-20261215/launch-context.py
+```
+
+CE records the exact before/after resource allocations: CC is reduced to
+2 CPUs/6 GiB before CE receives 2 CPUs/6 GiB. Both jobs remain finite detached,
+network-disabled processes, with no overarching Docker timeout. The source and
+PDK stay read-only; writable paths are narrowly rooted in their target runs.
+
+### CG stricter-margin native ECO and second context-isolated full candidate
+
+A bounded second native ECO starts from exactly CC's accepted-BK + PG-aware
+obstruction seed and the matching immutable original extracted SPEF. Its only
+optimization changes are **1.75 ns internal setup-repair margin**, **40% slew
+margin**, and the retained 20% cap margin; the actual 10.4 ns clock, 0.25 ns
+uncertainty and all hold/signoff constraints stay unchanged. Native setup repair
+makes **532 upsizes, 193 pin swaps and 254 buffers**. It still warns `RSZ-0062`
+(58 endpoints miss the tighter optimization target), reporting provisional
+**+0.164 ns**, not fresh extracted closure.
+
+Both native legalizers and the independent complete-history/ownership/capacity/
+restored-row/PG audit pass. Maximum original-reference motion is
+**411.36/37.80 µm**, within unchanged 500/100 µm. CE's separate
+`result/independent-margin-eco.json` records the successful independent check;
+`result/margin-inputs.json` fingerprints the actual script, seed, SPEF and exact
+overrides. No ECO/configuration/PDN capability is promoted.
+
+CG starts its full fresh-process-per-batch continuation from that audited state.
+It retains the same five-batch budget and all native/original-origin/independent
+route gates as CE. CG completes **all six internal routes and all five diode
+batches**, each with native routing DRC0 and successful negotiation→diamond
+same-origin legalization. Antenna counts after routes0–5 are **21, 13, 3, 5,
+7, 7**; inserted-diode batches are **21, 14, 3, 7, 7**. Final original-reference
+motion is **41.28/30.24 µm**. The final independent five-batch audit also
+passes all 25,028 cells, all 210 original rows/eight obstacles, regional
+ownership/capacity, native placement and both fresh grids; its fresh antenna
+report independently reproduces seven violations. CG naturally exits 1 at
+**22:10:37 UTC**, not OOM,
+with seven antenna violations after exhausting the same repair budget.
+Internal worker states are **not accepted final routing**. CH's prepared
+export/precheck recipe is blocked by the missing antenna0/DRC0 outer route,
+not run against diagnostic workers or reused BL masks.
+
+```sh
+python3 -B -m py_compile target/physical-audit/current-host-cg-20261215/context-flow.py target/physical-audit/current-host-cg-20261215/launch-context.py
+python3 -B target/physical-audit/current-host-cg-20261215/launch-context.py
+```
+
+CG intentionally stops only CC after checking its exact command and the successful
+second-ECO independent proof. CE and CG each have 2 CPUs/6 GiB, with narrow target
+writes, read-only source/PDK and disabled network. There is no Docker timeout.
+The parent buildkit and unrelated containers are untouched.
+
+CG's completed **internal, unfilled route0** is separately extracted with actual
+native RCX and all-three-corner STA inside its existing cgroup. It measures slow
+setup **−0.755664885 ns / 10 violations**, no setup failures in fast/typ, and
+fast worst hold **+0.053594242 ns**, with no hold violations in any corner. Slow
+SRAM slews remain `A_ADDR[2]` 0.759305 ns, `A_DIN[4]` 0.625405 ns and `A_ADDR[5]`
+0.599086 ns against 0.595200 ns; fast/slow/typ slew counts are 0/3/1. SRAM outputs
+`A_DOUT[8]` 0.066915 pF and `[11]` 0.065481 pF exceed 0.064000 pF; cap count is
+two in every corner. Clock leaf37 still has fanout9 versus limit8. This is a real
+improvement, **not closure or accepted routing/signoff**.
+
+CG's actual worst path starts `_1280_` (MEM/WB register-select bit0), enters
+nibble4, crosses the carry prefix into nibble7 and `result_zero`, then ends at
+flag register `_1204_`. Its 39 cell arcs / 10.488117 ns include 11 buffer arcs /
+2.617829 ns; explicit net arcs add 0.160406 ns. A residual `rebuffer6543` `buf_1`
+drives 0.131569 pF and contributes 0.685295 ns; nibble7's `nor4_2` contributes
+0.544242 ns. These load-dependent arcs do not prove the RTL intrinsically cannot
+meet 10.4 ns. The probe's native `repair_design` reports 21 slew / 3 cap targets
+but makes **zero resizes / zero buffers**; setup repair does make the recorded
+532/254 changes. Increasing its internal margin alone is not an SRAM repair.
+Native published repair sources are retained for diagnosis, not patched.
+
+A possible parent-authorized RTL proposal is to precompute each nibble's
+arithmetic-zero for carry0/carry1 and logic-zero in parallel, then late-select
+by actual carry and `fn[2]`, keeping `f`, group generate/propagate and every
+pipeline/state boundary unchanged. CE's binary mathematical check covers all
+**4,096** operand/function/carry combinations with zero mismatches. It is **not
+formal or RTL equivalence, mapped timing, or an implemented change**; no RTL is
+written. The completed physical attempts do not establish that an RTL change
+is necessary: substantial load-dependent buffer delay remains.
+
+### CI supported global jumpers — real geometry limitation, not a waiver
+
+Independent fresh native antenna reports reproduce CG routes0–3 counts
+**21, 13, 3, 5**. Each immediately previous offender set is repaired, but full
+signal rerouting exposes a different set. The actual reports and net-set
+comparison are in CG `result/antenna-{analysis,offender-comparison}.json` and
+`runs/diagnostic-antenna-analysis/`. This is not simply the original six nets
+persisting without diodes.
+
+A post-DRT `repair_antennas -jumper_only` probe leaves five antenna violations,
+inserts no cells and preserves all 25,014 cell coordinates/PG. Published
+`26Q4` `GlobalRouter.cpp:775–776` explicitly skips jumper insertion when
+`haveDetailedRoutes(nets_to_repair)` is true. The first probe harness has an
+incorrect StepDir and fails before the intended experiment; the separately
+named corrected harness reaches the native call. Only the no-op diagnostic
+process tree is intentionally stopped; CG's main flow continues. Both failed
+harness evidence and `result/jumper-probe-intentional-stop.json` are retained.
+No vendor source or pin is changed.
+
+CI therefore makes a materially different, supported attempt from CG's
+completed third worker, carrying all original first origins and actual native
+insertion history from accepted BK→audited stricter ECO. It removes only
+ordinary signal/clock routing, rebuilds real global guides, and runs native
+jumper-only repair **before detailed routes exist**. Native repair inserts
+**six actual jumpers on six nets** and reports global antenna0. An independent
+coordinate comparison proves every one of the **25,014 cells unchanged**;
+original-reference motion stays **30.24/30.24 µm**. Fresh ownership/capacity,
+placement and VPWR/VGND checks remain mandatory, with Metal4 still the signal
+ceiling. This does not change an antenna rule, netlist origin or PG shape.
+
+The resulting real detailed route reaches native **DRC0**, but its fresh native
+antenna report finds **five violations**, all Metal3 cumulative-area ratio:
+
+| Net | Actual victim gate/pin | Measured ratio | Limit | Metal4 limit after diffusion is connected |
+| --- | --- | ---: | ---: | ---: |
+| `net71` | shared `_1090_/A`, `and2_1` | 265.38 | 200 | 14,136 |
+| `net647` | imem bank2 storage `_391_/A`, `buf_1` | 205.00 | 200 | 14,136 |
+| `net757` | imem bank5 storage `_504_/A`, `buf_1` | 231.32 | 200 | 28,272 |
+| `net3237` | nibble6 ALU `_261_/A1`, `a221oi_1` | 207.05 | 200 | 56,544 |
+| `net6072` | `wire6071/A`, `buf_1` | 321.56 | 200 | 135,096 |
+
+Exact hierarchical names and layer-by-layer reports are in CI
+`result/final-antenna-{offenders,layer-comparison}.json` and
+`runs/01-native-global-jumper/final-antenna.rpt`. The Metal3 limit remains 200,
+whereas Metal4 receives the diffusion-dependent allowance: diode connectivity
+only protects those gates once the Metal4 connection exists. Increasing diode
+count does not establish pre-Metal4 protection. Published
+`RepairAntennas.cpp:1144–1165` requires `routing_level+2 <= max_routing_layer`
+for native jumpers; Metal3→Metal5 is unavailable with the retained Metal4
+ceiling. **The minimal next physical capability is to connect victim and diode
+through Metal2/Metal3 before the long Metal3 exposure, or genuinely shorten/
+split that exposure.** Another identical full-ripup diode loop is not an
+established fix, and neither raising the layer ceiling nor suppressing checks
+is used.
+
+CI naturally exits 1 at **22:16:03 UTC**, not OOM. Its internal `state_out.json`
+is **not an accepted outer route**. CF/CH/CJ are prepared separate export/
+precheck recipes, but none is run: their mandatory antenna0/DRC0 outer-route
+input does not exist. There is no new accepted fill, extracted signoff,
+Magic/KLayout/LVS/IR or submission-precheck result for CE/CG/CI. The earlier
+filled/tapped BQ diagnostic Magic0/KLayout0 and immutable BL real precheck
+remain separate evidence, not substitutes.
+
+Commands executed for the final attempts and bounded diagnostic collection:
+
+```sh
+python3 -B target/physical-audit/current-host-ce-20261215/audit-final-history.py ce
+python3 -B -m py_compile target/physical-audit/current-host-ci-20261215/global-jumper-flow.py target/physical-audit/current-host-ci-20261215/launch.py
+python3 -B target/physical-audit/current-host-ci-20261215/launch.py
+python3 -B -m py_compile target/physical-audit/current-host-ci-20261215/final-native-evidence.py target/physical-audit/current-host-ci-20261215/launch-final-evidence.py
+python3 -B target/physical-audit/current-host-ci-20261215/launch-final-evidence.py
+```
+
+The separately named final diagnostic container has **2 CPUs/6 GiB**, network
+disabled, source/PDK read-only and only CI target result/runs/work writable.
+It completes at **22:23:46 UTC**, exit0, not OOM. Both independent final-history
+audits pass: CG has 24,976 old cells + 52 first-native diodes; CI has the same
+24,976 old cells + 38 first-native diodes, **30.24/30.24 µm** maximum motion,
+unchanged 210 original rows/eight obstacles and valid ownership/capacity/native
+placement/both fresh grids. Fresh native antenna independently reproduces
+**CG7 / CI5**. These diagnostic audit passes do not accept nonzero-antenna
+routing. Exact commands/results are in CI
+`result/independent-final-histories.json` and `runs/diagnostic-final-evidence/`.
+
+Real nominal RCX and all-three-corner STA on the **unaccepted, unfilled CI**
+route complete successfully as diagnostic tools, measuring:
+
+| Corner | Setup worst slack (ns) | Setup violations | Hold worst slack (ns) | Hold violations | Slew / cap violations |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| fast | +3.439208571 | 0 | +0.048734351 | 0 | 0 / 0 |
+| slow | **−0.696808853** | **4** | +0.455610451 | 0 | **1 / 0** |
+| typical | +2.060724982 | 0 | +0.201503153 | 0 | 0 / 0 |
+
+Slow TNS is **−1.221400793 ns**. The one remaining SRAM slew offender is
+**`brick.data_sram.u_macro/A_DIN[7]` 0.599175 ns > 0.595200 ns**. No output-cap
+failure remains in this diagnostic view; that does not repair the earlier
+CG route0 results or qualify a final filled view. Clock leaf37 still has
+fanout9 > 8 in every corner. Actual slow setup failures are one register path
+plus three harness input/output paths:
+
+- `brick.cpu.u_core._1253_/Q` (`dly_n[3]`) → nibble5 control/ALU →
+  `carry_g_prefix[5]` → `cy[6]/cy[7]` → nibble7 `result_zero` → shared flag
+  register `_1204_/D`: **−0.696809 ns**.
+- `ui_in[4]` → `uo_out[5]`, `[2]`, `[7]`: **−0.240695 / −0.169791 /
+  −0.114106 ns**, respectively.
+
+The freshly extracted worst path has **39 cell arcs / 10.335514 ns**, including
+**11 buffer arcs / 2.885343 ns**; explicit net arcs add **0.144453 ns**.
+Nibble5 `nor2_2` `_200_` drives **0.144271 pF**, costing **0.751531 ns**, and
+nibble7 `nor4_2` costs **0.554457 ns**. This points to remaining real electrical
+load/buffering opportunities rather than proving an unavoidable RTL limit.
+The analysis checks its printed-arc sum against actual data arrival; exact
+arcs and fresh corner metrics are in CI
+`result/diagnostic-final-path-decomposition.json`. The three I/O setup paths
+are separate obligations: an RTL zero-detection proposal alone cannot claim
+to close them.
+
+This is evidence collection, **not signoff or another physical candidate**.
+The receipt/log are `result/final-evidence-launch.json` and
+`result/final-evidence.log`; extracted state/reports are in
+`result/diagnostic-final-extraction.json` and
+`runs/diagnostic-final-evidence/02-diagnostic-openroad-stapostpnr/`.
+The diagnostic container exits naturally; no own physical container remains
+running. The parent's buildkit is untouched.
+
+```sh
+python3 -B -m py_compile target/physical-audit/current-host-ci-20261215/analyze-final-timing.py
+python3 -B target/physical-audit/current-host-ci-20261215/analyze-final-timing.py
+```
+
+### Fresh final-source scoped validation and native integrations
+
+CA's seven scoped validation commands all exit 0: four-file Python compile,
+**155 staged tests / 13 optional skips**, **62 physical-config tests**, Ruff
+format/check, strict mypy and scoped diff check. The final BN–CJ handoff reruns
+all seven commands on the current root source, again **all exit0** (155 tests
+in 2.588 s with 13 skips; 62 tests in 0.106 s). Fresh logs/argv/tool hashes are
+in BX `final-validation/validation-{01..07}.log` and
+`final-validation/validation-commands.json`. The collector independently
+verifies all **23 top-level executable staged source/test files** byte-match
+the tested immutable CA snapshot; no executable change is hidden by the
+Markdown-only reconciliation. Native optional tests run
+**13 cases: 11 pass, two explicit legacy four-bridge saved-state skips**; all
+17 actual native tool commands are recorded. Current one-SRAM equivalents
+are exercised separately, not substituted into incompatible legacy fixtures.
+
+Fresh native reservation creation/negative lifecycle, exact release/placement/
+both-grid checks, current-wrapper floorplan→PDN and reserved-placement→CTS
+integrations, and the independent CTS audit all pass (5 recorded entries).
+BU's initial independent BR pre-CTS adapter incorrectly expected restored rows
+while reservation was deliberately active; that audit correctly fails. CA's
+separate corrected replay uses the independent **reserved-site** audit and
+passes ownership/raw-origin/PG plus actual missing-site/shadow accounting;
+BU's failed receipt remains intact.
+
+The pinned precheck **software** suite passes 15 cases with 52 explicit skips:
+other-PDK cases and the pinned missing IHP5L Magic-LEF case. It is not a new
+submission precheck. BY/CB export/precheck recipes refuse to start without a
+unique **accepted** route, actual fill, KLayout streamout and IR state. They
+retain original-route/fill audits, native terminal export, non-PINS DEF
+invariance, recursive mask invariance, all-corner extracted electrical/timing
+checks and separate real pinned TT precheck reports.
+
+Exact argv/results are in each launch/validation JSON. Commands executed:
+
+```sh
+python3 -B target/physical-audit/current-host-ca-20261215/prepare.py
+ulimit -v 1048576
+taskset --cpu-list 0 python3 -B target/physical-audit/current-host-ca-20261215/validate.py
+python3 -B target/physical-audit/current-host-ca-20261215/launch.py
+python3 -B target/physical-audit/current-host-bw-20261215/launch.py
+docker exec -d physical-current-host-ca-route-20261215 python3 -B /home/neo/dev/protocol_emulator/target/physical-audit/current-host-ca-20261215/native-tests-final.py
+docker exec -d physical-current-host-ca-route-20261215 python3 -B /home/neo/dev/protocol_emulator/target/physical-audit/current-host-ca-20261215/native-saved-integrations.py
+docker exec -d physical-current-host-ca-route-20261215 python3 -B /home/neo/dev/protocol_emulator/target/physical-audit/current-host-ca-20261215/precheck-tests-details.py
+python3 -B target/physical-audit/current-host-bx-20261215/analyze-timing.py
+```
+
+Initial parallel BW/CA caps are 2 CPUs/6 GiB each; diagnostics share CA's cap.
+After BW exits, CA grows to 4 CPUs/12 GiB. Before launching CC it shrinks back
+to 2 CPUs/6 GiB; CC gets 2 CPUs/6 GiB. Exact inspections/update argv are in
+CA `result/resource-update{,-after-bw}.json` and CC
+`result/resource-allocation.json`. Native routing remains two threads. Jobs are finite detached, network-disabled containers, source/PDK
+read-only with narrow target output mounts. No overarching Docker timeout,
+source pin change, staging or commit is used.
+
+Current executable SHA256 fingerprints:
+
+```text
+physical_config.py 99d7c08961248c371b2d93847174f62618a9ccd2dcf1afa2edb40c82192fadd6
+physical.tcl e0208cf69a3c847dde2319df9a6f6acae2022d514bf62e19477f668342c2fe4e
+eco_reservation.tcl 66a0f92b22dee68d93b4ce348feddbe59336eeb652f42bc25d9294800aaa61d4
+plan.json 254f192510ba91427db1a3bf194bc750a7e1c807850caf59440ffb4666af4981
+CA generated config ba241431a52b08d0175db0c0cce3e793572ed40a135119d07a77ffd3c4071238
+CG resolved config 943d70c5120bb57aa9cd54be981ea394ab154b6670c01fea9a11c8708809526f
+CI resolved config 762119a10cfec210c6b6667dc35bc8b55b011f3dcad1441edbfc9d790be9c540
+PDK 1717-file manifest b52c50162ea43474eab72015f964537507280c8e5edaaa3964c001d07d27341a
+```
+
+Pinned runtime remains LibreLane 3.1.0.dev8 / OpenROAD 26Q4 / Yosys 0.70 /
+Magic 8.3.706 / KLayout 0.30.13. The image digest is
+`sha256:84a34324e875d3ded7d0009a0e60b81fc50cf1bfa471b37aee256f47fac530aa`;
+PDK commit `e73adb4045731ddec21634146d536380057f6a26` and support-tools commit
+`53ac72e47ea11d042505263ca35e0a7683d12a86` are unchanged. Fresh tool ELF/vendor
+source fingerprints are in CA `result/tool-runtime-inventory.json`.
+
+Final evidence is indexed under
+`target/physical-audit/current-host-bx-20261215/evidence/`: source and frozen
+executable comparisons, canonical RTL comparison, complete PDK manifest,
+resolved configs/prototype scripts, actual native origin histories/reports,
+command receipts, diagnostic versus accepted native stage states, explicit
+outer-route rejection, immutable BL submission integrity, pinned precheck
+source integrity and final container inspections. Diagnostic extracted timing
+has its own index and is never put in the accepted full-flow timing list.
+The collector verifies unchanged executable sources against the tested CA
+snapshot and unchanged canonical RTL/PDK against BK; it does not promote a
+prototype or turn native stage success into integrated signoff.
+
+```sh
+python3 -B -m py_compile target/physical-audit/current-host-bx-20261215/validate-final.py
+ulimit -v 1048576
+taskset --cpu-list 0 python3 -B target/physical-audit/current-host-bx-20261215/validate-final.py
+git --no-pager diff --check -- scripts/librelane/staged
+python3 -B -m py_compile target/physical-audit/current-host-bx-20261215/collect.py
+python3 -B target/physical-audit/current-host-bx-20261215/collect.py
+docker ps --format '{{.Names}} {{.Status}}'
+```
+
+## BG–BM evidence — reservation resolves displacement; real precheck passes
+
+**Spatial ECO reservation resolves the placement blocker; strict detailed
+routing completes and the filled candidate passes the real pinned Tiny
+Tapeout precheck (10/10 applicable checks).**
+There is still no integrated signoff pass: **the unchanged full flow exits 1
+on four Magic DRC errors and slow-corner setup**; fresh antenna/electrical
+checks also fail qualification. The full continuation has no `to=` stop; native
+signoff and the separate submission-precheck outcomes are recorded below. No RTL, die, 10.4 ns
+clock, timing margin, 500/100 µm raw-origin bound, 85% region guard, paired-byte
+U, shared fetch, SRAM placement/halo/views/supplies or physical checker was
+relaxed. The 60 µm shared-region rebudget and lower-metal PDN stay target-only.
+The production plan/grid is unchanged. No staging or commit was performed.
+
+### Two material reservation attempts and the measured integration cause
+
+| Attempt | Concrete result |
+| --- | --- |
+| BG: real per-instance site padding | Three 0.48 µm sites on each side of 7,852 original shared/eFPGA cells. Padded row budgets are 70.0637%/79.1229%. Native legalization runs 547.45 s, leaves 194 violations, and strict displacement rejects `_451_` at **3.497/117.863 µm**. Raw/rejected ODBs are retained; no pass is inferred. |
+| BH: spatial whole-row vacancies | Withhold every fourth complete real row, phase 1, in shared/eFPGA before fresh GPL. A hard-blockage-only model fails: **1,602** cells enter reservations, independently matching native `DPL-0004`. A cuts-only GPL has exactly the same **21,112 raw origins** as the unreserved run, SHA256 `24371c15fbea74aaba787deca8784299ebf1355e2557d5c522d65db20abf00f7`; that diagnostic is deliberately stopped, not completed. The correct dual representation—actual missing row sites for fenced DPL plus matching hard GPL density shadows—passes strict post-GPL and DPL. |
+
+The combined policy withholds **61 segments**: **63,273.5712 µm² shared** and
+**21,065.184 µm² eFPGA**. Remaining capacities are **188,349.2352/64,365.8400
+µm²**, still subject to the unchanged regional limit. Original row count 210
+becomes 271 split rows. Independent native-site accounting finds **606,533
+active sites**, no invented/reoriented/overlapping rows, no occupied reserved
+site and no change to the eight original obstacles. SRAM pin-access halo and
+PG geometry are untouched.
+
+Holding those vacancies through CTS is wrong: native CTS creates
+`clkbuf_2_3_0_clk_regs` requiring **512.219/37.800 µm** movement, correctly
+rejected. Releasing them immediately **before the first CTS/ECO insertion**
+restores exactly all 210 original rows, removes only tagged shadows, and
+independently proves all **21,189 existing cell coordinates unchanged**. Native
+CTS then passes. This is a pre-insertion spatial budget, not post-capture
+coordinate fixing, cell protection or an origin rewrite.
+
+The first released post-CTS continuation inserts **2,751 hold buffers** and
+passes raw displacement (**345.596/62.314 µm**), but native placement rejects
+two blocked-pin sites: `brick.accelerator.port._1509__1149` and `wire184`.
+The retained correction applies the same general incremental-diamond PG-pin
+finishing pass already used after GPL/GRT and diode repair, now also after CTS
+repair. It has no cell-name list, coordinate setter or new origin capture.
+Both passes use the same first raw record; native legality and both fresh grids
+must pass after the finishing pass. The accepted maximum is
+**346.076/62.314 µm**. `first-raw.odb`, both observed ODBs and the append-only
+`legalization-inputs.tcl-list` remain in the stage directory.
+
+### Independent accepted evidence and retained capability
+
+BI's independent checker does not call production ownership or displacement
+routines. It checks actual electrical endpoints, passive load nearest-owner
+selection over real sites, every loaded Liberty corner, first raw origins,
+outlines, complete-row capacity, native placement, supply pins, fresh VPWR/VGND
+connectivity, allowed PG layers and all **56 SRAM PG extensions**. Its lower-PDN
+marker explicitly checks layer use/nonvia macro-obstruction intersections;
+it is **not a DRC or final signoff certificate**.
+
+| Accepted candidate view | Cells | Independent maximum x/y displacement (µm) |
+| --- | ---: | ---: |
+| Dual reservation, post-GPL repair | 21,189 | 326.400 / 66.125 |
+| Dual reservation, detailed placement | 21,189 | 0 / 0 |
+| Released CTS | 21,608 | 398.970 / 73.645 |
+| Polished post-CTS repair | 24,370 | 346.076 / 62.314 |
+| Post-GRT repair | 24,649 | 288.960 / 56.700 |
+| Nested antenna insertion, 15 native diodes | 24,664 | 16.800 / 26.460 |
+
+BI passes all six views, with independent reservation accounting before CTS and
+exact original rows/obstacles after release. The earlier interrupted live audit
+is not substituted for these completed checks. The failed unpolished post-CTS
+view has no `state_out.json` and is explicitly skipped, not accepted.
+
+`eco_reservation.tcl` retains the tested lifecycle as an explicit integer
+`physical_target.eco_row_reservation=1` capability for the current TT wrapper.
+It is **off by default**. Missing/corrupt persistence, unsupported lattice,
+SRAM/obstacle overlap, changed original row inventory, occupied vacancies,
+implicit adoption and recreating a released reservation fail closed. New
+immutable configs copy/fingerprint the module; old generated configs must not
+be mixed with the new factory. Neither experimental geometry nor PDN is
+promoted. Unit tests and native creation/release tests accompany the module.
+
+BJ separately replays the **final lint-clean implementation through the
+unmodified production factory**, using the same accepted reserved pre-CTS
+state, target-only geometry/PDN and explicit opt-in. CTS and post-CTS repair
+pass, with **2,751 hold buffers** again. Both accepted states pass fresh
+independent ownership/raw-origin/placement/PG and exact row-restoration checks.
+This is a deliberately bounded prefix integration (`to=ResizerTimingPostCTS`),
+not the full BH continuation or final routed signoff.
+
+The corrected local-demand census is in
+`target/physical-audit/current-host-bj-20261215/result/analysis.json` with native
+TSV exports. The worst sampled complete-row shared window is
+**`(350,582.12)–(550,676.62)` µm**, **67.9605% raw demand**, versus the earlier
+99.2733% original-geometry / 95.9668% unreserved-rebudget candidates. These are
+sampled demand/real-row ratios, not a proof over every sliding window and not
+master-specific PDN-pin accessibility. Shared final demand is
+143,270.4672 / 251,622.8064 µm² = **56.9386%**.
+
+Functional `_564_` keeps its new pre-CTS/CTS/raw position
+**`(389.280,657.720)` µm** and legally finishes at `(392.160,653.940)` µm:
+**2.880/3.780 µm** motion. This different initial position comes from fresh
+reserved GPL, not a changed post-capture reference. Four original AV focus
+names survive in this fresh placement; the census explicitly lists 13 absent
+old clone/resizer names rather than pretending they identify newly generated
+helpers. Acceptance audits the entire actual census, not just those names.
+
+### Fresh scoped tests and exact commands
+
+- Host staged discovery: **151 run, 13 optional skips**, no failures/errors.
+- `test/test_physical_config.py`: **62 pass**.
+- Python compile, Ruff format/check, strict mypy on all four scoped Python
+  files, and scoped diff check: **all exit 0**.
+- BI native optional regressions: **13 run, 11 pass, two explicit skips**.
+  The skipped legacy four-bridge floorplan/repair saved-state integrations
+  cannot consume current one-SRAM wrapper states. Current-wrapper equivalents
+  run separately and pass **2/2**.
+- Retained native reservation creation/negative lifecycle and exact
+  release/placement/both-grid tests: **2/2 pass**.
+- BI independent candidate views **6/6**, independent stable original-geometry
+  CTS **1/1**, BJ final production-factory prefix **1/1** plus independent
+  accepted CTS/post-CTS views **2/2**.
+- Cached pinned TT precheck unit suite: **15 pass, 52 explicit skips**. These
+  are precheck software tests, **not the real submission precheck**. The
+  detailed skip log identifies other-PDK-only cases and the pinned tool's
+  missing Magic LEF-read check for `ihp-sg13cmos5l`.
+
+Exact launch argv, resource caps, paths and tool exits are retained in each
+launch JSON and test command receipt. Executed preparation/launch commands:
+
+```sh
+python3 -B target/physical-audit/current-host-bh-20261215/prepare-polish.py
+python3 -B target/physical-audit/current-host-bh-20261215/launch-polish.py
+python3 -B target/physical-audit/current-host-bi-20261215/prepare-retry.py
+python3 -B target/physical-audit/current-host-bi-20261215/launch.py
+python3 -B target/physical-audit/current-host-bi-20261215/validate-final.py
+python3 -B target/physical-audit/current-host-bj-20261215/prepare-final.py
+python3 -B target/physical-audit/current-host-bj-20261215/launch.py
+python3 -B target/physical-audit/current-host-bj-20261215/analyze.py
+docker exec -d physical-current-host-bh-polish-20261215 python3 -B /home/neo/dev/protocol_emulator/target/physical-audit/current-host-bh-20261215/precheck-tests-details.py
+```
+
+BH starts at 4 CPUs/12 GiB. During concurrent BI/BJ validation it is capped at
+3 CPUs/10 GiB, and the validation container at 1 CPU/2 GiB; afterward BH returns
+to 4 CPUs/12 GiB. BG/BH earlier concurrent preparation trials share 2 CPUs/6 GiB
+each. Aggregate heavy-container allocation never exceeds 4 CPUs/12 GiB.
+Containers are detached, network-disabled, with source/PDK read-only and only
+narrow `target/` result/cache mounts writable, polled separately without an
+overarching Docker timeout. Precheck software tests share BH's cap.
+
+Initial Tcl file-open mode, native OpenROAD CLI argument passing and copied TT
+alias preparation failures were corrected; their run logs remain under BG/BI.
+BI's initial attempt is not a pass. Corrected BI/BJ executions above exit 0.
+
+### Native detailed-route supply-initialization correction
+
+BH's full polished continuation reaches zero native routing violations after
+iterations **16732, 11169, 10107, 1225, 53, 4, 4, 0**. Native antenna repair then
+inserts **30** diodes. Insertion, raw-origin displacement, both legalization
+passes and fresh global routing pass, but the stage fails before accepting a
+routed output: `set_global_connections` reads missing `::env(VDD_NET)`.
+BH has **no DRT `state_out.json`**; its observed ODB is diagnostic only.
+
+BK inspects the actual pinned runtime, not guessed supply definitions:
+`TclStep.prepare_env` exports config values, while native
+`common/set_power_nets.tcl` derives the `VDD_NET`/`GND_NET` Tcl aliases from
+optional universal `VDD_NETS`/`GND_NETS`, or the exported `VDD_PIN`/`GND_PIN`.
+Native `pdn.tcl` sources that initializer before global connections. The local
+routing wrapper omitted it. The production correction sources that exact
+native initializer before reconnecting diodes; it does not hardcode supplies,
+add substitute variables, modify the vendor classes or weaken any PG check.
+
+A finite native regression loads BH's failed diagnostic solely for testing
+reconnection, never writes or accepts it, makes **60 connections / 0 conflicts**,
+passes native placement and both grids, repeats through explicit paired supply
+arrays, and proves **all 24,694 coordinates unchanged**. Its required
+`NATIVE_SUPPLY_INITIALIZATION_PASS` marker and exit 0 are retained in
+`current-host-bk-20261215/result/native-supplies-retry.log`. The initial test
+harness omitted `SCRIPTS_DIR`; that failed attempt remains in the separate
+`native-supplies.log`, `commands.json` and exited initial BK container.
+
+The corrected full continuation uses the **unmodified production factory**,
+with regenerated immutable config, the same explicit row-site opt-in and
+previous target-only geometry/PDN. It starts at `OpenROAD.DetailedRouting` from
+BH's accepted **`09-openroad-detailedrouting/state_in.json`**, not the moved
+failed intermediate ODB. There is no `to=` limit. Its first native routing pass
+reproduces the exact eight violation counts above. The 30-diode insertion then
+passes the previously failing supply boundary: 60 connections / 0 conflicts,
+legal placement/outlines/region capacity and both fresh grids. The unchanged
+500/100 µm displacement guard measures **12.960/18.900 µm** after negotiation
+and **16.800/18.900 µm** after incremental diamond. **24,534** ordinary wires
+are ripped up before fresh global routing; PG is untouched. The native second
+detailed-route pass is required after that motion and completes successfully.
+
+Scoped validation after the correction: **152 staged tests, 13 optional
+skips; 62 physical-config tests; Python compile, Ruff format/check, strict mypy
+and scoped diff check all exit 0**. The new regression requires native supply
+initialization before reconnection; executable Tcl tests start without derived
+aliases. The earlier 151-test tally describes the pre-correction implementation.
+
+Executed commands (full argv/caps are also recorded in launch JSON):
+
+```sh
+python3 -B target/physical-audit/current-host-bk-20261215/validate.py
+python3 -B target/physical-audit/current-host-bk-20261215/prepare.py
+python3 -B target/physical-audit/current-host-bk-20261215/launch.py
+python3 -B target/physical-audit/current-host-bk-20261215/launch-retry.py
+```
+
+The first launch exits 1 in the native test harness, before routing. The retry
+runs the native regression followed by the complete downstream flow. Both are
+detached, capped at 4 CPUs/12 GiB, source/PDK read-only, narrow `target/` output
+mounts writable, network disabled, with no overarching container timeout.
+
+`DRT-0349` remains explicit: seven unsupported no-CUTCLASS LEF58 enclosure
+warnings (Cont, Via1 twice, Via2, Via3, TopVia1 twice). Zero native routing DRC
+cannot qualify omitted rules. Actual final PDK DRC, filled/tapped layout,
+antenna/timing/LVS and real TT submission precheck remain separate required
+gates; the prior 1,550 `NW.b` partial-layout report is not final DRC.
+
+### Completed strict routing, filled layout and extracted timing
+
+BK accepts `runs/BK_NATIVE_SUPPLIES/01-openroad-detailedrouting/state_out.json`
+after four complete native detailed routes. Their successive violation counts
+are:
+
+1. `16732, 11169, 10107, 1225, 53, 4, 4, 0`;
+2. `16164, 11101, 10340, 1275, 114, 0`;
+3. `16136, 10810, 10371, 1026, 94, 51, 0`;
+4. `16114, 10680, 10556, 839, 31, 0`.
+
+The three native repair batches insert **30 + 21 + 7 = 58 new diodes**, in
+addition to the 15 pre-route diodes. Every insertion, ownership, whole-row
+capacity, same-first-origin displacement, both native legalization passes,
+placement and fresh VPWR/VGND check passes. The final routed census is
+**24,722 cells**, with maximum x/y motion **27.840/18.900 µm**. Successive
+ordinary-wire ripups are **24,534 / 24,538 / 24,634**, never PG. Routing DRC0
+is not final PDK DRC and does not waive the seven `DRT-0349` warnings.
+
+A fresh **independent** routed-view check passes, including the 58 newly added
+diodes, **1,560 helpers**, **49,445 PG pins**, real electrical owners, all three
+Liberty views, restored 210 rows/eight original obstacles, SRAM and 56 PG
+extensions. It does not invoke the production audit/ownership routines.
+Independent route-to-fill comparison then proves all existing masters,
+coordinates, orientations, placement statuses and signal connections unchanged;
+only **59,911 actual `CORE_SPACER` filler/decap cells** are added. The final
+filled layout has **84,633 instances** and passes native placement and both
+power grids. These are not DRC/LVS certificates.
+
+Fresh downstream antenna extraction reports **six net/pin violations**:
+
+| Net | Violating pin | Layer | Reported partial ratio / limit |
+| --- | --- | --- | ---: |
+| `net6088` | `wire6087/A` | Metal3 | 609.36 / 200 |
+| `net6106` | `wire6105/A` | Metal3 | 331.35 / 200 |
+| `brick.cpu.u_core.u_imem.bank_data[18]` | `brick.cpu.u_core.u_imem._076_/A2` | Metal2 | 235.45 / 200 |
+| `net98` | `brick.cpu.u_core._1073_/A` | Metal3 | 221.06 / 200 |
+| `brick.cpu.u_core.g_nib[6].u_nib.reg_view[25]` | `hold5918/A` | Metal2 | 205.09 / 200 |
+| `net557` | `brick.cpu.u_core.g_nib[2].u_nib._0681_/A` | Metal3 | 200.74 / 200 |
+
+The full `antenna.rpt` is authoritative for cumulative ratios, e.g. `net6106`
+has **333.08 > 200** on Metal3. The routed stage's inherited antenna count7
+is not the final check's count6 and must not be mistaken for antenna closure.
+Reports are under BK `03-openroad-checkantennas-1/reports/`.
+
+Extracted all-corner STA, BK `12-openroad-stapostpnr/summary.rpt`:
+
+| Corner | Worst hold slack (ns) | Worst setup slack (ns) | Setup violations | Max cap | Max slew |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fast 1.32 V, −40 C | +0.0642 | +3.0995 | 0 | 1 | 0 |
+| Slow 1.08 V, 125 C | +0.6367 | **−3.3134** | **67** (51 reg–reg) | 1 | **5** |
+| Typical 1.20 V, 25 C | +0.3085 | +1.5001 | 0 | 1 | 0 |
+
+Slow setup TNS is **−88.5460831941 ns**. The worst path is
+`brick.cpu.u_core._1280_` → `brick.cpu.u_core._1204_`: nibble0
+`memwb_reg[0]`, operand/ALU logic, carry prefix/`cy[1..4]`, nibble4 ALU/shift,
+`result_zero`, and the shared flag register. Arrival is **14.516501 ns**;
+required time **11.203091 ns**. Decomposition of the printed data-path arcs
+finds **13.078963 ns cell delay / 0.110685 ns explicit net delay**, including
+clock-to-Q but excluding clock-tree arcs. Twelve named inserted buffers
+contribute **3.738042 ns** of those cell delays. Cell delay includes the
+extracted loading/slew effects: this is not a zero-wire timing estimate.
+The minimum next timing work is real slow-corner mapping/buffer/cone
+optimization, not another whitespace reservation or relaxed clock. No RTL
+change or claim that pipelining is required is made.
+
+Slow SRAM slew failures, limit **0.595200 ns**: `A_ADDR[0]` **0.668691**,
+`A_DIN[9]` **0.615731**, `A_ADDR[4]` **0.599530**, `A_ADDR[2]` **0.596216**,
+`A_DIN[3]` **0.595390 ns**. `A_DOUT[10]` has **0.070311 pF > 0.064000 pF**
+in every corner; `clkbuf_leaf_37_clk_regs/X` has fanout **9 > 8**. Default
+corner-selector aggregate zeros cannot replace these all-corner reports.
+
+Native IR analysis reports both grids connected; typical-corner worst drops
+are **0.844 mV VPWR / 0.721 mV VGND**, total estimated power **20.3 mW**.
+These vectorless estimates are not a board/power-integrity certificate.
+Native Magic/KLayout streamout, LEF and XOR complete; XOR is **zero**.
+
+### Actual filled-artifact Tiny Tapeout submission precheck
+
+Unlike the earlier software unit suite and unfilled 1,550-`NW.b` diagnostic,
+BK runs the **actual pinned precheck CLI** on accepted final routed/filled
+native streamout, native LEF and powered netlist, with the unchanged canonical
+`info.yaml`. Input receipts: BK `result/submission-inputs.json`;
+actual reports: **BK `precheck/reports-final/results.{xml,md}`**. The host
+`precheck/support/precheck/reports/` contains old copied unit outputs and is
+not the current report location: the container overlays `reports-final/` there.
+
+The initial actual submission run exits **1**: **9/10 applicable checks pass**.
+The full **CMOS5L KLayout DRC deck has zero report items**, as do pin-label
+purpose overlap and zero-area checks. KLayout structural checks, boundary,
+layer, cell-name, analog-pin applicability and powered Verilog syntax pass.
+The sole failing precheck is **Pin check: 20 LEF errors**. Five Metal4 supply
+stripes per net are cut around the SRAM halo, exporting ten partial rectangles
+per supply; each fails one tile-edge reach requirement. Reports identify
+`VGND`/`VDPWR` fragments ending at **y=70.400 µm** or starting at
+**y=155.240 µm**, rather than spanning to both tile edges. No signal-pin,
+GDS-correspondence or mask DRC errors are reported by this check.
+
+The pin-generation cause is target PDN `define_pdn_grid ... -pins Metal4`:
+its native BTerm has one BPin with **40 rectangles per supply**, including
+these internal macro-cut fragments. This is separate from actual PG metal
+connectivity. The target-only terminal-export correction and full rerun are
+recorded with the final signoff outcome below; no LEF text is hand-rewritten.
+
+Exact additional preparation/launch commands:
+
+```sh
+python3 -B target/physical-audit/current-host-bk-20261215/prepare-precheck.py
+python3 -B target/physical-audit/current-host-bk-20261215/launch-final-checks.py
+python3 -B target/physical-audit/current-host-bl-20261215/launch.py
+python3 -B target/physical-audit/current-host-bl-20261215/launch-retry.py
+python3 -B target/physical-audit/current-host-bl-20261215/launch-export.py
+python3 -B target/physical-audit/current-host-bm-20261215/launch.py
+```
+
+BK final-checks shares **3 CPUs/8 GiB**, main signoff **1 CPU/4 GiB**.
+After initial precheck exits, main briefly returns to 4 CPUs/12 GiB, then
+BL export/precheck shares 3 CPUs/8 GiB with main 1 CPU/4 GiB. During independent
+BM native signoff diagnostics, allocations are main **1 CPU/3 GiB**, BL
+**1 CPU/4 GiB**, BM **2 CPUs/5 GiB**. Aggregate remains at most **4 CPUs/12 GiB**.
+All are detached/network-disabled, read-only source/PDK and narrow writable
+`target/` output/cache mounts. No overarching Docker timeout is used.
+The two initial BL setup failures (ODB supply name `VPWR` versus exported
+`VDPWR`; one multi-rectangle BPin versus many single-rectangle BPins) occur
+before mutation; their logs remain under `result-initial/` and
+`result-retry-setup/`. The actual native terminal census is retained.
+
+### Native terminal-export correction: actual precheck 10/10 pass
+
+BL derives a new export from the accepted filled ODB. Selection uses actual
+BTerm/BPin boxes, die bounds and the actual SRAM footprint, not a list of cell
+locations. It retains **30 existing full-height rectangles per supply** and
+removes only the external-terminal designation from the **20 macro-cut PG
+fragments**. All physical PG special wires/vias remain; supply BTerms/nets and
+all instance supply connections remain. No legalization, origin capture,
+placement, routing or metal synthesis is performed in this correction.
+It fails closed on unexpected supply names/layers/census, die excursions or
+partial terminal geometry not explained by the actual SRAM cut.
+
+Native placement and fresh VPWR/VGND grids pass. The complete native DEF is
+**byte-identical outside the `PINS` section**, including all components,
+masters/coordinates/orientations, nets, signal/clock wires, every special-wire
+shape/via and all blockages. Non-pin DEF SHA256:
+`9bfb58a2997045f85520df055b5424f571b0164905e43ae13e87db59750c881c`.
+Native Magic/KLayout streamout and Magic LEF are regenerated, never edited.
+Native Magic/KLayout XOR is **zero**. An independent recursive KLayout Region
+comparison of old/new GDS proves **every polygon mask layer unchanged**;
+only existing Metal4 pin-purpose `(50,2)` markers are removed, never added.
+Text is not claimed to be mask geometry. The full precheck then validates
+new GDS/LEF correspondence, power-pin edge reach and all other applicable
+checks. The powered netlist and canonical manifest are byte-unchanged.
+
+**Actual pinned submission precheck exits 0: all 10 applicable checks pass.**
+The CMOS5L DRC deck takes **399.32 s**, with **zero report items**; pin-label
+purpose overlap and zero-area reports also contain zero items. No PDK deck,
+precheck code, pin rule, geometry guard, unsupported-rule warning or power
+check is modified. Non-applicable other-technology checks and the pinned
+tool's unsupported CMOS5L Magic LEF-read check are not falsely counted as run.
+This real submission result is distinct from the 15-pass/52-skip software
+unit suite and from integrated timing/antenna/LVS signoff.
+
+Authoritative passing reports and receipts:
+
+- `target/physical-audit/current-host-bl-20261215/reports/results.xml`;
+- the same directory's `results.md` and `drc_sg13cmos5l.xml`;
+- BL `result/commands.json`, `def-invariance.json`, `gds-invariance.json`,
+  `external-terminal-selection.tcl-list`, `submission-inputs.json`;
+- native export states and XOR under BL `runs/`.
+
+The target-only prototype is `export-pins.tcl`; original raw/routed/filled
+states, failing initial precheck and its inputs are retained. This is a
+physically valid external-terminal abstraction, not deletion of PG metal or
+hand-rewriting a failing LEF. It is **not promoted** into the default PDN or
+production factory: the candidate still fails integrated timing/antenna
+qualification, and a retained generic terminal-export capability would also
+need its own unit/lifecycle tests. The existing tested row-reservation and
+native supply-initialization capabilities remain the stable production edits.
+
+### Remaining native signoff diagnostics
+
+BM runs the actual pinned native downstream steps on BL's regenerated export
+while the unchanged main full flow is occupied by Magic DRC. These are
+explicit separate diagnostics, not a resumed full-flow success, and a failing
+native checker is recorded rather than suppressed. BM exits **1**, due to
+`Checker.SetupViolations` raising `DeferredStepError` for the slow corner.
+
+Completed native results:
+
+- **KLayout.DRC + Checker.KLayoutDRC pass**, actual CMOS5L deck and zero errors.
+- **Magic.SpiceExtraction + Checker.IllegalOverlap pass**.
+- **Netgen.LVS + Checker.LVS pass**: zero unmatched devices/nets/pins,
+  zero device/net/property differences; **“Circuits match uniquely.”** Both
+  compared top-level circuits initially contain **84,633 instances / 24,680
+  nets**. The pinned native extraction/LVS defaults treat library cells and
+  SRAM as blackboxes, explicitly listed in the report; this qualifies
+  hierarchical block connectivity, **not transistor-level cell/SRAM internals**.
+  No blackbox or exclusion is added by this work.
+- **Checker.SetupViolations fails**, as required by the extracted slow-corner
+  failure. **Checker.HoldViolations passes** all corners.
+- The pinned native `MaxSlewViolations`/`MaxCapViolations` classes **default**
+  their subclass corner selectors to `[""]`; explicit configuration takes
+  precedence. BM used those defaults: the checkers warn about the real failing
+  corners but return success for their empty selectors. That native return is
+  **not** an all-corner electrical pass: actual metrics remain **5 slew / 1
+  cap**, including the SRAM failures tabulated above. No vendor code or corner
+  selector was patched in BM. The later BV generator correction explicitly
+  sets both selectors to `["*"]`; it does not change this historical outcome
+  or close the hardware electrical failures.
+- The native manufacturability report prints antenna **Failed**, LVS **Passed**,
+  DRC **Passed**, and explicitly warns that Magic DRC is not reported for
+  this diagnostic branch. Its exit0 is not an integrated signoff verdict.
+
+Authoritative receipt: BM `result/native-signoff-commands.json`; native
+command files, DRC reports, extraction, `lvs.netgen.{rpt,json}` and final
+checker logs are under BM `runs/`. The original full flow still includes
+Magic DRC and all downstream native checks; its final outcome is recorded
+separately, never inferred from the diagnostic report.
+
+### Final full-flow result: hard Magic DRC and setup failures, no signoff pass
+
+BK's unchanged production-factory continuation finishes all requested native
+stages at **2026-12-15 12:48:07 UTC**, exits **1**, and raises:
+
+```text
+FlowError: One or more deferred errors were encountered:
+4 Magic DRC errors found.
+Setup violations found in the following corners:
+* nom_slow_1p08V_125C
+```
+
+This is an actual completed failure, not a timeout, interrupted signoff or
+inferred pass. No `result/final-state.json` is published by the driver. The
+complete native flow runs Magic DRC, KLayout DRC, both DRC checkers, extraction,
+LVS/checker, all timing checkers and manufacturability reporting despite the
+deferred failures. Native KLayout DRC and hierarchical LVS pass in the main
+branch too; no branch's successful substeps erase the final flow failure.
+
+Magic DRC takes **29 min 41.821 s**, on the genuine routed/filled GDS. It
+reports **four markers**, not the historical unfilled 1,550 `NW.b` report:
+
+| Rule | Marker rectangle (µm) |
+| --- | --- |
+| `M2.f` | `(207.740,70.635)–(207.940,80.640)` |
+| `M2.f` | `(297.500,81.160)–(297.700,155.005)` |
+| `M3.f` | `(60.480,80.120)–(70.940,80.320)` |
+| `M2.e` | `(297.500,81.160)–(297.520,146.005)` |
+
+The native descriptions are Metal2/Metal3 wide/runlength spacing rules.
+Authoritative files are BK
+`runs/BK_NATIVE_SUPPLIES/21-magic-drc/reports/drc.magic.{rpt,lyrdb}` and
+`views/tt_um_protocol_emulator.drc.mag`. SRAM's actual fixed footprint is
+**`(60.480,80.640)–(297.280,145.000)` µm**. A diagnostic ordinary-wire DEF
+trace identifies **`clknet_leaf_17_clk_regs`** Metal2 at x=**297.600 µm**,
+y=**42.420–162.960 µm**, beside the two right-edge markers; the Metal3
+**`brick.data_sram.rdata[0]`** segment is
+**`(57.120,80.220)–(71.040,80.220)` µm**, at the bottom marker. This trace
+identifies local routed candidates, not a waiver or a proved replacement
+rule. The first `M2.f` interaction is not yet fully traced to both shapes.
+
+Do not blindly attribute all four to PDN: a same-layer special-wire census
+finds **no Metal2 PG shape within 1.5 µm of the Metal2 markers**. The nearby
+Metal3 ground stripe is y=**76.780–78.780 µm**, below the Metal3 marker.
+Receipts: BK `result/magic-markers-pg.log` and
+`magic-marker-local-signal-segments.json`. The minimum next physical work is
+to trace the macro/master and ordinary-wire sides of these exact interactions
+and correct any confirmed macro-boundary wide-metal signal-access/clearance
+model **before rerouting**, while preserving SRAM PG pin landings. Arbitrary
+post-route shape edits, PG changes without this evidence, suppressing Magic or
+assuming KLayout0 overrides Magic4 are not accepted. The lower-PDN and terminal
+export prototypes remain target-only; **there is no final DRC-qualified PDN
+promotion**.
+
+Other explicit native limitations/skips remain visible: the long-wire checker
+has no threshold and is skipped; five top input pins lack antenna gate data;
+IR analysis has no supplied `VSRC_LOC_FILES`; native max-slew/cap checker empty
+selectors warn rather than fail. No EQY run or post-GRT timing-optimization
+pass is claimed where the inherited configuration disables them. The passing
+submission precheck and hierarchical LVS are not replacements for these gates.
+
+The remaining required changes are therefore **slow-corner carry/zero-cone
+mapping/buffer optimization, SRAM electrical repair, six-net antenna repair,
+and resolution of four macro-boundary Magic spacing markers**. Any new
+placement/route must repeat the unchanged ownership, actual-site capacity,
+first-origin 500/100 µm, native legality, both PG and all final checks. No
+clock/hold/setup margin, region limit, macro/die geometry, source hierarchy or
+unsupported-rule guard was relaxed. No RTL edit or origin rewrite was made.
+
+All BG–BM containers are exited; final inspections report **no OOM kills**.
+The 137 exits in the earlier BI setup and BH cuts-only diagnostic are retained
+explicit intentional stops, not accepted results. The successful final BL
+export/precheck container exits **0**; main BK, initial BK precheck and BM
+setup-failing diagnostics exit **1**. Only the unrelated BuildKit container
+remains running. Nothing is staged or committed; the parent owns the commit.
+
+Final collection and scoped whitespace validation:
+
+```sh
+python3 -B target/physical-audit/current-host-bk-20261215/collect-final.py
+git --no-pager diff --check -- scripts/librelane/staged
+```
+
+### Fresh source/tool/PDK/config and submission fingerprints
+
+BK `evidence/` contains fresh 1,717-file PDK hashes, canonical RTL comparison,
+source/config/runtime manifests, unchanged same-first-origin fingerprints,
+container inspection, final reports and both actual precheck result sets.
+The PDK manifest is byte-equal to the prior BF inventory; its SHA256 is
+`b52c50162ea43474eab72015f964537507280c8e5edaaa3964c001d07d27341a`.
+The PDK is `ihp-sg13cmos5l` commit
+`e73adb4045731ddec21634146d536380057f6a26`.
+
+Tool image remains exactly
+`ghcr.io/librelane/librelane@sha256:84a34324e875d3ded7d0009a0e60b81fc50cf1bfa471b37aee256f47fac530aa`,
+local ID `sha256:fc0f5fdcd3b020adf110d2fa650c1239edec41e37acf535b4e9dcde89ab08f83`.
+Actual versions: LibreLane **3.1.0.dev8**, OpenROAD **26Q4**, Yosys **0.70**,
+Magic **8.3.706**, native KLayout **0.30.13**, image Python **3.13.13**.
+The isolated pinned precheck uses Python **3.11.14**, Python KLayout API
+**0.30.14**, the native KLayout CLI, and cached yowasp Yosys **0.63** for its
+Verilog syntax check. Support/precheck source and adjacent CMOS5L assets are
+byte-verified against commit **53ac72e47ea11d042505263ca35e0a7683d12a86**;
+no network or new tool pin is needed.
+
+`tool-launcher-chain.json` records the actual ELFs, not just intermediate
+Nix C launchers:
+
+| Actual ELF | SHA256 |
+| --- | --- |
+| OpenROAD `.openroad-wrapped` | `5ffd51bffc66d4f12b78f92ffeef47ba2685e2d0ae0120d9012645f9d3165435` |
+| Yosys | `58334195035f36a46ed09275a901e7f0f3cece56e05a70b8a22de6fdb222b575` |
+| KLayout `.klayout-wrapped` | `e0b845a354c0811fd915fbb0df780c945f18af3508bf38f10494d0c4030c0fae` |
+
+| Source/config | SHA256 |
+| --- | --- |
+| Root `plan.json`, unchanged | `254f192510ba91427db1a3bf194bc750a7e1c807850caf59440ffb4666af4981` |
+| Root `physical_config.py` | `8ebde5a20ae036e166ea556d19673bd085043e947f1cc70973b27416e38f84d3` |
+| Root `physical.tcl` | `e0208cf69a3c847dde2319df9a6f6acae2022d514bf62e19477f668342c2fe4e` |
+| Root `eco_reservation.tcl` | `66a0f92b22dee68d93b4ce348feddbe59336eeb652f42bc25d9294800aaa61d4` |
+| BK generated `standalone/config.json` | `b11e448e32334d135018ffe930c17c1aa8b232fa5e2d37bc93cc659ecd0002bb` |
+| BK resolved runtime config | `30721aef8ca8da5d84e5680966f0267aeeb6fed868e0150766e545f12602eb7c` |
+| Target-only BH `pdn-experimental.tcl` | `e4f285c1a589407a83d3590c96c38bbf32fd0bb879468382c46d859d73af7f79` |
+
+Passing BL submitted inputs, after native regeneration:
+
+| Artifact | Bytes | SHA256 |
+| --- | ---: | --- |
+| GDS | 22,398,948 | `d2566d12a127d6d67ea3ab4920d7c69e59f46f37294946f267ddf7be67efbc9c` |
+| LEF | 18,077 | `70d01c142f32175a7e7ca93a40230491f2c7df0fe3db1aee30dce320b9a8d4b7` |
+| Powered Verilog | 9,944,816 | `b60f5567a75a344136f85e1edb047142653bb5e180e114fab8140124c236598e` |
+| Canonical `info.yaml` | 3,179 | `61dccbe7bf37cfdbd24e760e08c451fe1d5e3ab27421cfb3f99f045fe3581118` |
+
+BK's initial failed-precheck GDS/LEF are separately fingerprinted in
+`evidence/final-submission-artifact-comparison.json`; BL's passing inputs are
+in `evidence/external-terminal-artifact-comparison.json`. Native checker and
+submission-precheck receipts must be read with their corresponding exact
+artifacts, not combined into a fictitious full-flow pass.
+
+## Prior BA–BF evidence — passive CTS-load cause fixed; functional displacement remains
+
+**No routed signoff or final Tiny Tapeout submission precheck pass exists.**
+Two focused corrections were exercised, without changing RTL, pins, the
+1724.16 × 710.64 µm die, 10.4 ns clock, 500/100 µm raw-origin bounds, 85%
+regional guard, paired-nibble U, SRAM placement/views/supplies or native power,
+timing, routing/`DRT-0349`, antenna and signoff checks. No origins were reset.
+All physical containers are stopped; BA–BF report no OOM kills. Nothing was
+staged or committed; the parent owns the commit.
+
+### Measured cause and the two corrections
+
+BA compares accepted AP pre-CTS, accepted AT CTS, AV's first raw post-repair
+ODB and its rejected post-native ODB. `_564_` is the functional
+`host_count[1]` flop at `(425.760,336.420)` µm, unchanged through raw repair;
+AT negotiation moves it 117.180 µm vertically. All 16 AV violators already
+exist in accepted pre-CTS placement: 11 tie clones, two hierarchy-owned
+instruction-memory buffers, one instruction-memory NAND and the two earlier
+link buffers `fanout617`/`max_length652`. They are not newly inserted hold
+cells, and their shared ownership is electrically/architecturally correct.
+
+The original repair adds 1,269 shared-region cells, 20,713.1904 µm². Its worst
+sampled complete-row 200 µm-wide window, `(410,532.98)–(610,627.48)` µm,
+rises from **82.7614% at accepted CTS to 99.2733% raw demand**, despite
+67.1475% region-average utilization. Demand counts overlapping raw cells;
+it is not legal occupancy and does not subtract master-specific PDN pin
+blockages. Initial non-row-aligned windows overcounted boundary demand;
+the corrected complete-row census, not the earlier >100% estimate, is used.
+
+- Census/code: `target/physical-audit/current-host-ba-20261215/{analyze.py,result/analysis.json}`.
+- Complete original-cell pin/net census, with all 17 requested cells found:
+  `target/physical-audit/current-host-bf-20261215/result/av-focus-complete/`.
+  Earlier BA/BE focus dumps retain failed escaped-name lookups; they are
+  superseded by this exact-native-name census, not silently treated as complete.
+
+| Correction | Actual execution and result |
+| --- | --- |
+| BB: genuine pre-floorplan row rebudget | Restart from AJ stage 13 `state_in.json`, not an old fenced ODB. Shared x0 410→350 µm; eFPGA/SRAM x1 400→340 µm. U rectangles/channels, 10 µm gap, SRAM/halo and guards stay fixed. Fresh floorplan/PDN/GPL/post-GPL/DPL pass. CTS rejects `clkload15`: x/y **563.535/30.240 µm**. |
+| BC: passive clock-load electrical ownership | Independent raw trace: `clkload15` at **`(1296.495,0)` µm**, clock source shared, real sinks **eTPU/tiny2**. The old mixed-subnet→shared rule forced an unrelated long jump. The retained TT-only fix selects a reachable real endpoint/shared candidate using actual rows/sites, verifies the disconnected output, clock input and buffer/inverter function in every loaded Liberty corner, and records separate `load_proofs`. CTS passes; the full downstream request then fails functional post-CTS displacement. |
+
+BB and BC have **identical 21,529 raw CTS origins**, sorted-origin SHA256
+`7a44b77456953e2b3b01be29c2dff220f338a1ed0b2a41af29a7de95f82ecc79`.
+Only valid ownership changes: `clkload15` shared→eTPU; final `(1318.080,45.360)`
+µm. No coordinate setters, origin rewrites or extra legalization budget were
+introduced. Native CTS sometimes creates buffers/loads outside the die; the
+recorded coordinates establish that fact, but its internal placement cause
+is not source-verified. For example AT's buffer driving `_564_` starts at
+`(436.859,-3.780)` µm and legalizes to `(436.800,30.240)` µm, far from its
+functional sink. Such long branches remain an insertion/layout concern,
+not proof that shared RTL can be reassigned to another region.
+
+### Exact remaining blocker, accepted audits and next required capability
+
+BC uses the new ownership code and BB's accepted stage-21 pre-CTS state,
+requests the full downstream flow with **no `to=` stop**, and inserts
+**2,751 hold buffers**. Shared demand is 142,854.9696 / 251,622.8064 µm² =
+**56.7735%**; eFPGA is 61.2828%. The worst sampled shared window still reaches
+**95.9668% raw demand**. More aggregate area does not guarantee local legal
+headroom or bounded native movement.
+
+Negotiation moves functional `_569_` (`cfg_valid[0]`) from
+**`(370.080,457.380)` to `(370.080,347.760)` µm**, **109.620 µm vertically**.
+The independent full rejected-ODB census finds **12 violations**, all
+functional flip-flops: 10 shared and two eFPGA; maximum x/y
+**331.016/170.100 µm**. Native negotiation also reports one remaining
+placement violation (`DPL-0701`); no placement/power acceptance is inferred
+for that rejected output. `_603_` moves y 521.640→351.540 µm. In this candidate
+`_564_` moves only 30.240 µm vertically, so fixing that single cell would have
+missed the remaining failure. Raw/rejected ODBs are preserved under BC stage
+03. There is no accepted repaired state, route, timing closure or final GDS.
+
+The two corrections are exhausted. The smallest justified next physical work
+is a **spatially enforced pre-CTS/ECO insertion budget in the western shared
+and adjacent eFPGA rows**, or a native insertion/legalization implementation
+that actually preserves the existing 100 µm functional-cell bound. A further
+uniform area increase or helper-owner relabel cannot qualify these functional
+cells. Local whitespace reservation must account for actual row/site and PDN
+pin accessibility, and be established before raw insertion capture; feasibility
+is not proven by region averages. No RTL change is yet justified by this
+census; any such change requires parent coordination. No fix is claimed for
+the pinned native legalizer's internal behavior.
+
+BE's independent checker does not call production assignment/audits. It
+passes BB post-GPL and DPL and BC CTS, rechecks every real helper/load endpoint,
+three Liberty corners, original origins, outlines, whole-row capacity,
+placement, supplies, both fresh grids, allowed PG layers and all **56** SRAM
+extensions. Load selection additionally uses an independent real-site
+exhaustive nearest-owner census. BC CTS maxima are **357.120/98.280 µm**.
+Commands/results: `target/physical-audit/current-host-be-20261215/result/commands.json`.
+Rejected BB CTS and BC repair are explicitly excluded from accepted audits.
+Full rejection census: the same directory's `bc-rejected-census.log`.
+
+The geometry rebudget is **not promoted** into `plan.json`. The retained
+clock-load fix is also validated with the unchanged production geometry in
+BF: actual current-wrapper floorplan→PDN and accepted AP placement→CTS both
+pass, followed by an independent CTS audit, maximum **424.320/98.280 µm**.
+All 21,537 raw origins equal AT's original-geometry origins, SHA256
+`c9c8405d75f4a15afae318dfd43b01c3f99bea52db3000fb96850cb5d37cbae0`.
+BF is a prefix integration, not a new full-flow completion.
+
+### Real rule checking, tests and precheck disposition
+
+BD runs native `KLayout.StreamOut`, the **actual pinned CMOS5L DRC deck**, its
+report converter and `Checker.KLayoutDRC` on accepted AP detailed placement
+with the lower-metal PG prototype. The checker correctly fails:
+**1,550 `NW.b` errors**, the 0.62 µm same-net NWell spacing/notch rule.
+All reported metal-width/spacing and via-rule categories are zero. This is an
+unfilled, unrouted placed layout; neither that zero PG-rule subset nor fresh
+power connectivity is full DRC/signoff. No options were weakened: the
+recorded invocation retains PDK defaults `no_recommended=true`, `run_mode=deep`
+and four threads. The experimental lower-metal PDN remains target-only.
+
+Exact commands: `target/physical-audit/current-host-bd-20261215/runs/PDN_RULE_CHECK_DRC/COMMANDS`.
+Full category report: the same directory's `reports/drc.klayout.json`.
+The diagnostic partial GDS is **not** submitted to precheck as a final design.
+No legitimate route/signoff-qualified final GDS/LEF/powered-netlist set exists,
+so final TT submission precheck cannot run. The pinned isolated Python 3.11
+precheck environment remains available; its setup receipt is retained in BF
+`evidence/precheck-environment.json`. No final-precheck pass is claimed.
+
+Final validation, exact argv/exits/logs in BF `validation-commands.json`:
+
+- Scoped Python compile, Ruff format/check, strict mypy and scoped diff check:
+  all exit 0.
+- Staged unit discovery: **144 run, 13 optional skips**, no failures/errors.
+- `test/test_physical_config.py`: **62 pass**.
+- BE native opt-in regressions: **13 run, 11 pass, two skips**. Only Docker
+  transport is replaced inside the same capped pinned image. The two skipped
+  legacy bridge replays require a four-bridge-era saved state/macro hierarchy;
+  current one-SRAM host-wrapper states are incompatible, not interchangeable.
+- Current-wrapper saved-state integrations: **2/2 BD**, **2/2 BE** for the
+  candidate, and **2/2 BF** for final stable code/original geometry.
+- Early BD test invocations used a wrong working directory/read-only temp
+  mount and failed infrastructure setup. Their logs are preserved; corrected
+  native and final host executions above pass. No failing output was deleted.
+
+Recorded preparation/launch commands (immutable existing run paths):
+
+```sh
+python3 -B target/physical-audit/current-host-bb-20261215/bootstrap.py
+python3 -B target/physical-audit/current-host-bc-20261215/prepare-candidate.py
+python3 -B target/physical-audit/current-host-bc-20261215/launch.py
+python3 -B target/physical-audit/current-host-bd-20261215/launch.py
+python3 -B target/physical-audit/current-host-be-20261215/prepare.py
+python3 -B target/physical-audit/current-host-be-20261215/launch.py
+python3 -B target/physical-audit/current-host-bf-20261215/prepare.py
+python3 -B target/physical-audit/current-host-bf-20261215/launch.py
+python3 -B target/physical-audit/current-host-bf-20261215/validate-final.py
+python3 -B target/physical-audit/current-host-bf-20261215/collect-final.py
+```
+
+Launchers return detached IDs, not physical success. Actual container exits:
+BA 0, BB 1 (CTS), BC 1 (repair), BD 1 (real DRC checker), BE 0, BF 0.
+All use `--cpus 4 --memory 12g --memory-swap 12g`, network disabled, frozen
+source/PDK read-only and only audit output directories writable. Jobs are
+polled separately without overarching Docker timeouts; physical jobs do not
+run in separate overlapping resource allocations. Extra short diagnostics
+inside a live container share its resource cap.
+
+### Final fingerprints
+
+Full canonical/source, config, PDK, runtime, Docker resource/state, raw-origin
+and submission receipts are in
+`target/physical-audit/current-host-bf-20261215/evidence/`.
+
+- Final `physical.tcl`: `e0208cf69a3c847dde2319df9a6f6acae2022d514bf62e19477f668342c2fe4e`.
+- Unchanged physical Python: `cdd4c7aee58769ae8de9c45725f252bcb1e7c0ee5c7df6a8f373f65fd6eea34d`.
+- Unchanged production plan: `254f192510ba91427db1a3bf194bc750a7e1c807850caf59440ffb4666af4981`.
+- New helper fixture: `7ae7038d27620f7d034ed456d5b20e1d00629f56867074d5bcfd520ba322928c`.
+- BC generated/resolved config: `e7648d177c362ae924960ac7036f884c1fd03f9595345af29dba851c842d44c4` /
+  `f1d95b0548d0b77600941fc56f3fcdefd568e536cf2066ed8751a1af28b1373b`.
+- BF final-stable generated config: `36113c40e553fef3bb2faac049d0ae30e45ec4ab50c6ac6253327e88dc700914`.
+- Image digest: `sha256:84a34324e875d3ded7d0009a0e60b81fc50cf1bfa471b37aee256f47fac530aa`;
+  local ID `sha256:fc0f5fdcd3b020adf110d2fa650c1239edec41e37acf535b4e9dcde89ab08f83`.
+- PDK commit `e73adb4045731ddec21634146d536380057f6a26`; actual 1,717-file
+  manifest `b52c50162ea43474eab72015f964537507280c8e5edaaa3964c001d07d27341a`.
+- LibreLane 3.1.0.dev8, OpenROAD 26Q4, Yosys 0.70, KLayout 0.30.13;
+  actual fresh wrapper/runtime hashes are in the receipts. The immutable image
+  and previously inventoried OpenROAD/Yosys ELF fingerprints are unchanged.
+- Canonical `br_brick.sv`, TT wrapper and TT config remain respectively
+  `1b81c89fe875a73c1c4cd6635b3d075bf2be14a6df57ee0e00289f7014edf088`,
+  `c2e0432413a035a71711ba25d3b1890cd65a00f2d2c2df2ae1dca1f54789d881`,
+  `7d75b82021768e1a3e6c279b0277a33e87d1476edaba269995d8b23af302256f`.
+
+## Prior AT–AZ strict host-wrapper evidence — helper cause fixed; lower-grid post-CTS blocked
+
+**No routed signoff or real Tiny Tapeout submission precheck pass exists.**
+The original helper displacement cause is corrected by verified electrical
+ownership, not location changes. The original-grid AJ run accepts strict
+post-GPL placement, CTS, post-CTS/post-GRT repair and nested diode insertion;
+six independent audits pass. That grid uses reserved TopMetal1 power geometry
+and is not a submission-compatible result. The separate lower-metal prototype
+accepts fresh PDN, global placement, post-GPL repair, detailed placement and
+strict CTS. Its full requested continuation AT fails the original-input
+post-CTS displacement guard. Additional native algorithm and physical
+protection trials also fail. **All physical containers are stopped; no OOM
+kill is reported for these new trials.**
+
+At the AZ boundary, production Python had the same AST as AT's frozen Python,
+with only comments differing; its then-current `physical.tcl` was byte-identical. See
+`target/physical-audit/current-host-az-20261215/evidence/final-production-AT-equivalence.json`.
+Failed post-CTS diamond/incremental/protection experiments are retained under
+`target/`, not promoted into production. No RTL, architecture, central STATUS,
+canonical TT config, Rust or OCaml was changed. There is no commit or staging.
+
+### Actual cause of the original helper displacement
+
+`fanout204` and `wire208` are hierarchy-unowned native post-GPL resizer buffers,
+not functional shared-fetch logic. Their insertion coordinates are near their
+actual eTPU endpoints; the old blanket shared assignment forced them hundreds
+of micrometres away. The absence of a functional hierarchy prefix was not proof
+of shared-fetch ownership.
+
+AJ stage 31 retains these exact raw proofs in `legalization-inputs.tcl-list`:
+
+| Helper | Raw origin µm | Real source | Real sinks | Eligible regions | Selected |
+| --- | --- | --- | --- | --- | --- |
+| `fanout204` | `(1313.244,228.588)` | eTPU | eTPU, SRAM | eTPU, shared, SRAM | eTPU |
+| `wire208` | `(1469.039,291.663)` | eTPU | eTPU | eTPU | eTPU |
+
+Every loaded Liberty corner proves transparent non-tristate A→X buffering.
+Single-driver connectivity determines candidates, explicit functional hierarchy
+remains authoritative, and selection requires an actual complete row/aligned
+site reachable within **500/100 µm**. Assignment changes group membership only.
+All helpers consume the unchanged **85%** regional row budget and still require
+native placement, outlines, supplies and fresh checks of both grids. The
+independent checker neither calls production assignment nor production audits.
+
+AJ's six accepted-view audits cover stages 31, 33, 34, 36, 40 and the nested
+stage-42 diode-insertion child. Selected independently measured maxima are
+`386.880/64.634`, `435.456/96.831`, `340.076/73.654` and
+`294.240/52.920 µm`. Exact commands/results are in
+`current-host-aj-20261215/runs/diagnostic/independent5-results.json` below the
+audit root. AJ was deliberately stopped during detailed routing; intermediate
+route violation counts are not a routing pass. Its positive nominal mid-PnR
+slacks are not final or all-corner timing closure.
+
+### Lower-metal power integration — target-only prototype
+
+Pinned support-tools `tech.py:219–222` reserves TopMetal1 for the chip-level
+grid; pinned precheck `tech_data.py` excludes the corresponding drawing/via
+layers from project use. Actual original-grid ODB power geometry includes
+TopMetal1/TopVia1. This is a source/ODB compatibility finding, **not a measured
+final-GDS precheck failure**. Live power shapes were not stripped.
+
+The target-only `pdn-experimental.tcl` uses M1 followpins, M2/M4 vertical straps
+and M3 horizontal straps, with adjacent-layer native vias and native M4 power
+pins. Overrides are `PDN_HORIZONTAL_LAYER=Metal3`, `PDN_HOFFSET=8` and the
+explicit prototype `PDN_CFG`; all other constraints and SRAM views/placement
+are preserved. SRAM's full M3 obstruction prevents a simple layer-name swap.
+The prototype reserves its existing 10 µm halo during native mesh construction,
+then extends each actual M4 supply port outside the macro to a same-supply M3
+landing using a native mesh via: **56 actual port extensions**, no substituted
+macro or supply.
+
+AO's fresh native PDN has zero aggregate/VPWR/VGND violations and connected
+both-net PSM checks. AP's production post-GPL negotiation plus incremental
+finishing resolves AO's three blocked-power-pin cells. Independent AP post-GPL
+and detailed-placement audits pass; maximum displacement is
+**396.480/49.878 µm**. The separate AS and AT CTS audits also pass. Independent
+lower-grid checks enumerate all 56 port extensions, reject nonvia special-wire
+intersections with actual macro LEF obstructions, restrict PG routing/vias to
+M1–M4 and check exact SRAM placement/supplies. These checks are **not via-spacing,
+full DRC, routed timing, LVS or submission qualification**. The prototype is
+not integrated into the production generator; its inherited default PDN still
+has the reserved-layer blocker.
+
+Independent logs/commands:
+
+- `current-host-at-20261215/runs/diagnostic/independent-results.json`: three exits
+  0, covering AP post-GPL, AP detailed placement and AS raw-CTS legalization.
+- `current-host-au-20261215/runs/diagnostic/independent-results.json`: AT's actual
+  accepted CTS, exit 0, including native placement and fresh VPWR/VGND checks.
+- `current-host-at-20261215/runs/diagnostic/pdn-independent.tcl`: separate
+  extension/OBS/layer and dummy-load ownership checker, no production calls.
+
+### CTS origin evidence and the successful focused change
+
+Native CTS places `clkload2` at its driving clock buffer's coordinate
+**`(408.409,713.130) µm`**, above the die. The independent endpoint trace finds
+source shared and real sinks **eFPGA/shared**, so shared ownership is valid;
+it was not reassigned to an unrelated spare region. Negotiation places it at
+a vertical displacement of **100.770 µm**, and the independent guard rejects it.
+
+AQ's fractional native-search experiment never executes placement: pinned
+OpenROAD requires integer arguments. AR's tighter integer search `{499 96}`
+still produces exactly the same overrun; no search-budget policy is promoted.
+AS native diamond on the **identical raw CTS input** passes, maximum
+**424.320/98.280 µm**, with legal placement, outlines/capacity and both fresh
+power checks. AT reruns actual CTS from accepted pre-CTS state using production
+native diamond and passes those same gates. Its independent load audit records
+`clkload2` at **`(424.320,672.840) µm`**; its raw origin is unchanged.
+
+All **21,537** CTS raw origins in AP/AQ/AR/AS/AT have the same sorted-origin
+SHA256 `c9c8405d75f4a15afae318dfd43b01c3f99bea52db3000fb96850cb5d37cbae0`.
+The actual AP→AT input state is byte-identical (SHA256
+`10f5526fdeddcac9a8cb6c1f21540d36bfa1754eacf28a821d4809da7cfd3538`).
+These receipts establish algorithm comparison without origin rebasing.
+
+### Current hard blocker and rejected integration attempts
+
+AT requests the **full downstream flow, with no `to=` stop**. Post-CTS timing
+repair inserts 2,736 hold buffers; all regional capacity checks pass (shared
+about 67.15%). Native negotiation then moves existing functional wrapper cell
+`_564_` **117.180 µm vertically**, beyond 100 µm, so production stops before
+accepting repaired output. Native search-limit reporting is not an independent
+displacement guarantee.
+
+| Trial | Actual operation on the same post-CTS repair input | Result |
+| --- | --- | --- |
+| AT | Full requested continuation; production negotiation after repair | `_564_`: x/y `4.320/117.180 µm`; strict rejection |
+| AU | Ordinary native diamond after the same repair | `_598__750`: y `170.100 µm`; strict rejection |
+| AV | Incremental native diamond; saved raw/post-native ODBs | Same first rejection; independent census finds **16** violations, including functional instruction-memory cells |
+| AW | Temporarily FIRM all **21,518** unchanged accepted standard cells; legalize remaining cells | Native `DPL-0017`, nibble-6 `_1193_`; no accepted output |
+| AX | Release insertion-local neighbours derived from changed-cell outlines; **9,678 protected / 11,840 released**, incremental diamond | Native `DPL-0017`, nibble-6 `_0952_` |
+| AY | Same local ECO protection, native negotiation, original limits | Six illegal cells remain; `_567_`: x/y `3.360/109.620 µm`; strict rejection |
+
+AW–AY protect only unchanged accepted cells with matching master, location,
+orientation and placement status. They never set coordinates or alter capacity,
+fences, supplies or acceptance limits. AX/AY restore temporary statuses in
+`finally`; these are **failed diagnostic policies, not production integration**.
+Their native options, wrapper deltas and databases remain under their own audit
+roots. AV's wrapper adds only `write_db` observations to production behavior.
+
+All **24,292** post-repair first-origin dictionaries across AT/AU/AV/AW/AX/AY
+are identical: sorted-origin SHA256
+`ac1c63fa108e29802818922439631ffb423b518cb10718b7712456d3ab9d905e`.
+The independent AV census is
+`current-host-ay-20261215/result/av-displacement-census.log`. It measures
+`_598__750` at `(418.080,427.140) → (418.080,597.240) µm`;
+maximum x/y is **357.356/170.100 µm**. This corrects an earlier inferred movement
+direction; only these saved-ODB coordinates are authoritative. The exact native
+internal cause of these larger relocations is not source-verified: the pinned
+build reports an unknown Git commit, so no unverified source revision or binary
+patch is substituted. Both native algorithms' failures are measured evidence.
+
+Other retained failed trials include AK's wrong `from_=` launcher (stopped
+when it restarted synthesis), AN's mismatched restart boundary (the strict
+missing-PDN-metric guard correctly rejected it), and the earlier lower-grid PDN
+experiments under AL. AO/AP continue from explicitly identified accepted states;
+they are not clean full-flow executions from synthesis. No interrupted run,
+inherited zero counter, intermediate DRT violation count or diagnostic `to=`
+completion is reported as full acceptance.
+
+### Final scoped validation and actual precheck status
+
+Final commands, exits, tool hashes and logs are in
+`current-host-az-20261215/validation-commands.json`:
+
+- `python3 -m py_compile` on physical generator and both related Python tests:
+  exit 0.
+- `python3 -B -m unittest discover -s scripts/librelane/staged -p '*test*.py'`:
+  **144 run, 13 optional integrations skipped**, no failures/errors.
+- `python3 -B -m unittest discover -s test -p test_physical_config.py`:
+  **62 pass**.
+- Ruff format/check, strict mypy and scoped `git diff --check`: all exit 0.
+- Final opt-in native regressions in detached pinned container:
+  **13 run, 11 pass, 2 skipped**, no failures/errors. Only Docker transport is
+  replaced with direct execution inside that same capped image; native tools
+  and assertions are unchanged. The skipped legacy saved-bridge floorplan/repair
+  replays require unavailable state variables, not current-wrapper fixtures.
+  See `current-host-az-20261215/result/native-02/{results.json,tests.log,native-commands.json}`.
+  Its first attempt failed because fixture `target/tmp` was read-only; the
+  corrected retry adds only that writable generated-data mount. Both attempts
+  and their launch receipts are retained. Earlier comment-lint and diagnostic
+  launcher failures are likewise not overwritten.
+
+The dedicated pinned precheck Python 3.11.14 environment remains prepared in
+`current-host-ai-20261215/precheck/`, with resolved requirements and setup hashes.
+Its upstream unit tests report **15 passed / 52 skipped**, not a submission
+precheck. **Real submission precheck was not executed: no final routed GDS,
+matching final LEF and powered netlist exist.** No partial, old or fabricated
+GDS is substituted. Routing, antenna closure, all-corner final timing, final
+power/DRC/LVS/`DRT-0349` and TT precheck remain unqualified.
+
+### Exact commands and provenance
+
+All audit paths in this section are relative to `target/physical-audit/`.
+Commands were run from `/home/neo/dev/protocol_emulator`:
+
+```sh
+python3 -B target/physical-audit/current-host-at-20261215/prepare.py
+python3 target/physical-audit/current-host-at-20261215/launch.py
+# Separately polled; no Docker-wide timeout:
+docker inspect physical-current-host-at-20261215
+python3 target/physical-audit/current-host-ar-20261215/launch.py
+python3 target/physical-audit/current-host-as-20261215/launch.py
+python3 -B target/physical-audit/current-host-au-20261215/prepare.py
+python3 target/physical-audit/current-host-au-20261215/launch.py
+python3 -B target/physical-audit/current-host-av-20261215/prepare.py
+python3 target/physical-audit/current-host-av-20261215/launch.py
+python3 target/physical-audit/current-host-aw-20261215/launch.py
+python3 target/physical-audit/current-host-ax-20261215/launch.py
+python3 target/physical-audit/current-host-ay-20261215/launch.py
+python3 target/physical-audit/current-host-az-20261215/validate-final.py
+python3 target/physical-audit/current-host-az-20261215/launch-native-02.py
+python3 -B target/physical-audit/current-host-az-20261215/collect-final.py
+```
+
+Each `launch*.json` retains the exact expanded `docker run -d` argv; `flow.py`
+or `diagnose.py` retains the actual LibreLane `frm=`/`to=` and config overrides.
+New jobs use at most **4 CPUs / 12 GiB**, no swap above that limit, no network,
+read-only root/source and narrow writable `target/` output/cache mounts. Tool
+inventory was inspected from the actual cached image, not assumed after reboot.
+The final evidence directory retains Docker state/resource/image receipts,
+canonical source comparisons, complete runtime/PDK manifests, continuation and
+same-first-origin comparisons, independent-audit receipts and explicit missing
+submission status. No broad cleanup or deletion was performed.
+
+Pinned image:
+`ghcr.io/librelane/librelane@sha256:84a34324e875d3ded7d0009a0e60b81fc50cf1bfa471b37aee256f47fac530aa`,
+local image ID
+`sha256:fc0f5fdcd3b020adf110d2fa650c1239edec41e37acf535b4e9dcde89ab08f83`.
+Actual tools: LibreLane **3.1.0.dev8**, image Python **3.13.13**, Yosys **0.70**,
+OpenROAD **26Q4**, KLayout **0.30.13**, Magic **8.3.706**, Netgen **1.5.331**.
+Support-tools remains `53ac72e47ea11d042505263ca35e0a7683d12a86`; PDK remains
+`e73adb4045731ddec21634146d536380057f6a26` / `ihp-sg13cmos5l`.
+
+| Input | SHA256 |
+| --- | --- |
+| Final `physical.tcl` | `eff97bf49503cf1f1a85e80d5d479ae80a83661d1f64b1af32b544df980b493d` |
+| Final `physical_config.py` | `cdd4c7aee58769ae8de9c45725f252bcb1e7c0ee5c7df6a8f373f65fd6eea34d` |
+| Unchanged `plan.json` | `254f192510ba91427db1a3bf194bc750a7e1c807850caf59440ffb4666af4981` |
+| Unchanged `br_brick.sv` | `1b81c89fe875a73c1c4cd6635b3d075bf2be14a6df57ee0e00289f7014edf088` |
+| Unchanged TT wrapper | `c2e0432413a035a71711ba25d3b1890cd65a00f2d2c2df2ae1dca1f54789d881` |
+| Unchanged canonical TT config | `7d75b82021768e1a3e6c279b0277a33e87d1476edaba269995d8b23af302256f` |
+| AT generated physical config | `d8bf564700fc303baf1f5d6f07d1da70eaaba5c2296832550376d0551e64d501` |
+| AT resolved runtime config | `457072a28c74664de8c541563e73ca52e19c81828925c5c9b2602f9b08b18304` |
+| Target-only lower-grid Tcl | `e4f285c1a589407a83d3590c96c38bbf32fd0bb879468382c46d859d73af7f79` |
+| PDK manifest, **1,717 files**, recollected and equal to AT | `b52c50162ea43474eab72015f964537507280c8e5edaaa3964c001d07d27341a` |
+| Actual OpenROAD ELF | `5ffd51bffc66d4f12b78f92ffeef47ba2685e2d0ae0120d9012645f9d3165435` |
+| Actual Yosys ELF | `58334195035f36a46ed09275a901e7f0f3cece56e05a70b8a22de6fdb222b575` |
+
+The fixed **1724.16 × 710.64 µm** die, **10.4 ns** clock, uncertainty/margins,
+eight nibbles in four U-paired bytes/shared fetch, one unchanged SRAM at
+**(60.48,80.64) µm / N**, supplies, halo, regional capacity, original-input
+limits and all power/timing/DRC guards remain unchanged. These results do not
+justify a waiver, origin reset, looser displacement cap or RTL change.
+
+## Historical aa–ad checkpoint — superseded only at the measured boundaries
+
+The following aa–ad section records its then-current code and policies. Its
+references to “final code” and unchanged ordinary helper ownership are
+historical, not descriptions of the current implementation above.
+
+### Fresh staged-U host wrapper aa–ad — strict legalization rejected
+
+**Final code was run through the real production flow. Synthesis, fixed-die
+staged floorplan, fresh PDN generation, actual TT harness application and global
+placement complete. Final strict run ad fails stage 31's independent
+original-input displacement guard. No strict legalized placement, CTS, routed
+signoff GDS or Tiny Tapeout precheck pass is claimed.** The earlier ab run
+reaches global routing, but predates that displacement audit and is not strict
+placement/CTS acceptance. All jobs are stopped; none was OOM-killed.
+
+These are new executions after reboot removed the old generated artifacts,
+PDK and tool images. Historical sections below remain historical records, not
+newly inspected or reused databases. Fresh roots are
+`target/physical-audit/current-host-{aa,ab,ac,ad}-20261215/`; **ad** is the
+final-code receipt. No RTL, canonical TT config, central docs, Rust or OCaml
+was edited by this work.
+
+### Integrated physical flow and unchanged contract
+
+`physical_config.py standalone --tt-config <pinned-helper-json>` now applies
+the real host-enabled `tt_um_protocol_emulator` and 17-source manifest to the
+staged physical factory. It uses pinned support-tools'
+`tt_block_8x4_pgvdd.def`, not invented pins, and preserves `RT_MAX_LAYER=Metal4`.
+The wrapper's exact dotted SRAM selector and both anchored supply hooks are
+retained. The old PDN-time CPU-only fence is removed from this derived config:
+the staged factory owns all eight fences while the unchanged PDK grid builds
+power. KLayout DRC and XOR are enabled, not bypassed.
+
+Ownership strips only literal `brick/`; paired nibbles and shared fetch retain
+their original policy. Mapped wrapper glue uses shared capacity; mapped brick
+glue and the required live host SRAM client use SRAM capacity. Unknown child
+hierarchies, missing host logic, excess hardware and extra/wrong macros fail.
+Ordinary data-helper ownership is **not changed**. No target-only helper policy,
+location correction, binary patch or rejected diagnostic is promoted.
+
+A real adapter bug was found and fixed: the bare-brick generator's `AREA 0`
+strategy initially leaked into aa. Wrapped generation now keeps production's
+**DELAY 4** default unless the canonical wrapper explicitly supplies a strategy.
+Aa's placement failure is therefore not evidence about production mapping.
+
+Every stock diamond invocation now snapshots actual origins and independently
+checks every resulting location, exact instance census and unchanged
+**500/100 µm** displacement limits. Stock legalizer success alone was not
+sufficient. Successful legalization boundaries additionally run fresh
+`check_power_grid -net VPWR` and `-net VGND` before accepting output; inherited
+PDN-generation zeros alone do not qualify newly placed power pins. Ad stops at
+displacement before these new post-legalization power calls; their failure
+propagation is unit-tested, and separate real read-only power audits are below.
+
+Preserved: **1724.16 × 710.64 µm** die, **10.4 ns** period, **0.25 ns**
+uncertainty, existing setup/hold margins, **85%** regional row-capacity limit,
+U-shaped four paired-byte CPUs/eight nibbles/shared fetch, full four-LUT eFPGA,
+eTPU, exactly one unchanged SRAM at **(60.48,80.64) µm / N**, **10 µm** halo,
+20 µm horizontal PDN pitch and both SRAM power supplies. No timing exception,
+DRC/`DRT-0349` bypass, power waiver, displacement rebasing or pre-legalizer
+location move is used. Detailed routing was not reached, so this run does not
+establish whether `DRT-0349` would recur.
+
+### Actual run boundaries
+
+All four launchers request the **full flow**, without a `to=` early stop.
+An existing output is never reused for a changed source snapshot.
+
+| Run | Mapping / guards | Actual last completed boundary | Failing gate |
+| --- | --- | --- | --- |
+| aa | Rejected accidental AREA 0 inheritance | Global placement | Stage 31 `DPL-0017`, `_700_` |
+| ab | Correct DELAY 4; predates independent displacement audit | Stage 38 global routing, after stock detailed placement, CTS and post-CTS repair | Stage 40 post-GRT repair, `DPL-0017`, `clkload5` |
+| ac | DELAY 4 plus independent raw-origin displacement | Stage 30 mid-PnR STA, after global placement | Stage 31 `fanout204`, x **577.884 µm** > **500 µm**, y **1.992 µm** |
+| **ad** | **Final code**, including fresh post-legalization power calls | **Stage 30**, after synthesis/floorplan/PDN/harness/global placement | **Same stage 31 displacement failure** |
+
+Fresh ad synthesis: **20,410 instances**, **316,647.9918 µm²** reported
+synthesis cell area, **zero unmapped cells / zero synthesis check errors**,
+and both production Yosys checkers pass. Synthesis area is not macro-inclusive
+physical occupancy. All 17 canonical RTL sources are frozen and fingerprinted;
+the exact single SRAM and host hierarchy pass the staged inventory.
+
+Ad PDN generation reports actual **0 aggregate / 0 VPWR / 0 VGND** violations;
+both grids report `PSM-0040` connected. The **20 `PDN-0110` missed-via warnings**
+at the SRAM edge remain in the log; they were not suppressed or declared
+resolved. Harness application warns that POWER/GROUND BTerms are ignored by
+the template application. These warnings remain evidence, not a clean-warning
+claim. Later global-placement state inherits the PDN counters and is **not** a
+fresh legalized power result.
+
+All eight ad pre-legalization capacity checks pass, including all inserted
+helpers; this does not qualify their placement:
+
+| Region | Cell area µm² | Available row area µm² | Utilization |
+| --- | ---: | ---: | ---: |
+| tiny0 | 20,851.085 | 49,669.200 | 0.4198 |
+| tiny1 | 19,824.134 | 74,305.123 | 0.2668 |
+| tiny2 | 19,824.134 | 74,305.123 | 0.2668 |
+| tiny3 | 19,838.650 | 49,669.200 | 0.3994 |
+| shared | 118,654.502 | 212,840.006 | 0.5575 |
+| eFPGA | 42,048.720 | 101,987.424 | 0.4123 |
+| SRAM | 16,189.891 | 85,632.422 | 0.1891 |
+| eTPU | 66,011.501 | 240,651.130 | 0.2743 |
+
+### Captured blocker and independent power checks
+
+Ac's separate diagnostic replays stage 31 without altering its input, capturing
+`diagnostic/raw.odb` immediately before stock diamond and
+`diagnostic/legalized-rejected.odb` immediately after. The independent census
+finds **21,114 standard cells**, **449 outside their assigned region** before
+legalization, and **two** whose unchanged shared fence cannot be entered within
+500 µm horizontally:
+
+| New helper | Minimum x shift to fit its shared fence | Actual diamond x/y displacement |
+| --- | ---: | ---: |
+| `fanout204` | **575.164 µm** | **577.884 / 1.992 µm** |
+| `wire208` | **732.879 µm** | **737.519 / 4.383 µm** |
+
+Both names are absent from the stage-27 input netlist and inserted during
+post-GPL repair. `fanout204`'s source is eTPU
+`brick.accelerator.port.req_write`; its real downstream regions are **eTPU and
+SRAM**, so the preserved cross-region policy keeps it shared. The complete
+post-diamond census finds exactly **two** violations, max x **737.519 µm**,
+max y **45.36 µm**. Merely increasing placement iterations cannot make those
+raw origins satisfy the current fence and displacement contract. Further
+advancement needs a valid insertion/ownership solution, not a moved origin or
+relaxed guard. No RTL change is requested or made here.
+
+Ab's independent stage-40 capture reproduces `DPL-0017 clkload5`; its raw census
+has **25,189 standard cells / 471 outside / 22 minimum-displacement-impossible**
+origins. This does not repair or qualify ab's earlier placement. Aa's
+conservative and endpoint helper-policy experiments also fail stock diamond;
+they stay target-only and are not the final production-default blocker.
+
+Fresh read-only power checks use the real production OpenROAD:
+
+- **Ab stage-36 post-CTS repair ODB:** **exit 0**, exactly one SRAM, **48,637
+  PG terminals / 0 bad supplies**, exact VDD!/VDDARRAY!/VSS! connections, and
+  fresh `PSM-0040` connected on **both** VPWR and VGND. This qualifies only the
+  measured supplies/grid connectivity on that intermediate database, not its
+  unaudited displacement, timing, routing or signoff.
+- **Ac stage-27 unlegalized global-placement ODB:** **exit 1**, logical
+  connections **40,821 / 0 bad**, but fresh PSM fails with unconnected/shorted
+  shapes and `PSM-0069`. This is an unlegalized intermediate, not an accepted
+  physical-power result; inherited zero counters do not replace this finding.
+- **Ac rejected post-diamond raw capture:** **exit 1** on an unconnected newly
+  added cell supply (`_591__740/VDD`), before the failed stock step could finish
+  its supply reconnection. It is neither accepted nor repaired to claim a pass.
+
+Logs/argv/scripts are in ac's `diagnostic/power-{ab-postcts,ac-rejected-dpl}*`,
+`power-audit*`, `displacement-census*`, and ab's `diagnostic/`. An initial ac
+combined census tried to load a second ODB into a populated OpenROAD process
+and exited 1; the separate `displacement-census.tcl` corrects that audit-driver
+error and exits 0. Neither failed audit is silently replaced. Final code run
+ad independently reproduces ac's displacement failure.
+
+**No timing closure is claimed.** Mid-PnR STA and inherited state metrics are
+not final multi-corner timing acceptance. Detailed routing, extraction,
+DRC/LVS/XOR/antenna/final STA and TT submission/precheck remain unqualified.
+
+### Detached commands, resources and final states
+
+Source and PDK mounts are read-only; generated sources, run/output/log/cache
+paths are below the root `target/`. Jobs use UID:GID **1001:1002**, network
+**none**, **512 pids**, explicit core/thread limits, persistent logs and separate
+writable run/result/work mounts. No internal or overarching Docker timeout is
+used; launches and polls are separate.
+
+Aa launches at **4 CPUs / 12 GiB**. Ab launches at **4 CPUs / 12 GiB**, then is
+explicitly reduced to **2 CPUs / 6 GiB** before ac starts; its update receipt is
+`ab/resource-update-inspect.json`. Ac and ad each use **2 CPUs / 6 GiB**;
+concurrent diagnostic jobs keep aggregate limits at or below **4 CPUs / 12 GiB**.
+Memory-swap equals memory. Complete exact Docker argv/mounts/env/image are in
+each `launch.json`; `container-final-inspects.json` includes all diagnostic
+containers as well. No physical container remains running.
+
+| Run | UTC interval on 2026-12-15 | Exit / OOM | Container ID prefix |
+| --- | --- | --- | --- |
+| aa | `06:45:18.488613474`–`06:46:29.644468090` | 1 / false | `b7e82cfa15a3` |
+| ab | `06:54:33.655569927`–`06:59:31.494388380` | 1 / false | `4bc884dcd1db` |
+| ac | `06:58:25.276478542`–`07:00:31.000304440` | 1 / false | `080d4e0dd5a6` |
+| ad | `07:05:43.657051867`–`07:07:18.334548580` | 1 / false | `5a7b1a2db019` |
+
+Actual final-code commands from the project root (completed immutable roots;
+**do not rerun launchers into the same directories**):
+
+```sh
+python3 -B target/physical-audit/current-host-ad-20261215/prepare.py
+python3 -B target/physical-audit/current-host-ad-20261215/launch.py
+docker inspect physical-current-host-ad-20261215 --format '{{json .State}}'
+python3 -B target/physical-audit/current-host-ad-20261215/validate-final.py
+PYTHONPATH=/home/neo/dev/protocol_emulator PYTHONDONTWRITEBYTECODE=1 python3 -B target/physical-audit/current-host-ad-20261215/finish-evidence.py
+```
+
+Aa/ab/ac use their analogous saved preparation/launch scripts. Ac/ab diagnostic
+capture launches are `diagnostic/launch.py`; all census/power Docker commands
+are retained verbatim in their `*-launch.json` receipts. Evidence collection's
+initial missing host `PYTHONPATH` failure is retained in
+`ad/finish-evidence.log`; the corrected command above succeeds in
+`finish-evidence-final.log`. `generation-command.json` retains the exact
+`python3 -B -m scripts.librelane.staged.physical_config standalone` invocation,
+including the immutable helper JSON, PDK and output paths.
+
+Real TT precheck would run the pinned support-tools `precheck/precheck.py`
+with `--gds <qualified-submission>.gds --tech ihp-sg13cmos5l` in its pinned
+precheck environment. **It was not run:** none of aa–ad generated any GDS or
+GDS.gz, and `target/tt-build/tt_submission` does not exist. No dummy GDS,
+partial check or legacy unstaged build is substituted. `scripts/tt_precheck.sh`
+remains the unchanged compatibility entry point to the Rust-owned workflow;
+its legacy build does not install the staged factory.
+
+### Fresh source, PDK, configuration and tool fingerprints
+
+Support-tools remains **`53ac72e47ea11d042505263ca35e0a7683d12a86`**; enabled
+PDK family `ihp-sg13` remains **`e73adb4045731ddec21634146d536380057f6a26`**.
+The restored full enabled **ihp-sg13cmos5l** PDK has **1,717 files**, all hashed
+in ad's `pdk-files-sha256.json`. Each generated physical manifest separately
+verifies **714 source/PDK input records + 5 generated records**. All four
+immutable manifests verify; ad's **29 source/harness preparation records**
+also match live bytes with **zero mismatches**. Earlier aa/ab/ac snapshots
+intentionally differ only in the recorded later physical-code changes; they
+are not described as final-source runs.
+
+Runtime: LibreLane **3.1.0.dev8**, Python **3.13.13**, Yosys **0.70 /
+`28ba3cb926fe376fa05ebfc1b921747d011d4557`**, OpenROAD **26Q4**. Restored OCI
+reference is
+`ghcr.io/librelane/librelane@sha256:84a34324e875d3ded7d0009a0e60b81fc50cf1bfa471b37aee256f47fac530aa`,
+local ID **`sha256:fc0f5fdcd3b020adf110d2fa650c1239edec41e37acf535b4e9dcde89ab08f83`**.
+This outer image differs from historical `c575...`; the actual Yosys and
+OpenROAD **ELF** hashes match historical production evidence below. Visible
+Nix launcher hashes are different files, not substitute tool fingerprints.
+Installed LibreLane Python/Tcl and executable-wrapper hashes are retained
+per-run in `result/runtime-sha256.json`; aa's `tool-inventory.log`,
+`tool-elf.log` and `openroad.build_env_info` retain actual tool provenance.
+
+| Source / final ad artifact | SHA-256 |
+| --- | --- |
+| `systemverilog/rtl/br_brick.sv`, unchanged | `1b81c89fe875a73c1c4cd6635b3d075bf2be14a6df57ee0e00289f7014edf088` |
+| `systemverilog/tiny_tapeout/tt_um_protocol_emulator.sv`, unchanged | `c2e0432413a035a71711ba25d3b1890cd65a00f2d2c2df2ae1dca1f54789d881` |
+| Canonical `tiny_tapeout/src/config.json`, unchanged | `7d75b82021768e1a3e6c279b0277a33e87d1476edaba269995d8b23af302256f` |
+| Final `physical_config.py` | `9fd3773edc91e5307698944eff545630516e70d7fe3119395931b8b2200a2a96` |
+| Final `physical.tcl` | `e31c7ec4893a34ee487ffa605d7d1c1b49f2f5d2d6ba5ee25680280b52a996e3` |
+| Unchanged `plan.json` | `254f192510ba91427db1a3bf194bc750a7e1c807850caf59440ffb4666af4981` |
+| ad generated config | `c2ff95880798d062245a53eea3345afebaa6410728aaa50607ee7d7172e79b24` |
+| ad resolved config | `0de1cc2dd5fc2890e367e2102d9a41271ac6f5f61512ca33bcf7c681b9a6ab63` |
+| ad generated physical manifest | `ffe7c0bd24ce3feecd59fdb6cdab546afa210f7328f7695a079fa206d846ca94` |
+| ad preparation source manifest | `c1b664608ce69e06e01cbac06fabfb3b1e48c77dccbf29167295e27f76c8e966` |
+| ad full enabled PDK manifest | `028f8082dac61f3366bb5bf9b967e7468d91a36bd122a17ca709d8200b51de5f` |
+| Actual Yosys ELF | `58334195035f36a46ed09275a901e7f0f3cece56e05a70b8a22de6fdb222b575` |
+| Actual OpenROAD hidden `.openroad-wrapped` ELF | `5ffd51bffc66d4f12b78f92ffeef47ba2685e2d0ae0120d9012645f9d3165435` |
+| ad runtime manifest | `6137cf9b00e2c1fee5c16d0bee8ae0eb4cfbe63401db99bd6c965c045d85ab36` |
+| Combined aa–ad `final-evidence.json` | `9c2b36fe8dad3f60793bc5580e895bb85158d2e4cf6c2c998c64940c2f645c6d` |
+
+The combined receipt hashes **1,943 evidence files**; independent final
+verification reports **zero mismatches** in `receipt-verification-final.json`.
+`qualification-summary.json`, `stage-summary.json` and
+`snapshot-verification-final.json` record the boundaries above without
+promoting inherited timing/power metrics to fresh acceptance.
+
+Final host validation: **138 staged tests (125 pass / 13 optional EDA
+integrations skipped)**, **62 wrapper physical-contract tests**, `py_compile`,
+Ruff format/check (`--no-cache`), strict mypy (`--explicit-package-bases`) and
+scoped `git diff --check` all exit **0**. Exact argv/environment/executable
+fingerprints/logs are in ad's `validation-commands.json` and
+`validation-01.log`–`validation-07.log`. Optional foreground/timeout-based EDA
+integrations were not enabled in violation of the detached execution policy;
+the real detached runs above are the physical execution evidence. Final editor
+diagnostics report no warnings/errors for the three changed Python modules.
+No Git staging, deletion, branch or commit is performed.
+
 ## Final-review host-enabled wrapper — accepted production synthesis y and linked views z
 
 **Fresh production synthesis and both enabled Yosys checkers pass for the
