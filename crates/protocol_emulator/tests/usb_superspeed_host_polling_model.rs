@@ -18,8 +18,9 @@ use protocol_emulator::usb::superspeed::ordered_sets::{
 };
 use protocol_emulator::usb::superspeed::polling::{
     Gen1HostPolling, Gen1HostPollingError, Gen1HostPollingState as State, Gen1PollingDirective,
-    Gen1PollingInput, Gen1PollingOperation as Operation, Gen1PollingTimeoutCount as Timeouts,
-    Gen1PollingTransition, Gen1PollingTransitionCause as Cause,
+    Gen1PollingInput, Gen1PollingOperation as Operation, Gen1PollingRecoveryState as Recovery,
+    Gen1PollingTimeoutCount as Timeouts, Gen1PollingTransition,
+    Gen1PollingTransitionCause as Cause,
 };
 use protocol_emulator::usb::superspeed::{
     CodeWord10, CodecError, ControlSymbol, Decoder, Encoder, Gen1Context, Gen1Scrambler,
@@ -67,6 +68,44 @@ impl Link {
 
     fn fresh() -> Self {
         Self::new(Timeouts::Zero, NEGATIVE, Gen1IdleScrambling::Enabled)
+    }
+
+    fn reacquired_coding(&mut self) -> (Decoder, Gen1Scrambler) {
+        let mut decoder = Decoder::new(self.encoder.running_disparity());
+        let mut descrambler = Gen1Scrambler::new();
+        // A real COM/TSEQ observation establishes the new LFSR and running disparity.
+        for word in Gen1OrderedSet::Tseq.encode(&mut self.encoder, &mut self.scrambler) {
+            let symbol = decoder
+                .decode(word)
+                .expect("external TSEQ must establish coding");
+            descrambler.process(symbol, Gen1Context::Training);
+        }
+        (decoder, descrambler)
+    }
+
+    fn lose_coding(&mut self, now: Duration) {
+        let word = CodeWord10::new(0).expect("ten-bit invalid group");
+        let cause = CodecError::InvalidCodeWord(0);
+        match self.host.state() {
+            State::Active | State::Configuration => assert_eq!(
+                self.host.receive_training(now, word),
+                Err(Gen1HostPollingError::Training(OrderedSetError::Codec(
+                    cause
+                ))),
+                "coding fault must be reported before recovery"
+            ),
+            State::Idle => assert_eq!(
+                self.host.receive_idle(now, word, Gen1IdleContext::Unframed),
+                Err(Gen1HostPollingError::Idle(Gen1IdleError::Codec(cause))),
+                "Idle coding fault must be reported before recovery"
+            ),
+            _ => panic!("fixture fault needs a modeled receive state"),
+        }
+        assert_eq!(
+            self.host.recovery_state(),
+            Recovery::AwaitingReceiveCoding(cause),
+            "failure must explicitly await caller-established coding"
+        );
     }
 
     fn set(&mut self, now: Duration, set: Gen1OrderedSet) -> Option<Gen1PollingTransition> {
@@ -1484,6 +1523,245 @@ fn backwards_external_resume_preserves_the_timeout_exit() {
         State::RxDetect,
         "invalid resume must preserve the exit"
     );
+}
+
+#[test]
+fn active_reacquisition_discards_prior_training_and_preserves_coding_continuity() {
+    let mut link = Link::fresh();
+    assert_eq!(
+        link.host.recovery_state(),
+        Recovery::Ready,
+        "fresh coding is available"
+    );
+    for _ in 0..7 {
+        link.set(ZERO, Gen1OrderedSet::Ts1(NORMAL));
+    }
+    link.lose_coding(ZERO);
+    let (decoder, descrambler) = link.reacquired_coding();
+    assert_eq!(
+        link.host
+            .resume_after_receive_reacquisition(ZERO, decoder, descrambler),
+        Ok(None),
+        "reacquisition does not imply a substate transition"
+    );
+    assert_eq!(
+        link.host.recovery_state(),
+        Recovery::Ready,
+        "fault latch is cleared"
+    );
+    for _ in 0..7 {
+        assert_eq!(
+            link.set(ZERO, Gen1OrderedSet::Ts1(NORMAL)),
+            None,
+            "old training evidence must not be reused after a gap"
+        );
+    }
+    assert_eq!(
+        link.set(ZERO, Gen1OrderedSet::Ts1(NORMAL)),
+        Some(change(
+            State::Active,
+            State::Configuration,
+            Cause::ActiveHandshake
+        )),
+        "a complete new run advances"
+    );
+    link.idle(ZERO, NORMAL);
+    link.u0(ZERO);
+}
+
+#[test]
+fn configuration_reacquisition_discards_qualified_receive_and_transmit_evidence() {
+    let mut link = at_state(State::Configuration);
+    link.receive_ts2(ZERO, 8, NORMAL);
+    link.send_ts2(ZERO, 15);
+    link.lose_coding(ZERO);
+    let (decoder, descrambler) = link.reacquired_coding();
+    assert_eq!(
+        link.host
+            .resume_after_receive_reacquisition(ZERO, decoder, descrambler),
+        Ok(None),
+        "Configuration can resume with actual coding state"
+    );
+    assert_eq!(
+        link.send_ts2(ZERO, 16),
+        None,
+        "sends before a new receive earn no credit"
+    );
+    link.receive_ts2(ZERO, 8, NORMAL);
+    assert_eq!(
+        link.send_ts2(ZERO, 15),
+        None,
+        "old fifteen sends were discarded"
+    );
+    assert_eq!(
+        link.send_ts2(ZERO, 1),
+        Some(change(
+            State::Configuration,
+            State::Idle,
+            Cause::ConfigurationHandshake
+        )),
+        "new bidirectional evidence is required"
+    );
+    link.u0(ZERO);
+}
+
+#[test]
+fn idle_reacquisition_preserves_negotiated_policy_but_restarts_handshakes() {
+    for bits in [0, 8] {
+        let mut link = at_state(State::Configuration);
+        let peer = LinkConfiguration::from_bits(bits);
+        link.idle(ZERO, peer);
+        link.receive_idles(ZERO, 8);
+        link.send_idles(ZERO, 15);
+        let policy = link.host.idle_scrambling();
+        link.lose_coding(ZERO);
+        let (decoder, descrambler) = link.reacquired_coding();
+        assert_eq!(
+            link.host
+                .resume_after_receive_reacquisition(ZERO, decoder, descrambler),
+            Ok(None),
+            "Idle can resume without resetting negotiated controls"
+        );
+        assert_eq!(
+            link.host.peer_configuration(),
+            Some(peer),
+            "raw peer controls survive"
+        );
+        assert_eq!(
+            link.host.idle_scrambling(),
+            policy,
+            "scrambling policy survives"
+        );
+        assert_eq!(
+            link.send_idles(ZERO, 16),
+            None,
+            "old receive qualification is discarded"
+        );
+        assert_eq!(
+            link.receive_idles(ZERO, 8),
+            None,
+            "pre-receive sends earn no credit"
+        );
+        assert_eq!(
+            link.send_idles(ZERO, 15),
+            None,
+            "old transmit evidence is discarded"
+        );
+        assert_eq!(
+            link.send_idles(ZERO, 1),
+            Some(change(State::Idle, State::U0, Cause::IdleHandshake)),
+            "both new handshake conditions are needed"
+        );
+    }
+}
+
+#[test]
+fn reacquisition_rejects_healthy_coding_and_all_external_exit_states() {
+    for state in [
+        State::Active,
+        State::Configuration,
+        State::Idle,
+        State::U0,
+        State::RxDetect,
+        State::Inactive,
+        State::Disabled,
+    ] {
+        let mut link = at_state(state);
+        let now = if matches!(state, State::RxDetect | State::Inactive) {
+            Duration::from_millis(12)
+        } else {
+            ZERO
+        };
+        let expected = if matches!(state, State::Active | State::Configuration | State::Idle) {
+            Gen1HostPollingError::ReceiveCodingNotLost
+        } else {
+            Gen1HostPollingError::InvalidState {
+                operation: Operation::RecoverReceiveCoding,
+                state,
+            }
+        };
+        assert_eq!(
+            link.host.resume_after_receive_reacquisition(
+                now,
+                Decoder::new(NEGATIVE),
+                Gen1Scrambler::new()
+            ),
+            Err(expected),
+            "reacquisition is not an unguarded handshake reset"
+        );
+        assert_eq!(
+            link.host.state(),
+            state,
+            "invalid recovery leaves state unchanged"
+        );
+        assert_eq!(
+            link.host.advance_time(now),
+            Ok(None),
+            "invalid recovery leaves time unchanged"
+        );
+    }
+    assert!(
+        !Gen1HostPollingError::ReceiveCodingNotLost
+            .to_string()
+            .is_empty(),
+        "healthy-state error has a useful diagnostic"
+    );
+}
+
+#[test]
+fn reacquisition_never_restarts_deadlines_or_erases_timeout_history() {
+    for state in [State::Active, State::Configuration, State::Idle] {
+        for at_deadline in [false, true] {
+            let mut link = Link::new(Timeouts::One, NEGATIVE, Gen1IdleScrambling::Enabled);
+            if state != State::Active {
+                link.configuration(ZERO);
+            }
+            if state == State::Idle {
+                link.idle(ZERO, NORMAL);
+            }
+            let observed = Duration::from_micros(1);
+            link.lose_coding(observed);
+            assert_eq!(
+                link.host.resume_after_receive_reacquisition(
+                    ZERO,
+                    Decoder::new(NEGATIVE),
+                    Gen1Scrambler::new()
+                ),
+                Err(Gen1HostPollingError::NonMonotonicTime {
+                    previous: observed,
+                    received: ZERO
+                }),
+                "backwards recovery must retain the fault and time"
+            );
+            let deadline = Duration::from_millis(if state == State::Idle { 2 } else { 12 });
+            let now = if at_deadline { deadline } else { observed };
+            let (decoder, descrambler) = link.reacquired_coding();
+            let transition = change(state, State::RxDetect, Cause::Timeout);
+            assert_eq!(
+                link.host
+                    .resume_after_receive_reacquisition(now, decoder, descrambler),
+                Ok(if at_deadline { Some(transition) } else { None }),
+                "original deadline wins over attempted recovery"
+            );
+            if !at_deadline {
+                assert_eq!(
+                    link.host.timeout_count(),
+                    Timeouts::One,
+                    "recovery retains prior count"
+                );
+                assert_eq!(
+                    link.host.advance_time(deadline),
+                    Ok(Some(transition)),
+                    "recovery must not postpone the deadline"
+                );
+            }
+            assert_eq!(
+                link.host.timeout_count(),
+                Timeouts::Two,
+                "only timeout increments history"
+            );
+        }
+    }
 }
 
 #[test]

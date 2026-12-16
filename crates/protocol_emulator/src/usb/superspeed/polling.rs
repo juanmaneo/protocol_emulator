@@ -17,6 +17,9 @@
 //! Loopback. A successful U0 transition is handshake evidence, not a claim of full
 //! USB compliance.
 
+mod recovery;
+pub use recovery::Gen1PollingRecoveryState;
+
 use std::time::Duration;
 
 use super::configuration::Gen1ConfigurationHandshake;
@@ -145,6 +148,8 @@ pub enum Gen1PollingOperation {
     ResumeActive,
     /// Transfer the Idle-phase receive coding state.
     TakeCodingState,
+    /// Replace failed receive coding after caller-established reacquisition.
+    RecoverReceiveCoding,
 }
 
 /// Invalid model use, a wire coding/layout error, or an external-policy handoff.
@@ -176,6 +181,9 @@ pub enum Gen1HostPollingError {
     /// A prior 8b/10b error made the continuing RX coding state unknown.
     #[error("Polling RX coding state requires external reacquisition after: {0}")]
     CodingStateLost(#[source] CodecError),
+    /// Reacquisition was requested without a preceding receive coding failure.
+    #[error("Polling receive coding has not failed")]
+    ReceiveCodingNotLost,
     /// The peer's effective TS2 controls need policy not implemented here.
     ///
     /// Idle traffic and timer service defer to that policy, but administrative
@@ -377,7 +385,8 @@ impl Gen1HostPolling {
     /// timeout leaves the supplied group unconsumed. A malformed ordered set is
     /// returned as an error after consuming its valid code group; callers decide
     /// whether to continue or abort. A coding failure prevents further handshake
-    /// progress until external reacquisition.
+    /// progress until external reacquisition, supplied through
+    /// [`Self::resume_after_receive_reacquisition`].
     ///
     /// # Errors
     /// Returns [`Gen1HostPollingError::InvalidState`],

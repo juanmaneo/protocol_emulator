@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! Host-side USB4 tunneled-header routing for one router, not a USB4 controller.
+//! Host-side USB4 tunneled routing and bounded payload transport, not a USB4 controller.
 //!
 //! The [USB4 Specification v2.0, November 2025](https://www.usb.org/document-library/usb4r-specification)
 //! sections 5.1.2.1, 5.2.2–5.2.4 and Appendix A define the header HEC, HopID allocation,
@@ -16,11 +16,17 @@
 //! The caller must choose the effective ingress adapter, including Lane 0 for an aggregated link,
 //! and verify adapter connectivity, router/adapter capabilities and the next ingress adapter's
 //! HopID limit. This model neither discovers topology nor programs configuration space, enables
-//! protocol adapters, carries payloads, schedules packets, manages credits, or implements control
-//! and link-management routing. It does not model HEC error counters, notifications or recovery.
+//! protocol adapters or implements control and link-management routing. The [`packet`] and
+//! [`transport`] modules add bounded payload assembly and explicit host packet-slot accounting,
+//! not on-wire credit messages. This module does not model HEC error counters or notifications.
 //! Clearing Valid only changes future lookups here, not packets already in flight. Hardware path
 //! teardown, pending-packet polling and the required delay before reuse remain caller-owned; see
 //! USB4 Connection Manager Guide v2.0 section 5.2.2. No PHY or USB4 compliance is implied.
+
+/// Bounded tunneled payloads and lower-link frame assembly.
+pub mod packet;
+/// Queued host transport with explicit receiver-slot credit ownership.
+pub mod transport;
 
 use std::collections::{HashMap, hash_map::Entry};
 
@@ -303,6 +309,13 @@ impl TunneledHeader {
     #[must_use]
     pub const fn hop_id(self) -> HopId {
         HopId(self.0.to_be_bytes()[1] & 0x7f)
+    }
+
+    /// Returns the unpadded payload length, decoding zero as 256 bytes.
+    #[must_use]
+    pub const fn payload_length(self) -> u16 {
+        let encoded = self.0.to_be_bytes()[2];
+        if encoded == 0 { 256 } else { encoded as u16 }
     }
 
     const fn with_hop_id(self, hop: HopId) -> Self {
