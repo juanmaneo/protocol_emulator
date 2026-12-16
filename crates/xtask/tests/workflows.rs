@@ -128,6 +128,8 @@ fn sv_check_tools(root: &Scratch) {
         root.write(&format!("examples/{name}.hex"), "F000\n")
             .expect("prerequisite-dependent listing");
     }
+    root.write("examples/usb_fs_stream_tx.hex", "F000\n")
+        .expect("model-only uncached Brick listing");
     root.write("crates/etpu/tests/vectors/demo.ops", "vector\n")
         .expect("eTPU vector");
     root.write("crates/etpu/tests/vectors/acc24/demo.ops", "vector\n")
@@ -198,10 +200,18 @@ fn sv_check_tools(root: &Scratch) {
         r#"
         printf '%s\n' "$*" >> "$XTASK_TEST_ROOT/cargo.log"
         if [ "$1" = test ]; then
-            test "$*" = "test --locked --quiet --target-dir $XTASK_TEST_ROOT/target -p protocol_emulator --test qdf_preloaded --test qdf_firmware -- --include-ignored"
-            case "$TEST_MODE" in
-                qdf-failure) echo 'QDF packet mismatch' >&2; exit 1;;
-                qdf-warning) echo 'warning: QDF fixture';;
+            case "$*" in
+                "test --locked --quiet --target-dir $XTASK_TEST_ROOT/target -p protocol_emulator --test qdf_preloaded --test qdf_firmware -- --include-ignored")
+                    case "$TEST_MODE" in
+                        qdf-failure) echo 'QDF packet mismatch' >&2; exit 1;;
+                        qdf-warning) echo 'warning: QDF fixture';;
+                    esac;;
+                "test --locked --quiet --target-dir $XTASK_TEST_ROOT/target -p protocol_emulator --test usb_firmware_stream_tx")
+                    case "$TEST_MODE" in
+                        usb-stream-failure) echo 'USB stream packet mismatch' >&2; exit 1;;
+                        usb-stream-warning) echo 'warning: USB stream fixture';;
+                    esac;;
+                *) exit 4;;
             esac
             exit 0
         fi
@@ -501,10 +511,10 @@ fn sv_check_delegates_all_four_exact_qdf_programs_to_prerequisite_suites() {
     assert_eq!(
         cargo
             .lines()
-            .filter(|line| line.starts_with("test "))
+            .filter(|line| line.contains("--test qdf_preloaded"))
             .count(),
         1,
-        "the prerequisite suites must run exactly once"
+        "the QDF prerequisite suites must run exactly once"
     );
     let model = fs::read_to_string(root.root().join("model.log")).expect("model invocations");
     let simulator =
@@ -517,6 +527,154 @@ fn sv_check_delegates_all_four_exact_qdf_programs_to_prerequisite_suites() {
         assert!(
             !model.contains(name) && !simulator.contains(name),
             "{name} must not run without its preload or live feeder"
+        );
+    }
+}
+
+#[test]
+fn sv_check_classifies_the_real_usb_stream_image_as_model_only() {
+    let root = Scratch::new("sv-check-usb-stream").expect("create repository");
+    sv_check_tools(&root);
+    root.write(
+        "examples/usb_fs_stream_tx.hex",
+        include_str!("../../../examples/usb_fs_stream_tx.hex"),
+    )
+    .expect("actual live-refill image");
+
+    let output = invoke(&root, "sv-check", "ok");
+    assert!(
+        output.status.success(),
+        "model-only prerequisite coverage must pass: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        stdout.contains("1 model-only USB stream TX programs verified on the uncached Rust Brick, not compared with cached RTL"),
+        "the summary must not claim cached RTL equivalence: {stdout}"
+    );
+    let cargo = fs::read_to_string(root.root().join("cargo.log")).expect("Cargo invocations");
+    assert_eq!(
+        cargo
+            .lines()
+            .filter(|line| line.contains("--test usb_firmware_stream_tx"))
+            .count(),
+        1,
+        "the model-only suite must run exactly once, not be silently skipped"
+    );
+    let model = fs::read_to_string(root.root().join("model.log")).expect("model invocations");
+    assert!(
+        !model.contains("usb_fs_stream_tx.hex"),
+        "the uncached image cannot use the generic zero-SRAM event model"
+    );
+    let simulator =
+        fs::read_to_string(root.root().join("simulator.log")).expect("simulator invocations");
+    assert!(
+        !simulator.contains("usb_fs_stream_tx.hex"),
+        "the model-only image cannot use cached RTL event comparisons"
+    );
+}
+
+#[test]
+fn sv_check_requires_the_canonical_model_only_image() {
+    let root = Scratch::new("sv-check-usb-stream-location").expect("create repository");
+    sv_check_tools(&root);
+    fs::create_dir_all(root.root().join("programs")).expect("alternate program directory");
+    fs::rename(
+        root.root().join("examples/usb_fs_stream_tx.hex"),
+        root.root().join("programs/usb_fs_stream_tx.hex"),
+    )
+    .expect("relocate canonical image");
+    let output = invoke(&root, "sv-check", "ok");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "a missing canonical model-only image must fail"
+    );
+    assert!(
+        stderr.contains("required model-only USB stream TX example")
+            && stderr.contains("examples/usb_fs_stream_tx.hex"),
+        "the missing canonical prerequisite must be identified: {stderr}"
+    );
+}
+
+#[test]
+fn sv_check_rejects_model_only_images_without_the_memory_prerequisite() {
+    let root = Scratch::new("sv-check-usb-stream-memory").expect("create repository");
+    sv_check_tools(&root);
+    root.write("examples/usb_fs_stream_tx.hex", "E000\n")
+        .expect("non-memory replacement");
+    let output = invoke(&root, "sv-check", "ok");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "a renamed NOP cannot inherit model-only classification"
+    );
+    assert!(
+        stderr.contains("usb_fs_stream_tx.hex") && stderr.contains("must use memory"),
+        "classification failure must name the image and its prerequisite: {stderr}"
+    );
+}
+
+#[test]
+fn sv_check_does_not_exempt_usb_prefixes_or_near_matching_model_names() {
+    let root = Scratch::new("sv-check-usb-prefix").expect("create repository");
+    sv_check_tools(&root);
+    for name in ["usb_fs_future.hex", "usb_fs_stream_tx_future.hex"] {
+        root.write(&format!("examples/{name}"), "F000\n")
+            .expect("unregistered memory image");
+    }
+    let output = invoke(&root, "sv-check", "ok");
+    assert!(
+        output.status.success(),
+        "ordinary memory programs must still be compared: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let model = fs::read_to_string(root.root().join("model.log")).expect("model invocations");
+    let simulator =
+        fs::read_to_string(root.root().join("simulator.log")).expect("simulator invocations");
+    for name in ["usb_fs_future.hex", "usb_fs_stream_tx_future.hex"] {
+        let invocations = model
+            .lines()
+            .filter(|line| line.contains(name))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            invocations.len(),
+            4,
+            "all four pin patterns must compare {name}"
+        );
+        assert!(
+            invocations.iter().all(|line| line.contains("--events")),
+            "unknown {name} must retain memory-event validation"
+        );
+        assert_eq!(
+            simulator.lines().filter(|line| line.contains(name)).count(),
+            4,
+            "unknown {name} must reach the RTL event bench"
+        );
+    }
+}
+
+#[test]
+fn sv_check_propagates_model_only_suite_failures_and_warnings() {
+    for (mode, expected) in [
+        ("usb-stream-failure", "USB stream packet mismatch"),
+        ("usb-stream-warning", "emitted a warning"),
+    ] {
+        let root = Scratch::new(mode).expect("create repository");
+        sv_check_tools(&root);
+        let output = invoke(&root, "sv-check", mode);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !output.status.success(),
+            "the model-only suite must not bypass {mode}"
+        );
+        assert!(
+            stderr.contains(expected),
+            "model-only failure must propagate: {stderr}"
+        );
+        assert!(
+            !String::from_utf8_lossy(&output.stdout).contains("runs match Rust"),
+            "no success summary is allowed after a model-only prerequisite failure"
         );
     }
 }

@@ -1,0 +1,53 @@
+# Assembled from examples/usb_fs_stream_tx.asm by `cargo xtask examples`. Do not edit.
+C401  # ldi r2, 1
+C601  # ldi r3, 1
+9600  # out r3
+BF00  # wait high, 7
+F000  # ld r0, 0
+9000  # out r0
+F101  # ld r1, 1
+58C0  # or za, shr, r0, r0
+58C0  # or za, shr, r0, r0
+9000  # out r0
+FA02  # st r2, 2
+58C0  # or za, shr, r0, r0
+58C0  # or za, shr, r0, r0
+9000  # out r0
+58C0  # or za, shr, r0, r0
+58C0  # or za, shr, r0, r0
+D004  # dly 4
+9000  # out r0
+58C0  # or za, shr, r0, r0
+58C0  # or za, shr, r0, r0
+D004  # dly 4
+9000  # out r0
+58C0  # or za, shr, r0, r0
+58C0  # or za, shr, r0, r0
+D004  # dly 4
+9000  # out r0
+58C0  # or za, shr, r0, r0
+58C0  # or za, shr, r0, r0
+D004  # dly 4
+9000  # out r0
+58C0  # or za, shr, r0, r0
+58C0  # or za, shr, r0, r0
+D004  # dly 4
+9000  # out r0
+029A  # add ab, ram, r3, r2
+5888  # or za, ram, r1, r0
+D001  # dly 1
+8405  # jnz slot0
+D004  # dly 4
+C0FF  # ldi r0, 255
+C6FF  # ldi r3, 255
+591B  # or za, shl, r3, r3
+591B  # or za, shl, r3, r3
+591B  # or za, shl, r3, r3
+591B  # or za, shl, r3, r3
+591B  # or za, shl, r3, r3
+591B  # or za, shl, r3, r3
+591B  # or za, shl, r3, r3
+591B  # or za, shl, r3, r3
+5283  # or ab, ram, r0, r3
+FB02  # st r3, 2
+8033  # jmp hold

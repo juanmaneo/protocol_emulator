@@ -219,6 +219,9 @@ pub enum Error {
     /// No example listings were found.
     #[error("no examples/*.hex files found")]
     NoExamples,
+    /// A registered live-refill example lost the memory prerequisite that defines its category.
+    #[error("model-only example {} must use memory for its uncached live-refill prerequisite", .path.display())]
+    ModelOnlyExampleWithoutMemory { path: PathBuf },
     /// No eTPU input vectors were found.
     #[error("no eTPU vectors in {}", .directory.display())]
     NoEtpuVectors { directory: PathBuf },

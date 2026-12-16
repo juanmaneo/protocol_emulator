@@ -5,9 +5,12 @@
 //! The unrolled packet compilers and bounded handshake receiver target the 8-bit CPU. For the
 //! 32-bit Brick with stalling shared SRAM, [`compile_full_speed_receiver`] captures raw input pins
 //! and [`compile_full_speed_transmitter`] sends a host-prepared [`FullSpeedTxBuffer`].
+//! [`compile_full_speed_stream_transmitter`] adds live refill on the uncached Rust Brick under
+//! an exact SRAM service-time contract; it is not a contention-tolerant replacement.
 
 mod capture;
 mod staged_tx;
+mod stream_tx;
 
 pub use capture::{
     FULL_SPEED_RX_ARMED_PIN, FULL_SPEED_RX_ASSEMBLY, FULL_SPEED_RX_CAPTURE_SLOTS,
@@ -19,6 +22,14 @@ pub use staged_tx::{
     FULL_SPEED_TX_BUSY, FULL_SPEED_TX_COMPLETE, FULL_SPEED_TX_MAX_BIT_SLOTS, FULL_SPEED_TX_READY,
     FULL_SPEED_TX_REQUEST_PIN, FULL_SPEED_TX_STATUS_ADDRESS, FULL_SPEED_TX_WORDS,
     FullSpeedTxBuffer, FullSpeedTxError, compile_full_speed_transmitter,
+};
+
+pub use stream_tx::{
+    FULL_SPEED_STREAM_TX_ASSEMBLY, FULL_SPEED_STREAM_TX_COMPLETE,
+    FULL_SPEED_STREAM_TX_FIRST_ADDRESS, FULL_SPEED_STREAM_TX_MAX_PAYLOAD,
+    FULL_SPEED_STREAM_TX_REFILL_ADDRESS, FULL_SPEED_STREAM_TX_SLOTS_PER_CHUNK,
+    FULL_SPEED_STREAM_TX_START_PIN, FULL_SPEED_STREAM_TX_STATUS_ADDRESS, FullSpeedTxStream,
+    FullSpeedTxStreamError, compile_full_speed_stream_transmitter,
 };
 
 use thiserror::Error;

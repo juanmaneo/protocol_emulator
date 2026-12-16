@@ -45,6 +45,7 @@ class MemoryDiscoveryTests(unittest.TestCase):
                 "qdf_1003.hex",
                 "qdf_stream.hex",
                 "usb_fs_capture.hex",
+                "usb_fs_stream_tx.hex",
             },
             "discovery must account for every canonical memory program",
         )
@@ -116,6 +117,31 @@ class MemoryDiscoveryTests(unittest.TestCase):
         ):
             self.inventory()
 
+    def test_usb_stream_tx_requires_its_canonical_example_location(
+        self,
+    ) -> None:
+        (self.examples / "usb_fs_stream_tx.hex").rename(
+            self.programs / "usb_fs_stream_tx.hex"
+        )
+        with self.assertRaisesRegex(AssertionError, "requires the canonical"):
+            self.inventory()
+
+    def test_usb_stream_tx_prerequisite_must_use_memory(self) -> None:
+        (self.examples / "usb_fs_stream_tx.hex").write_text(
+            "E000\n", encoding="utf-8"
+        )
+        with self.assertRaisesRegex(
+            AssertionError, "missing.*usb_fs_stream_tx.hex"
+        ):
+            self.inventory()
+
+    def test_usb_stream_tx_keeps_its_uncached_model_prerequisite(self) -> None:
+        self.assertEqual(
+            conformance.USB_STREAM_TX_PROGRAMS,
+            {"usb_fs_stream_tx.hex": conformance.Prerequisite.USB_STREAM_TX},
+            "stream TX cannot inherit the cached RTL capture prerequisite",
+        )
+
     def test_preloaded_examples_require_each_sidecar(self) -> None:
         for name in ("qdf_1001.mem", "qdf_1002.mem", "qdf_1003.mem"):
             with self.subTest(name=name):
@@ -157,6 +183,18 @@ class MemoryDiscoveryTests(unittest.TestCase):
             self.assertRaisesRegex(AssertionError, "must be disjoint"),
         ):
             self.inventory()
+
+    def test_usb_stream_tx_cannot_overlap_other_categories(self) -> None:
+        for name in ("mem_rw.hex", "qdf_stream.hex", "usb_fs_capture.hex"):
+            with (
+                self.subTest(name=name),
+                patch.dict(
+                    conformance.USB_STREAM_TX_PROGRAMS,
+                    {name: conformance.Prerequisite.USB_STREAM_TX},
+                ),
+                self.assertRaisesRegex(AssertionError, "must be disjoint"),
+            ):
+                self.inventory()
 
 
 class PrerequisiteExecutionTests(unittest.TestCase):
@@ -224,6 +262,42 @@ class PrerequisiteExecutionTests(unittest.TestCase):
             "USB prerequisite must execute RTL, not silently skip the image",
         )
         self.assertIn("dedicated QDF suites ran", output)
+
+    def test_usb_stream_tx_runs_its_dedicated_model_suite(self) -> None:
+        with patch.dict(os.environ, self.environment):
+            output = conformance.check_usb_stream_tx_programs()
+        self.assertEqual(
+            self.log.read_text(encoding="utf-8").splitlines(),
+            [
+                "test",
+                "--locked",
+                "--quiet",
+                "-p",
+                "protocol_emulator",
+                "--test",
+                "usb_firmware_stream_tx",
+            ],
+            "stream TX must run its live-refill model and wire-oracle suite",
+        )
+        self.assertIn("dedicated QDF suites ran", output)
+
+    def test_usb_stream_tx_failure_reports_the_dedicated_output(self) -> None:
+        self.environment["QDF_EXIT_CODE"] = "1"
+        with (
+            patch.dict(os.environ, self.environment),
+            self.assertRaisesRegex(
+                AssertionError,
+                "(?s)USB stream TX.*failed:.*fixture diagnostic",
+            ),
+        ):
+            conformance.check_usb_stream_tx_programs()
+
+    def test_usb_stream_tx_missing_cargo_is_an_error_not_a_skip(self) -> None:
+        with (
+            patch.dict(os.environ, {"PATH": ""}),
+            self.assertRaisesRegex(FileNotFoundError, "cargo"),
+        ):
+            conformance.check_usb_stream_tx_programs()
 
     def test_usb_failure_reports_the_dedicated_suite_output(self) -> None:
         self.environment["QDF_EXIT_CODE"] = "1"

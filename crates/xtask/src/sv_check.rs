@@ -30,6 +30,9 @@ const QDF_PROGRAMS: [(&str, &str); 4] = [
 // Requires live USB input timing and serial-host readback, not constant-pin trace comparison.
 const USB_CAPTURE_PROGRAM: &str = "usb_fs_capture.hex";
 
+// The live-refill image requires uncached Brick timing; cached RTL is not equivalent.
+const USB_STREAM_TX_MODEL_PROGRAM: &str = "usb_fs_stream_tx.hex";
+
 struct Check<'a> {
     root: &'a Path,
     work: &'a Path,
@@ -437,6 +440,7 @@ struct Results {
     failures: usize,
     event_programs: usize,
     prerequisite_programs: usize,
+    model_only_programs: usize,
 }
 
 impl Results {
@@ -505,6 +509,41 @@ fn usb_capture_checks(check: &Check<'_>) -> Result<()> {
     Ok(())
 }
 
+fn usb_stream_tx_model_checks(check: &Check<'_>) -> Result<()> {
+    let path = check
+        .root
+        .join("examples")
+        .join(USB_STREAM_TX_MODEL_PROGRAM);
+    let text = fs::read_to_string(&path).with_context(|| {
+        format!(
+            "required model-only USB stream TX example {}",
+            path.display()
+        )
+    })?;
+    if !crate::diff_traces::has_memory_op(&text)? {
+        return Err(Error::ModelOnlyExampleWithoutMemory { path });
+    }
+    println!(
+        "{}: model-only uncached Rust Brick live-refill suite; not compared with cached RTL",
+        path.display()
+    );
+    clean(
+        Command::new("cargo")
+            .current_dir(check.root)
+            .args(["test", "--locked", "--quiet", "--target-dir"])
+            .arg(check.root.join("target"))
+            .args([
+                "-p",
+                "protocol_emulator",
+                "--test",
+                "usb_firmware_stream_tx",
+            ]),
+        WARNINGS,
+        true,
+    )?;
+    Ok(())
+}
+
 fn examples(
     check: &Check<'_>,
     benches: &Benches,
@@ -517,6 +556,7 @@ fn examples(
         return Err(Error::NoExamples);
     }
     qdf_checks(check)?;
+    usb_stream_tx_model_checks(check)?;
     let padded = check.work.join("prog.hex");
     for hex in hexes {
         let text = fs::read_to_string(&hex)?;
@@ -536,6 +576,13 @@ fn examples(
             .any(|(name, _)| hex.file_name().is_some_and(|file| file == *name))
         {
             results.prerequisite_programs += 1;
+            continue;
+        }
+        if hex
+            .file_name()
+            .is_some_and(|file| file == USB_STREAM_TX_MODEL_PROGRAM)
+        {
+            results.model_only_programs += 1;
             continue;
         }
         let memory = crate::diff_traces::has_memory_op(&text)?;
@@ -713,12 +760,13 @@ pub(crate) fn run(root: &Path, cycles: &str) -> Result<()> {
         failures,
         event_programs,
         prerequisite_programs,
+        model_only_programs,
     } = results;
     if failures != 0 {
         return Err(Error::SimulationMismatch { failures, runs });
     }
     println!(
-        "lint, synthesis and simulation warning-free; all {runs} core, 32-bit CPU, brick, wrapper and eTPU runs match Rust ({cycles} cycles; {event_programs} self-contained programs with LD/ST compared by events); {prerequisite_programs} QDF programs verified by preloaded Brick RTL and streaming Brick-model suites"
+        "lint, synthesis and simulation warning-free; all {runs} core, 32-bit CPU, brick, wrapper and eTPU runs match Rust ({cycles} cycles; {event_programs} self-contained programs with LD/ST compared by events); {prerequisite_programs} QDF programs verified by preloaded Brick RTL and streaming Brick-model suites; {model_only_programs} model-only USB stream TX programs verified on the uncached Rust Brick, not compared with cached RTL"
     );
     Ok(())
 }

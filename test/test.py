@@ -24,6 +24,8 @@
 # packets, including the preloaded real-Brick RTL test (iverilog/vvp).
 # USB_CAPTURE_PROGRAMS need timed input plus serial-host SRAM readback;
 # their dedicated suite runs the production TT top and PDK SRAM.
+# USB_STREAM_TX_PROGRAMS require the uncached Rust Brick and live SRAM
+# refills at fixed memory timing; their suite claims no RTL coverage.
 # The CLI and dedicated tests build with locked Cargo dependencies.
 
 import os
@@ -112,6 +114,7 @@ class Prerequisite(Enum):
     SRAM_PRELOAD = "SRAM preload prepared from the .mem sidecar"
     LIVE_FEEDER = "live SRAM mailbox refills and request handshake"
     USB_CAPTURE = "timed USB input and serial-host capture readback"
+    USB_STREAM_TX = "uncached Rust Brick, live refill and fixed memory timing"
 
 
 QDF_PROGRAMS = {
@@ -122,6 +125,9 @@ QDF_PROGRAMS = {
 }
 USB_CAPTURE_PROGRAMS = {
     "usb_fs_capture.hex": Prerequisite.USB_CAPTURE,
+}
+USB_STREAM_TX_PROGRAMS = {
+    "usb_fs_stream_tx.hex": Prerequisite.USB_STREAM_TX,
 }
 
 
@@ -198,6 +204,7 @@ def memory_programs() -> dict[str, Path]:
         set(MEMORY_PROGRAMS),
         set(QDF_PROGRAMS),
         set(USB_CAPTURE_PROGRAMS),
+        set(USB_STREAM_TX_PROGRAMS),
     ]
     for index, category in enumerate(categories):
         for other in categories[index + 1 :]:
@@ -205,7 +212,9 @@ def memory_programs() -> dict[str, Path]:
                 "memory event fixtures and prerequisite categories "
                 "must be disjoint"
             )
-    prerequisites = QDF_PROGRAMS | USB_CAPTURE_PROGRAMS
+    prerequisites = (
+        QDF_PROGRAMS | USB_CAPTURE_PROGRAMS | USB_STREAM_TX_PROGRAMS
+    )
     expected = MEMORY_PROGRAMS.keys() | prerequisites.keys()
     assert memory.keys() == expected, (
         "memory fixture inventory differs: "
@@ -285,6 +294,34 @@ def check_usb_capture_programs() -> str:
     )
     assert run.returncode == 0, (
         f"USB capture prerequisite tests failed:\n{run.stdout}\n{run.stderr}"
+    )
+    return run.stdout
+
+
+def check_usb_stream_tx_programs() -> str:
+    """Check live-refill wire behavior on the uncached Rust Brick."""
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        raise FileNotFoundError("cargo")
+    # The fixed argument list runs Cargo without a shell.
+    run = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
+        [
+            cargo,
+            "test",
+            "--locked",
+            "--quiet",
+            "-p",
+            "protocol_emulator",
+            "--test",
+            "usb_firmware_stream_tx",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 0, (
+        f"USB stream TX prerequisite tests failed:\n{run.stdout}\n{run.stderr}"
     )
     return run.stdout
 
@@ -540,3 +577,9 @@ async def prerequisite_programs_match_dedicated_tests(
             f"({prerequisite.value})"
         )
     cocotb.log.info(check_usb_capture_programs())
+    for name, prerequisite in USB_STREAM_TX_PROGRAMS.items():
+        cocotb.log.info(
+            f"{memory[name]}: dedicated USB stream TX model tests "
+            f"({prerequisite.value}; not cached RTL coverage)"
+        )
+    cocotb.log.info(check_usb_stream_tx_programs())
