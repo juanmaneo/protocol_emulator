@@ -11,7 +11,8 @@ module pe_alu_slice (
     input  logic       cin,
     output logic [3:0] f,
     output logic       group_g,
-    output logic       group_p
+    output logic       group_p,
+    output logic [1:0] zero_by_cin
 );
 
   logic [3:0] s_inv;
@@ -20,6 +21,10 @@ module pe_alu_slice (
   logic [3:0] c;
   logic [3:0] f_arith;
   logic [3:0] f_logic;
+  logic [3:0] c_zero;
+  logic       arithmetic_zero0;
+  logic       arithmetic_zero1;
+  logic       logic_zero;
 
   // Subtraction is R + ~S + carry_in: fn 2 (SUB) and 3 (SBC).
   assign s_inv   = s ^ {4{fn[1] & ~fn[2]}};
@@ -41,6 +46,20 @@ module pe_alu_slice (
                  : (fn == pe_pkg::ALU_OR)  ? (r | s)
                  : (fn == pe_pkg::ALU_XOR) ? (r ^ s)
                  :                   (r & ~s);
+
+  // Keep both zero candidates independent of cin across the ALU boundary; the nibble
+  // selects only after its inter-slice carry arrives. This is a binary arithmetic identity,
+  // not preservation of the old result reduction's arbitrary X/Z propagation.
+  assign c_zero[0] = 1'b0;
+  assign c_zero[1] = g[0];
+  assign c_zero[2] = g[1] | (p[1] & g[0]);
+  assign c_zero[3] = g[2] | (p[2] & g[1]) | (p[2] & p[1] & g[0]);
+  assign arithmetic_zero0 = ((p ^ c_zero) == 4'b0000);
+  // R + S_eff + 1 wraps to zero exactly when S_eff is the complement of R.
+  assign arithmetic_zero1 = &p;
+  assign logic_zero = (f_logic == 4'b0000);
+  // Bit 0 assumes cin=0, bit 1 assumes cin=1; logic operations ignore carry.
+  assign zero_by_cin = fn[2] ? {2{logic_zero}} : {arithmetic_zero1, arithmetic_zero0};
 
   // fn 0..3 are the adder operations; fn 4..7 are logic operations.
   assign f = fn[2] ? f_logic : f_arith;

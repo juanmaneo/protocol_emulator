@@ -6,10 +6,27 @@ has a separate proof scope. Follow the [coding rules](../../coding_rules/README.
 
 ## Prefix-output ALU
 
-The current ALU exports `(f, group_g, group_p)`, not `(f, cout)`.
-`tb_alu_prefix.sv` checks all **4,096** function/operand/carry combinations against both
-production RTL and independent arithmetic/logic expectations. It also reconstructs the carry
-as `group_g | (group_p & cin)`. The Spade tuple is packed as `{f, group_g, group_p}`.
+The current ALU exports `(f, group_g, group_p, zero_by_cin)`, not `(f, cout)`.
+`zero_by_cin[0]` predicts a zero result with carry-in 0; bit 1 predicts carry-in 1.
+Both bits are independent of actual `cin`, and logic operations return the same zero
+predicate in both bits. `pe_nibble` selects the pair with its actual `carry_in`, without
+changing result data, prefix terms, state or latency. The pair reuses the ALU's operand
+propagate/generate terms and keeps precomputation on the ALU side of that module boundary.
+Mapping must still verify carry-independent candidate cones and the final selector under
+`deferred_flatten`; this interface alone is not evidence of a timing gain.
+
+`tb_alu_prefix.sv` checks all **4,096 binary** function/operand/carry combinations against
+independent arithmetic/logic expectations, checking native RTL even without Spade. Each
+combination checks `f`, both prefix terms, **both** zero candidates (not only the selected
+one), selected zero, and carry reconstructed as `group_g | (group_p & cin)`. The Spade tuple
+is eight packed bits: `{f[3:0], group_g, group_p, zero_by_cin[1:0]}`. Thus `f` occupies
+bits 7:4, group generate/propagate bits 3/2, and the candidates bits 1:0.
+
+This preserves the **binary** zero function, not arbitrary legacy four-state truth.
+For example, ADD with `r=0`, `s=1`, `cin=X` gives old `f=00XX` and zero `X`, whereas both
+precomputed zero candidates are 0 and their selection gives 0. No old X/Z-propagation
+equivalence is claimed. Alternate HDL must match the new canonical behavior within its
+stated validation scope; the binary exhaustive bench does not establish X/Z equivalence.
 
 With Spade 0.21, Icarus, Rust and OCaml/Dune installed, the public runner regenerates the
 ALU and executes this bench:
@@ -34,10 +51,25 @@ iverilog -g2012 -s tb_alu_prefix -o target/spade-prefix/alu.vvp \
 vvp target/spade-prefix/alu.vvp
 ```
 
-The run must exit zero, print standalone `PASS`, and contain no warnings/errors. The checked-in
-Spade source was regenerated from production RTL, not hand-edited. To regenerate it again,
-build the [transpiler](../../ocaml/transpiler/README.md) and pass `pe_pkg.sv` and
-`pe_alu_slice.sv` to its `spade` command.
+The run must exit zero, print standalone `PASS`, and contain no warnings/errors. Generate
+Spade from production RTL, never by hand-editing its output: build the
+[transpiler](../../ocaml/transpiler/README.md) and pass `pe_pkg.sv` and `pe_alu_slice.sv`
+to its `spade` command. Regenerate after an ALU API change before using the Spade runner.
+
+For a bounded native-only check before regeneration, reuse the renamed native source above:
+
+```sh
+iverilog -g2012 -Wall -c systemverilog/tools/timescale.f -s tb_alu_prefix \
+  -Ptb_alu_prefix.CHECK_SPADE=0 -o target/spade-prefix/native.vvp \
+  systemverilog/rtl/pe_pkg.sv target/spade-prefix/pe_alu_slice_original.sv \
+  spade/test/tb_alu_prefix.sv
+vvp -N target/spade-prefix/native.vvp
+```
+
+`CHECK_SPADE` defaults to 1. Setting it to 0 removes only the generated-Spade instance
+and its checks; every native independent expectation, both candidates, selected zero and
+carry check remains active. It does not report a Spade pass. A scratch mutation that flips
+either zero-candidate bit must fail the independent native candidate assertion.
 
 `tb_alu.sv` is a symlink into `systemverilog/testbench/spade/`. That shared entrypoint now
 instantiates `tb_alu_prefix.sv`, so the public runner exercises the same exhaustive checks

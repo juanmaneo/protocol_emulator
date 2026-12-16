@@ -66,6 +66,7 @@ module pe_nibble #(
   logic [3:0]                       alu_r;
   logic [3:0]                       alu_s;
   logic [3:0]                       alu_f;
+  logic [1:0]                       alu_zero_by_cin;
   logic [3:0]                       wb_val;
 
   // Shifted copies of the results, as whole vectors for the write-back and Q selects.
@@ -132,12 +133,14 @@ module pe_nibble #(
       .r   (alu_r),
       .s   (alu_s),
       .cin (carry_in),
-      .f       (alu_f),
-      .group_g (carry_group_g),
-      .group_p (carry_group_p)
+      .f           (alu_f),
+      .group_g     (carry_group_g),
+      .group_p     (carry_group_p),
+      .zero_by_cin (alu_zero_by_cin)
   );
 
-  assign result_zero = (alu_f == '0);
+  // Carry arrives after the ALU has evaluated both zero candidates.
+  assign result_zero = carry_in ? alu_zero_by_cin[1] : alu_zero_by_cin[0];
   assign shl_out_f = alu_f[3];
   assign shl_out_q = q[3];
   assign shr_out_f = alu_f[0];

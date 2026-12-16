@@ -5,13 +5,14 @@
 //
 // The carry is written from generate and propagate terms of the operands, not as `r + s + cin`.
 module pe_alu_slice (
-    fn     : input  logic<(2 + 1)>,
-    r      : input  logic<(3 + 1)>,
-    s      : input  logic<(3 + 1)>,
-    cin    : input  logic         ,
-    f      : output logic<(3 + 1)>,
-    group_g: output logic         ,
-    group_p: output logic         ,
+    fn         : input  logic<(2 + 1)>,
+    r          : input  logic<(3 + 1)>,
+    s          : input  logic<(3 + 1)>,
+    cin        : input  logic         ,
+    f          : output logic<(3 + 1)>,
+    group_g    : output logic         ,
+    group_p    : output logic         ,
+    zero_by_cin: output logic<(1 + 1)>,
 ) {
     var continuous_f: tri logic<(3 + 1)>;
     assign f = continuous_f;
@@ -19,12 +20,18 @@ module pe_alu_slice (
     assign group_g = continuous_group_g;
     var continuous_group_p: tri logic;
     assign group_p = continuous_group_p;
-    var s_inv  : tri logic<(3 + 1)>;
-    var g      : tri logic<(3 + 1)>;
-    var p      : tri logic<(3 + 1)>;
-    var c      : tri logic<(3 + 1)>;
-    var f_arith: tri logic<(3 + 1)>;
-    var f_logic: tri logic<(3 + 1)>;
+    var continuous_zero_by_cin: tri logic<(1 + 1)>;
+    assign zero_by_cin = continuous_zero_by_cin;
+    var s_inv           : tri logic<(3 + 1)>;
+    var g               : tri logic<(3 + 1)>;
+    var p               : tri logic<(3 + 1)>;
+    var c               : tri logic<(3 + 1)>;
+    var f_arith         : tri logic<(3 + 1)>;
+    var f_logic         : tri logic<(3 + 1)>;
+    var c_zero          : tri logic<(3 + 1)>;
+    var arithmetic_zero0: tri logic         ;
+    var arithmetic_zero1: tri logic         ;
+    var logic_zero      : tri logic         ;
     // Subtraction is R + ~S + carry_in: fn 2 (SUB) and 3 (SBC).
     assign s_inv = (s ^ {(fn[1] & ~fn[2]) repeat 4});
     assign g     = (r & s_inv);
@@ -44,6 +51,19 @@ module pe_alu_slice (
     :
         (if (fn == pe_pkg::ALU_OR) ? (r | s) : (if (fn == pe_pkg::ALU_XOR) ? (r ^ s) : (r & ~s)))
     );
+    // Keep both zero candidates independent of cin across the ALU boundary; the nibble
+    // selects only after its inter-slice carry arrives. This is a binary arithmetic identity,
+    // not preservation of the old result reduction's arbitrary X/Z propagation.
+    assign c_zero[0]        = 1'b0;
+    assign c_zero[1]        = g[0];
+    assign c_zero[2]        = (g[1] | (p[1] & g[0]));
+    assign c_zero[3]        = ((g[2] | (p[2] & g[1])) | ((p[2] & p[1]) & g[0]));
+    assign arithmetic_zero0 = ((p ^ c_zero) == 4'b0000);
+    // R + S_eff + 1 wraps to zero exactly when S_eff is the complement of R.
+    assign arithmetic_zero1 = &p;
+    assign logic_zero       = (f_logic == 4'b0000);
+    // Bit 0 assumes cin=0, bit 1 assumes cin=1; logic operations ignore carry.
+    assign continuous_zero_by_cin = (if fn[2] ? {logic_zero repeat 2} : {arithmetic_zero1, arithmetic_zero0});
     // fn 0..3 are the adder operations; fn 4..7 are logic operations.
     assign continuous_f = (if fn[2] ? f_logic : f_arith);
 }
