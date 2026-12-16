@@ -48,9 +48,8 @@ then ends actual detailed routing at **DRC0 / five Metal3 antenna violations**.
 The detailed reports show diode diffusion protection only becomes available
 at Metal4 on those gates; merely adding more diodes does not ensure earlier
 Metal3 protection. Native Metal3 jumpers require Metal5, above the unchanged
-Metal4 signal ceiling. The next physical capability must provide real
-victim-to-diode lower-metal connectivity or reduce the exposed Metal3 area,
-not widen rules/layers or reset origins.
+Metal4 signal ceiling. This motivates actual lower-metal diffusion connectivity
+or reduced exposed Metal3 area, not wider rules/layers or reset origins.
 
 These attempts start from separately audited extracted-RC native ECO
 candidates. Diagnostic fresh route0 extraction improves slow setup from
@@ -66,7 +65,23 @@ as the carry/zero path. Neither provisional optimizer slack nor diagnostic
 extracted timing/DRC0 is integrated signoff. No new process-lifetime, ECO,
 jumper or PDN capability is promoted. BL's passing precheck artifacts remain
 intact; fresh fill/signoff/precheck for these newer candidates is blocked by
-the real detailed-antenna gate. All own physical containers have exited.
+the real detailed-antenna gate.
+
+CK's explicit `lower_metal.tcl` prototype now proves actual **Metal3 diffusion
+protection on all five original offenders**, with unchanged cells, origins and
+non-selected global guides. Full fresh DRT is **DRC0 / six different antenna
+violations**, including one on Metal2; there is still no accepted outer route.
+Its independent history/ownership/capacity/row/PG audit passes. Actual fresh
+three-corner extraction gives slow setup **−0.801379 ns / five violations**,
+SRAM DIN7 slew **0.598861 > 0.595200 ns**, SRAM DOUT11 capacitance
+**0.068925 > 0.064000 pF**, and unchanged clock-leaf fanout9 > 8. These are
+unfilled diagnostic results, not integrated closure or a new precheck pass.
+A separate native sizing probe performs six upsizes/nine pin swaps, upsizes the
+SRAM driver and splits the clock leaf to eight/two actual loads without deleting
+its diode. Independent history/ownership/placement/PG checks pass; it remains
+unrouted and requires new extracted timing/hold validation. No default sizing
+policy is changed. All CK native containers have exited.
+See the lower-metal API section below and CK in [RESULTS.md](RESULTS.md).
 
 The retained opt-in reservation capability passes native lifecycle and strict
 production-factory CTS/post-CTS replay. The 2,751 hold buffers consume
@@ -197,6 +212,35 @@ placement/outlines/VPWR/VGND checks. Derived `VDD_NET`/`GND_NET` aliases must no
 be assumed to survive between tool processes or replaced with hardcoded nets.
 Moving a diode can change antenna results;
 the real downstream antenna check and all final signoff checks remain enabled.
+
+### Explicit lower-metal guide prototype
+
+`lower_metal.tcl` provides `physical_lower::prepare <exact-net-list> <output>`
+for a **fresh native process** with the existing staged physical API and a
+fully routed frozen input. This is an explicit experimental API, not a default
+flow option or a signoff bypass. It uses native selected-net global routing on
+M2–M3 while retaining the global M4 ceiling, cells and power wiring. Existing
+native diodes are checked, but a net is not assumed to contain a diode: driver
+diffusion may be its only protection.
+
+The helper prevalidates the entire exact signal-net selection, refuses existing
+output evidence, and writes `.before` and `.raw` guide evidence. Lowering the
+native GRT ceiling changes its GCell pitch in this PDK. The final guide therefore
+uses the **original database's actual GCell grid**, subdividing M1 pin-access
+hints into individual original GCells. Both raw and final guide audits require
+an unchanged net census and unchanged non-selected guides; selected guides may
+use only M1 pin access and M2/M3 routing. Router commands and the M4 runtime
+ceiling are restored even when guide generation fails.
+
+Reload the frozen routed input in a separate process before consuming these
+guides. The pinned detailed router refuses a partially routed database, so a
+fresh full ordinary-wire route is still required; PG remains untouched. A
+lower-metal guide is a hint, **not proof of lower-metal connectivity**. Actual
+native antenna0, routing DRC0, original-origin/ownership/capacity/native legality,
+fresh VPWR/VGND, and subsequent filled extracted signoff and submission precheck
+remain mandatory. Never promote the guide-generation state or reuse inherited
+parasitics after routing or resizing. See [RESULTS.md](RESULTS.md) for native
+attempts and their exact acceptance boundaries.
 
 ### Opt-in pre-CTS/ECO row-site reservation
 

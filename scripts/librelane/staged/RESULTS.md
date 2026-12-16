@@ -1,5 +1,201 @@
 # Physical audit — 2026-12-15
 
+## Latest CK evidence — actual lower-metal protection, not integrated signoff
+
+**No accepted outer detailed route, filled signoff or fresh submission precheck.**
+CK adds a tested, explicit lower-metal guide capability and demonstrates actual
+Metal3 diffusion protection on all five CI offenders. The fresh native detailed
+route completes at DRC0 but has **six different antenna offenders**, so it is not
+promoted. BL's historical real precheck remains 10/10 applicable checks on its
+separate experimental submission; it does not qualify CK or the production flow.
+
+All CK artifacts are under `target/physical-audit/current-host-ck-20261215/`.
+`source/` freezes the incoming source before changes; `candidate-v3/` freezes the
+retained implementation and tests. Actual routing uses the immutable CA config,
+its exact canonical-source manifest and CI's frozen routed ODB. It never reads
+concurrently edited root RTL. No canonical RTL, tool/PDK pins, default physical
+configuration, 10.4 ns clock, fixed 1724.16 × 710.64 µm die, U topology, eight
+nibbles, one SRAM, 500/100 µm first-origin bounds or 85% capacity guard is changed.
+The experimental PDN, reservations and regional rebudget remain target-only.
+
+### Retained explicit capability and native proof
+
+`lower_metal.tcl` exposes `physical_lower::prepare <exact-net-list> <output>`.
+It prevalidates exact ordinary signal nets, rejects ambiguous/pattern-expanded
+selections and existing output evidence, and checks existing native diodes without
+inventing a requirement that every selected net contain one. Native selected-net
+GRT creates M2–M3 guides while non-selected guides and all cells remain unchanged.
+`.before` and `.raw` preserve the native evidence. Because this PDK changes GRT's
+pitch from 7.2 µm at M4 to 6.3 µm at M3, the final guide is snapped to the original
+native GCell grid; M1 pin-access rectangles are split into individual original
+GCells. Router commands and the M4 runtime ceiling are restored on success/failure.
+This API is **not enabled by default** and is not an antenna waiver.
+
+`result/native-capability.json` and `result/capability-v3.log` prove the retained
+helper actually executes in the pinned native tool: exactly five selected nets,
+24,910 total guides, all non-selected guides unchanged and all **25,014 cell
+coordinates unchanged**. Original-reference maximum motion remains
+**30.24/30.24 µm**; fresh VPWR and VGND checks pass. Guide generation itself is not
+a routed result and its inherited timing/antenna metrics are not authoritative.
+
+`lower-grid-route.py` reloads the frozen CI ODB in a fresh process, rips up ordinary
+wires only, reads the validated guide file and performs full native DRT under the
+unchanged M4 ceiling. Native DRT cannot consume a partly routed database; selected
+wire ripup alone is insufficient. The final native DRC iteration sequence is
+16,175 → 11,002 → 10,442 → 1,348 → 128 → 28 → 6 → 6 → 2 → 2 → 2 → **0**.
+There is no new diode insertion or cell movement in this route.
+
+Fresh verbose `check_antennas` reports in `runs/final-native-check/net*.rpt`
+show **Metal3 diffusion-adjusted required ratios**, rather than CI's unprotected
+200 limit. This is actual routed connectivity evidence, not an inference from
+guide geometry or simply from omission in a violation list:
+
+| Original net | CI failing M3 ratio / limit | CK maximum M3 cumulative ratio | CK native M3 required ratio |
+| --- | ---: | ---: | ---: |
+| `net71` | 265.38 / 200 | 266.63 | 14,136 |
+| `net647` | 205.00 / 200 | 99.73 | 14,136 |
+| `net757` | 231.32 / 200 | 227.72 | 28,272 |
+| `net3237` | 207.05 / 200 | 199.35 | 56,544 |
+| `net6072` | 321.56 / 200 | 486.49 | 120,924 |
+
+`net71` has no native antenna diode; connected driver diffusion can provide the
+protection. No rule value, gate area, geometry or checker is patched.
+
+### Exact remaining antenna and extracted timing blockers
+
+Both `runs/lower-grid-route/lower-antenna.rpt` and a fresh independent
+`runs/final-native-check/antenna.rpt` report these six violations, all with the
+unchanged limit 200:
+
+| Net | Victim | Layer | Ratio |
+| --- | --- | --- | ---: |
+| nibble6 `op_m[3]` | `wire72/A` | M3 | 258.68 |
+| nibble6 `reg_view[25]` | `hold5918/A` | **M2** | 244.18 |
+| `net72` | `brick.cpu.u_core._1093_/A` | M3 | 217.30 |
+| `net95` | `brick.cpu.u_core._1071_/A` | M3 | 225.70 |
+| `net305` | nibble0 `_0898_/A1` | M3 | 202.38 |
+| `net6168` | nibble2 `_0612_/B2` | M3 | 227.65 |
+
+A full reroute can change unrelated detailed wires despite preserving their
+global guides. Repeating the same ripup loop is not closure. In particular the
+M2 victim needs diffusion connected at M2 or an actual split of its exposed wire;
+merely moving a guide to M3 cannot prove protection at M2.
+
+`result/independent-lower-route.json` records an exit0 independent native audit:
+all insertion histories, first origins, ownership, capacity, placement, exact
+210 original rows/eight obstacles, lower-PDN geometry and both fresh grids pass.
+Its `INDEPENDENT_ACCEPTED_VIEW_PASS` marker names a physical audit, **not outer
+route acceptance**. Maximum original-reference motion is still 30.24/30.24 µm.
+The audit uses BI's independent checker, not the production acceptance method.
+
+`result/lower-route-extraction.json` contains actual native RCX and three-corner
+STA on this exact **unfilled/unaccepted** route. The slow result is
+**−0.801378542 ns**, five setup violations, TNS **−1.291651267 ns**; two are
+register-to-register. Fast worst hold is **+0.052352735 ns**, with no negative
+hold slack in any corner. The failing paths are `_1253_/Q` (`dly_n[3]`) to
+`_1204_/D` (−0.801379 ns), the same start to nibble7 `_1212_/D` (−0.020189 ns),
+and `ui_in[7]` to `uo_out[5,2,7]` (−0.227944/−0.154270/−0.087869 ns).
+The main internal path still traverses nibble5 carry logic and nibble7 zero logic.
+
+Slow SRAM `A_DIN[7]` slew is **0.598861 > 0.595200 ns**. SRAM `A_DOUT[11]`
+capacitance is **0.068925 > 0.064000 pF** (one cap violation in every corner).
+Clock leaf37 retains **fanout9 > 8**; its ninth load is a real native diode, not
+a removable reporting artifact. Exact reports are under
+`runs/final-native-check/2-OpenROAD.STAPostPNR/`. Inherited route metrics (including
+the old antenna17 count) are not substituted for fresh antenna6 or fresh STA.
+There is no filled Magic/KLayout/LVS or new precheck claim for CK.
+
+### Separate bounded native sizing diagnostic
+
+This probe starts from CI's exact extracted ODB/SPEF, **not CK's lower-guide
+route**. Its results cannot be combined with CK's antenna results as closure.
+The first attempt upsizes the SRAM driver before native setup optimization and
+fails `EST-0104` (inconsistent estimator state). `native-sizing-ordered.py` instead
+enables incremental GRT estimates, loads the matching immutable SPEF for all
+three corners, runs native setup repair first, and only then performs the direct
+replacement and clock-branch insertion. It rebuilds all routing estimates before
+reporting the changed design. The corrected native step exits **0**.
+
+The bounded setup command uses `-setup_margin 0.5 -repair_tns 100 -max_passes 100
+-max_iterations 15`, with cloning, removal, downsizing, buffering and last-gasp
+operations skipped. The 0.5 ns value is an internal optimization target, not a
+relaxed timing constraint. Native repair performs **six upsizes and nine pin
+swaps**; it warns `RSZ-0062` and ends with provisional optimizer WNS **−0.136 ns**.
+The direct SRAM DIN7-driver replacement is `wire6027` → `sg13cmos5l_buf_4`.
+Native `insert_buffer` creates actual `clkbuf_eco_fanout6613` /
+`clknet_eco_fanout6613` (the tool appends its index to the requested stems), moving
+only bank7 storage `_630_/CLK` and `_663_/CLK` to a new `sg13cmos5l_buf_8` branch.
+The native diode is retained. There are **25,015 cells**, one more than CI.
+
+Each change retains all old first origins and records a new origin only at first
+native observation. Both same-origin legalizers complete; initial negotiation
+leaves one unresolved cell, then the required diamond finishing pass resolves
+it. Final native placement, ownership/capacity/outlines and both fresh grids
+pass, with maximum original-reference motion **30.24/30.24 µm**. Rebuilt GRT has
+zero congestion and reports estimated slow setup approximately **+0.68 ns** and
+no electrical violators. Those are **GRT estimates, not fresh extracted timing**;
+the negative optimizer result and positive rebuilt estimate are deliberately
+not substituted for routed signoff. The emitted diagnostic state drops stale
+SPEF/SDF/LIB. No reroute, final hold validation, filled signoff or precheck has
+been run on the resized branch; no sizing policy is promoted to the default.
+
+`result/independent-sizing-exact.json` records the final independent native audit
+exit0: all 25,014 old first origins are retained, the sole new buffer has its
+first native origin, 25,015 cells pass independent ownership/capacity/placement,
+all 210 rows/eight obstacles and both grids pass. Actual native input-load
+counts are **8 on the original leaf and 2 on the new branch**, with `ANTENNA_34`
+still connected. The exact SRAM-driver and clock-buffer masters are checked.
+Two earlier audit adapters remain as failures: one assumed unsuffixed native
+names, the other substituted an `INPUT` placeholder inside a direction test.
+The final adapter scopes substitution to braced placeholders and checks the
+actual suffixed names; no physical predicate or native result is waived.
+
+### Validation, reproducibility and acceptance boundary
+
+The pinned image remains
+`ghcr.io/librelane/librelane@sha256:84a34324e875d3ded7d0009a0e60b81fc50cf1bfa471b37aee256f47fac530aa`.
+Every CK native task is detached and finite, network-disabled, limited to **two
+CPUs / 6 GiB RAM / 6 GiB memory+swap / 512 pids**, with only its target output
+directories writable. Tasks run sequentially, without an overarching timeout;
+launch receipts retain exact argv, frozen source manifests and container exits.
+All CK containers have exited; the final extraction/sizing sequence and final
+independent sizing audit exit0, with no OOM. No failed experiment or prior result is deleted or overwritten.
+
+`final-validation/commands.json` records seven successful commands: compilation,
+**165 staged tests (13 optional skips)**, **62 physical-config tests**, Ruff
+format/lint, strict mypy with explicit package bases, and scoped whitespace
+checking. `postdoc-validation/commands.json` repeats the same seven checks after
+local documentation updates and verifies all retained source hashes. The ten new lower-metal tests cover exact selection, rejection before
+mutation, preserved non-target guides, native-grid pin access, native-command
+restoration and unchanged layer ceiling. These unit tests do not replace the
+actual native capability, routing, antenna, extraction and independent audits.
+Retained implementation hashes, also matched against frozen `candidate-v3/`:
+
+- `lower_metal.tcl`: `d4bb02c76ae3e31e658aa9daa0acdbe126883ab764687445676bade065806e1c`
+- `test_lower_metal.py`: `62ad343f45e0da53d6ab3046fd9f2c801f81f275acc6854fab23d1254142528a`
+
+Key artifact paths relative to the CK root:
+
+- `result/native-capability.json`, `runs/native-capability-v3/lower.guide` and
+  its `.before` / `.raw` counterparts: retained helper proof.
+- `result/lower-grid-route-state.json`, `runs/lower-grid-route/lower.drc` and
+  `lower-antenna.rpt`: completed **internal diagnostic** route, not acceptance.
+- `result/independent-lower-route.json`, `runs/final-native-check/`: independent
+  physical checks, fresh per-net antenna reports, actual RCX and three-corner STA.
+- `result/native-sizing-ordered-state.json`, `runs/native-sizing-ordered/`:
+  separate unrouted sizing diagnostic, complete history and native reports.
+- `result/independent-sizing-exact.json`, `runs/independent-sizing-exact/`:
+  independent sizing origin/ownership/placement/PG/fanout proof.
+- `result/final-sequence.json`: extraction and corrected sizing task exits.
+- `final-evidence.json`: immutable-input verification, retained hashes, container
+  limits/exits, explicit fresh-STA metrics and **no integrated signoff claim**.
+
+The next integrated attempt needs an actual M2 solution for `hold5918/A`, closure
+of the other five new antenna victims, then one combined physically legal route
+and fresh extracted setup/hold/slew/cap/fanout checks before fill and precheck.
+There is not yet evidence that an RTL change is necessary; no exact-equivalent
+RTL change is requested by this workstream.
+
 ## Latest BN–CJ evidence — strict electrical guards and native repair integration
 
 **There is still no integrated signoff pass.** The immutable BL real submission
