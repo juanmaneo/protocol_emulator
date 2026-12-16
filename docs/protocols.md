@@ -179,6 +179,15 @@ runtime-variable transmission at a nominal **96 MHz**, not target-side CRC gener
 USB response-turnaround assurance or physical timing closure. External hardware still
 controls output enable and bus ownership; the firmware drives J while idle.
 
+The separate [`usb_fs_stream_tx`](../examples/usb_fs_stream_tx.md) experiment uses 52 instructions
+and 12 SRAM bytes to stream DATA0/DATA1 payloads through 1023 bytes, with host-side CRC, stuffing
+and NRZI generation. `FullSpeedTxStream` feeds an eight-slot live-refill window through the Rust
+Brick's real shared arbiter. **Every memory access must take exactly five EX clocks**, as on the
+scheduled, uncached Rust Brick. This is not production-RTL support: contention stretches slots,
+late refill replays stale data, and there is no safe underrun detection. Outputs 2–7 expose
+lookahead data. The conformance runners require its dedicated model suite rather than claiming
+cached RTL equivalence.
+
 Separately, `usb::firmware::compile_full_speed_handshake_receiver` generates a 64-word, one-shot CPU capture program for runtime-selected ACK, NAK or STALL waveforms. It waits for idle D+ and then K/D−, captures 19 bit slots eight clocks apart into data-memory words 0–18, sets word 19 from zero to one on completion, and parks without rearming. The packet must arrive after arming. **The timing requires single-cycle stores, as in `Cpu` with `IdealMemory`; memory stalls invalidate it.** The program emits no OUT instructions, so external hardware must disable the output driver. `decode_full_speed_capture` validates the captured D+/D− bytes in software, rejects SE1 and ignores unrelated upper pin bits. That decoder can also process larger externally acquired token/DATA captures within the Full-Speed DATA limit, but the CPU program captures handshakes only. On the actual stalling `Brick`, its samples are twelve clocks apart even without contention, not eight. There is no timeout, general CPU token/DATA receiver or automatic response.
 
 The newer [`usb_fs_capture.asm`](../examples/usb_fs_capture.md) is a **63-word, 32-bit CPU**
@@ -231,10 +240,11 @@ handshakes for a downstream Gen1x1 port, with independent **12/12/2 ms** timers,
 timestamps, timeout history, Disable/Warm Reset exits and continuing receive coding state. Successful
 handshakes reach a modeled U0 exit; U0 initialization remains external. It assumes prior receiver
 detection, LFPS, equalization and symbol lock. Reset/Loopback peer controls require external policy;
-Disable/Warm Reset remain available while that policy is pending. Coding errors halt the attempt
-until external reacquisition. Deadline-first ordering is an explicit model convention, not a claim
-of normative event priority. Forty public-API tests cover timing, transitions and coding-state
-handoff. This is not a complete LTSSM, link controller or PHY.
+Disable/Warm Reset remain available while that policy is pending. Coding errors enter explicit
+recovery states in Active, Configuration and Idle; external reacquisition supplies replacement
+coding state without restarting the phase deadline. Deadline-first ordering is an explicit model
+convention, not a claim of normative event priority. Public-API tests cover recovery, timing,
+transitions and coding-state handoff. This is not a complete LTSSM, link controller or PHY.
 
 `usb::superspeed::framing::Gen1Framing` encodes and recognizes Gen1x1 HPSTART, DPPSTART, DPPEND, DPPABORT and LCSTART (USB 3.2 Revision 1.1 Tables 6-2, 7-9 and 7-10). Each canonical layout has three identical framing K-symbols followed by EPF. Recognition requires exactly four aligned, decoded/descrambled symbols and tolerates one arbitrary symbol substitution; it does not find stream boundaries.
 
@@ -244,25 +254,36 @@ handoff. This is not a complete LTSSM, link controller or PHY.
 
 The Gen 2 module implements 128b/132b data-block encoding/decoding, 128-bit training/SYNC/SDS control-block scrambling modes, and raw 192-bit SKP control-block framing. Gen 2 SKP payload fields are not validated; Gen 2 ordered-set sequencing, SKP insertion policy, link training and its link state machine are not implemented. The Gen 4 module can encode and decode one 480-symbol data block: it adds 24 RS(504,480) parity symbols, converts symbols between 11-bit binary and seven-trit forms, and corrects up to 12 symbol errors. A software marker carries data/control identity. Ordered-set placement, transmitter distribution, physical ternary signaling and the Gen 4 link state machine are not implemented. These software primitives do not run at USB4 line rate on the 96 MHz CPU.
 
-`usb::usb4` implements a bounded **host-side routing/header model** for one router: at most 63
-non-control adapters, per-ingress HopID allocation, enabled/disabled entries, HopID rewrite, and
-transport-header HEC generation/single-bit correction. Thirty-four public-API tests include
-independent Appendix A vectors and all 32 single-bit header errors. The caller supplies adapter
-capabilities, connectivity and effective ingress selection. Disabling/releasing an entry changes a
-software snapshot; it does not drain hardware packets or establish a safe reuse delay. Payload
-transport, credits, topology discovery/configuration, control/link-management routing,
-USB3/PCIe/DisplayPort tunnels, complete links and PHY operation are not implemented. This model
-is neither an integrated USB4 controller nor an on-CPU line-rate implementation.
+`usb::usb4` implements bounded **host-side routing and payload transport** for one router: at most
+63 non-control adapters, per-ingress HopID allocation, enabled/disabled entries, HopID rewrite,
+and transport-header HEC generation/single-bit correction. Routing tests include independent
+Appendix A vectors and all 32 single-bit header errors. `TunneledPacket` and `PacketReceiver`
+assemble 1–256 unpadded bytes with length/abort checks; the lower link must supply the integrity
+verdict, delimiters, padding and wire byte order. No payload CRC is computed by these APIs.
+
+`Usb4Transport` owns bounded FIFO queues and caller-configured receiver-slot credits. Dispatch
+returns an instance-specific receipt; returning it releases the receiver slot. Disabling a path
+rejects new traffic while admitted packets drain; release requires no queued or outstanding
+packets. Cancellation handles queued packets only. These are host ownership and backpressure
+contracts, not USB4 on-wire credit encoding or a hardware-safe reuse delay. Topology discovery,
+control/link-management routing, USB3/PCIe/DisplayPort tunnels, complete links and PHY operation
+remain unimplemented. This model is neither an integrated USB4 controller nor an on-CPU
+line-rate implementation.
 
 ## Standalone ULPI transport
 
 The [FS/LS ULPI frontend](usb_ulpi.md) transports caller-supplied packets to an external PHY and
-reports raw receive bytes and errors. Its optional `usb_ulpi_fs_packet_buffer` holds two complete
-packets per direction, stages TX before launch, and provides backpressured ordered completion and
-RX records with sticky overflow reporting. Both sides share the same **60 MHz clock domain**;
-there is no CDC. Capacities 1, 2, 3, 5 and 128 are checked on RTL, synthesized netlists and generated
-Veryl. Neither block is integrated into the brick or board, configures the PHY, validates RX CRC,
-implements transactions, or establishes High-Speed operation or physical timing closure.
+reports raw receive bytes and errors. Its `usb_ulpi_fs_packet_buffer` holds two complete packets
+per direction, stages TX before launch, and provides backpressured ordered completion and RX
+records with sticky overflow reporting. These blocks share the **60 MHz PHY clock domain**.
+
+The opt-in `usb_ulpi_fs_cdc_link` adds FS/LS peripheral PHY register setup/readback and independent
+system/PHY clock domains. One-outstanding bundled-data mailboxes carry TX, RX and results;
+common synchronous reset is required. RTL, netlists and generated Veryl are compared, including
+backpressure, timeout/write stability and immediate receive traffic after configuration. Explicit
+CDC intent in the source preserves independent generated clock domains; it is not physical CDC
+signoff. None of these blocks is integrated into the brick or board, validates RX CRC, implements
+USB transactions, or establishes High-Speed operation or physical timing closure.
 
 ## QDF/1 depth feed
 
@@ -275,12 +296,14 @@ host: loader header `30` reallocates five debug pins for preload while the CPU i
 refill while it runs; `31` restores PC observation. It uses the common CPU clock, not an independent
 SPI clock. Pin-only tests load all three vectors and stream a **512-byte** packet through the real
 SRAM and arbiter without memory backdoors. Refills stretch SCK low, so neither mode claims fixed
-1 MHz operation or a heartbeat/refresh scheduler.
+1 MHz operation. The Rust host `Publisher` separately supplies monotonic one-second idle
+heartbeats and five-second per-instrument refreshes; it does not run inside the serializer.
 
 No CPU/ISA or nested-topology change is needed for these examples. The optional host is a wrapper/
 arbiter integration change, not extra memory: the brick still has 128 bytes of SRAM. The external
-producer supplies complete packet encoding/CRC, scheduling and refill; these programs do not hold
-transactional books or a full 512-byte packet locally. See the guide for host ownership/reset rules,
+producer supplies packet encoding/CRC, scheduling and refill. The implemented host publisher
+stores full books and packetizes refreshes, but these CPU programs do not hold transactional
+books or a full 512-byte packet locally. See the guide for host ownership/reset rules,
 the raw `.mem` versus serializer-image distinction and autonomous storage limits.
 
 ## Full brick

@@ -38,7 +38,7 @@ hardware descriptions are checked against the SystemVerilog reference.
 | Transaction-level model | SystemC (C++23) | Model and testbench; full-brick topology |
 | RTL (reference) | SystemVerilog | The hardware the Tiny Tapeout top wires together |
 | Generated RTL | Veryl | Generated from the SystemVerilog; matches it cycle by cycle in simulation |
-| Generated RTL | Spade | ALU, full nibble and instruction-memory hierarchy co-simulated against SystemVerilog; not a full CPU/brick |
+| Generated RTL | Spade | CPU, nibble and memory hierarchy co-simulated against SystemVerilog; full brick not yet supported |
 | Hardware model | Hardcaml (OCaml) | Full-brick model checked against directed and seeded RTL traces |
 
 All the software models and the SystemVerilog core implement the [instruction set](docs/isa.md)
@@ -61,10 +61,12 @@ The memory runner regenerates `spade/src/br_sram.spade` and
 SystemVerilog, not the generated files. It needs Spade 0.21, Icarus Verilog and OCaml/Dune. To
 use a local compiler, set `SPADE` to its path. Details are in [spade/test/README.md](spade/test/README.md).
 
-`python3 spade/test/check_canonical.py --help` describes the additional full-nibble and eight-bank
-instruction-memory co-simulation. Spade is not a full translation of the CPU or brick, and these
-checks do not establish general equivalence for unknown (X/Z) controls or addresses. The
-[OCaml transpiler](ocaml/transpiler/README.md) generates the Spade and Veryl sources from a bounded
+`python3 spade/test/check_canonical.py --help` describes the full-nibble and eight-bank
+instruction-memory co-simulation. `python3 spade/test/check_cpu.py --help` describes the CPU
+checks at 2, 3 and 8 nibbles, including memory backpressure and independent arithmetic programs.
+Spade does not yet translate the full brick, and these checks do not establish general equivalence
+for unknown (X/Z) controls or addresses. The [OCaml transpiler](ocaml/transpiler/README.md)
+generates the Spade and Veryl sources from a bounded
 SystemVerilog subset. See [verification](docs/verification.md#ocaml-systemverilog-transpiler).
 
 ## Competition
@@ -78,8 +80,8 @@ Checklist:
 - [x] Assembler and toolchain, with examples: UART, SPI, I2C and USB 1.1 low-speed ACK
 - [x] SystemVerilog RTL and tests
 - [x] Verification write-up
-- [ ] Tiny Tapeout CMOS5L precheck and hardening. Not yet passing: the full-brick flow has
-  not finished place and route, DRC or LVS.
+- [ ] Tiny Tapeout CMOS5L production hardening and signoff. An experimental streamout passes
+  precheck, but integrated timing, antenna and final production validation remain open.
 - [x] Public repository
 
 ## Quick start
@@ -99,7 +101,7 @@ check list is in [docs/verification.md](docs/verification.md).
 
 - [Instruction set](docs/isa.md): instructions, pipeline, trace format and assembly syntax.
 - [Protocols](docs/protocols.md): pin maps and timing for each example.
-- [QDF/1 depth feed](docs/qdf.md): three bit-banged packet examples and a reusable serializer.
+- [QDF/1 depth feed](docs/qdf.md): bit-banged examples, live-refill serializer and host publisher.
 - [Standalone FS/LS ULPI frontend](docs/usb_ulpi.md): transport interface and integration limits.
 - [Verification](docs/verification.md): every check, its gate and its command.
 - [Architecture](docs/architecture.md) and [brick model](docs/brick_model.md).
@@ -113,9 +115,9 @@ check list is in [docs/verification.md](docs/verification.md).
 
 See [docs/STATUS.md](docs/STATUS.md). In short: the software models and the SystemVerilog implement
 the single-brick topology, and the Veryl translation is checked against the SystemVerilog. Spade
-covers the ALU, full nibble, instruction-memory hierarchy and bounded packed/process constructs,
-not the CPU or brick. Rust and OCaml pass their strict coverage gates. A target-only physical
-candidate passes all 10 applicable Tiny Tapeout prechecks, but integrated timing, antenna and
+covers the CPU, nibble and memory hierarchy, but not the full brick. Rust and OCaml pass their
+strict coverage gates. A target-only physical candidate passes all 10 applicable Tiny Tapeout
+prechecks, but integrated timing, antenna and
 production-configuration signoff remain open; precheck alone is not signoff.
 
 ## AI usage
