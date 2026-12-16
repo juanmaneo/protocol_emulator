@@ -36,7 +36,7 @@ run_checked() {
     shift
     log="$out/check_$label.log"
     printf '== %s ==\n' "$label"
-    if "$@" >"$log" 2>&1; then
+    if timeout 120s "$@" >"$log" 2>&1; then
         cat "$log"
     else
         cat "$log" >&2
@@ -63,6 +63,29 @@ require_pass() {
 }
 
 run_checked runner_syntax sh -n scripts/check_multi_brick_edge.sh
+for bricks in 1 2 3; do
+    run_checked "supervisor_lint_$bricks" verilator --lint-only -Wall --timing \
+        --timescale 1ns/1ps --top-module tb_br_cascade_supervisor \
+        --Mdir "$out/verilator_supervisor_$bricks" "-GBRICKS=$bricks" \
+        systemverilog/rtl/br_cascade_supervisor.sv \
+        systemverilog/testbench/rtl/tb_br_cascade_supervisor.sv
+    run_checked "supervisor_compile_$bricks" iverilog -g2012 -Wall \
+        -c systemverilog/tools/timescale.f -s tb_br_cascade_supervisor \
+        "-Ptb_br_cascade_supervisor.BRICKS=$bricks" -o "$out/supervisor_$bricks.vvp" \
+        systemverilog/rtl/br_cascade_supervisor.sv \
+        systemverilog/testbench/rtl/tb_br_cascade_supervisor.sv
+    run_checked "supervisor_sim_$bricks" vvp -n "$out/supervisor_$bricks.vvp"
+    require_pass "$out/check_supervisor_sim_$bricks.log"
+    run_checked "supervisor_synth_$bricks" yosys -Q -T -e '.*' -p \
+        "read_verilog -sv systemverilog/rtl/br_cascade_supervisor.sv; chparam -set BRICKS $bricks br_cascade_supervisor; hierarchy -check -top br_cascade_supervisor; synth -noabc -top br_cascade_supervisor; check -assert; write_verilog -noattr $out/supervisor_$bricks.v"
+    run_checked "supervisor_netlist_compile_$bricks" iverilog -g2012 -Wall \
+        -c systemverilog/tools/timescale.f -s tb_br_cascade_supervisor -DSYNTH_NETLIST \
+        "-Ptb_br_cascade_supervisor.BRICKS=$bricks" -o "$out/supervisor_netlist_$bricks.vvp" \
+        "$out/supervisor_$bricks.v" systemverilog/testbench/rtl/tb_br_cascade_supervisor.sv
+    run_checked "supervisor_netlist_sim_$bricks" vvp -n "$out/supervisor_netlist_$bricks.vvp"
+    require_pass "$out/check_supervisor_netlist_sim_$bricks.log"
+done
+
 for lo in 0 1; do
     for hi in 0 1; do
         tag="$lo$hi"
@@ -132,4 +155,19 @@ run_checked integration_compile iverilog -g2012 -Wall -c systemverilog/tools/tim
     "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
 run_checked integration_sim timeout 120s vvp -n "$out/integration.vvp"
 require_pass "$out/check_integration_sim.log"
-printf 'PASS: multi-brick edge checks; logs and netlists in %s/\n' "$out"
+
+set -- "$@" systemverilog/rtl/br_cascade_supervisor.sv systemverilog/rtl/br_cascade_chain.sv
+for bricks in 1 2 3; do
+    run_checked "chain_lint_$bricks" verilator --lint-only -Wall --timing --timescale 1ns/1ps \
+        --top-module tb_br_cascade_chain --Mdir "$out/verilator_chain_$bricks" "-GBRICKS=$bricks" \
+        "$@" systemverilog/templates/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv \
+        systemverilog/testbench/rtl/tb_br_cascade_chain.sv
+    run_checked "chain_compile_$bricks" iverilog -g2012 -Wall -c systemverilog/tools/timescale.f \
+        -s tb_br_cascade_chain "-Ptb_br_cascade_chain.BRICKS=$bricks" \
+        -o "$out/chain_$bricks.vvp" -DFUNCTIONAL systemverilog/tools/timeunit.sv \
+        "$@" systemverilog/testbench/rtl/tb_br_cascade_chain.sv \
+        "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
+    run_checked "chain_sim_$bricks" vvp -n "$out/chain_$bricks.vvp"
+    require_pass "$out/check_chain_sim_$bricks.log"
+done
+printf 'PASS: multi-brick edge and fail-stop checks (not memory lockstep); logs and netlists in %s/\n' "$out"

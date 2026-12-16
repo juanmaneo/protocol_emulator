@@ -4,7 +4,8 @@
 `br_brick` / `pe_cpu32` cascade. It packages the existing eight signals between
 adjacent bricks into fixed-direction vectors and supplies the endpoint tie-offs.
 It is **not** a serializer, pad cell, voltage translator, isolation circuit, or
-board-qualified interface. No production wrapper instantiates it yet.
+board-qualified interface. The opt-in `br_cascade_chain` now instantiates it beside
+real bricks; no canonical CPU, brick, Tiny Tapeout or FPGA top is changed.
 
 The nested architecture is unchanged: brick -> 32-bit CPU -> four byte datapaths
 -> eight nibbles. The adapter sits beside a brick, not inside a replacement CPU.
@@ -97,8 +98,106 @@ branches require consistent condition inputs. Each brick still owns its own
 instruction memory, data SRAM, and arbiter. Different LD/ST response latencies
 or independent SRAM contention can break lockstep; this edge supplies no global
 stall, resynchronization, trap broadcast, error recovery, or clock-domain crossing.
-The directed integration tests deliberately use arithmetic/shift programs with
-idle memory clients, not a general distributed-memory execution protocol.
+The original edge integration tests use arithmetic/shift programs with idle
+memory clients. The new chain tests additionally expose unequal memory latency
+and check fail-stop detection, **not** successful general memory lockstep.
+
+## Opt-in same-clock fail-stop chain
+
+[`br_cascade_chain`](../systemverilog/rtl/br_cascade_chain.sv) instantiates
+`BRICKS` real `br_brick` modules (default 2, supported precondition `BRICKS >= 1`)
+and their edge adapters. Rank 0 is the least-significant word. One clock, one
+synchronous active-low reset, one instruction-loader port and one `pins_in` bus
+are broadcast. Each rank retains its own SRAM, arbiter, fabric and accelerator;
+its fabric configuration and external inputs remain independently accessible.
+`SRAM_HOST` is deliberately disabled so an independent host reset cannot keep a
+writer running after an abort. The arithmetic link remains exactly four wires
+in each direction, without added registers or serialization.
+
+[`br_cascade_supervisor`](../systemverilog/rtl/br_cascade_supervisor.sv) implements
+only the control that the current public API supports:
+
+- Unequal public fetch PCs or any registered CPU trap drive the **common**
+  `brick_rst_n` low. Every brick resets on the next rising edge. There is no
+  gated clock and no attempt to freeze a clock while waiting for its SRAM.
+- On that same edge the supervisor latches `fault`, `fault_desync`, the
+  `fault_trap` rank mask, and the pre-reset PC / trap-PC / trap-word vectors.
+  Both causes can be recorded together. Rank 0 occupies the low field.
+- The first snapshot is sticky and reset remains asserted until **external**
+  `rst_n` is sampled low. An internal abort does not erase the snapshot.
+  The ordinary `pc`, `pins_out`, `trap`, fabric configuration and accelerator
+  state reset; examine `fault_*`, not the now-cleared CPU trap, for diagnostics.
+- Instruction memory is still not reset. Load the complete common image while
+  held reset and release only after loading. SRAM contents also survive reset;
+  reset cancels clients, not previously committed writes.
+
+This is **abort/restart supervision, not a memory-stall coordinator**. It detects
+PC divergence after the divergent edge, cannot prove equal pipeline/EX state
+from equal fetch PCs, cannot detect every data mismatch, and cannot roll back
+stores or other side effects. A registered trap likewise becomes visible only
+after its trapping edge. A same-PC trap or memory access on another brick may
+already have side effects. Do not use this wrapper to claim precise distributed
+traps, atomic cross-brick stores, recovery, or general lockstep. A fault requires
+software/operator reinitialization, including any affected SRAM data.
+
+### Required core interface: proposal to the parent owner, not implemented
+
+Inspection at `c6b57e0` finds **no public pipeline hold** in either `pe_cpu32` or
+`br_brick`; the latter also hides the CPU memory handshake. Wiring reset is not
+a substitute. The minimal integration belongs in these currently unmodified
+files:
+
+| File | Required change |
+| --- | --- |
+| `systemverilog/rtl/protocol_emulator.sv` | Opt-in `CASCADE_SYNC` (default off), input `cascade_advance`, output `cascade_ready`, and pre-edge `cascade_trap_pending` plus its PC/word. Gate all architectural and pipeline updates, including the existing nibble `.run(!trap)` input, with the common advance. |
+| `systemverilog/rtl/pe_cpu32.sv` | Pass that parameter and the control/status ports through to the core. |
+| `systemverilog/rtl/br_brick.sv` | Expose/pass those CPU ports without stopping the SRAM client, arbiter, fabric or accelerator clocks. Keep reset cancellation for all clients. |
+
+Proposed common port spelling and widths at all three layers:
+
+```systemverilog
+parameter bit CASCADE_SYNC = 1'b0
+input  logic        cascade_advance
+output logic        cascade_ready
+output logic        cascade_trap_pending
+output logic [5:0]  cascade_trap_pc
+output logic [15:0] cascade_trap_word
+```
+
+With `CASCADE_SYNC=0`, ignore `cascade_advance` and preserve the standalone
+cycle behavior. Existing instantiations should explicitly tie advancement high
+and terminate unused status outputs to retain warning-fatal lint cleanliness;
+those core-owner call-site updates are not made here. Shared `rst_n` remains
+the abort/reset input, so no separate asynchronous stop or clock gate is needed.
+
+Required semantics (a mere `else if (!hold)` around the current core is wrong):
+
+1. `cascade_ready` must be computed independently of `cascade_advance` and mean
+   this EX instruction can complete. The coordinator uses the AND of all ranks'
+   readiness and vetoes advancement on any pending trap. WAIT/pin conditions and
+   DLY service need explicit readiness semantics, not only LD/ST readiness.
+2. While architectural state is frozen, request acceptance and memory response
+   service must continue. Track acceptance exactly once and **buffer each
+   response/data until common advancement**. The current `mem_rsp_valid` is a
+   pulse with no backpressure; freezing `mem_inflight` or ignoring that pulse
+   loses transactions or deadlocks. Do not repeat a store while held.
+3. Hold PC, IF/ID/EX/MEM/WB latches, register writes, Q, flags, output pins and
+   forwarding sources coherently. The core already controls the nibble's `run`
+   input, so no new nibble test hook is required. Local service counters may run
+   only according to the agreed WAIT/DLY semantics. Leave IMEM programming usable
+   under reset.
+4. A pending trap must be visible **before** the common commit edge, with a
+   defined older-WB/side-effect policy. Current registered `trap` is too late for
+   precise global trap handling. Shared reset must cancel buffered responses and
+   in-flight operations, but cannot undo already accepted halfword writes.
+
+The first opt-in implementation should retain default standalone cycle traces
+and add asymmetric response/ready tests, one-cycle response capture during a
+long hold, no duplicated halfword stores, traps concurrent with another rank's
+memory operation, and reset during each transaction phase. Only after that API
+exists can this workstream replace fail-stop behavior with a genuine readiness
+barrier without modifying overlapping core files. Generated/source mirrors and
+canonical tops remain the parent owner's responsibility.
 
 ## Pin budget and Tiny Tapeout limits
 
@@ -154,6 +253,52 @@ No multi-brick layout, extracted timing, IBIS/SPICE channel model, PCB routing,
 voltage measurement, or hardware test accompanies this change. Endpoint
 constant drive is not electrical isolation or hot-plug protection.
 
+## Board availability gate (not a board implementation)
+
+The existing single-board `fpga/build.tcl` names `xc7a35ticsg324-1L`, and
+`fpga/arty_a7.xdc` assigns LVCMOS33 pins for that existing top. Neither file
+assigns a cascade connector. Reusing those names or an eight-bit Pmod bus does
+not establish a safe cross-board voltage, return-path or timing contract.
+No new pin assignment, I/O delay, termination, cable length, or clock frequency
+is invented here.
+
+The new read-only gate can establish prerequisites without programming anything:
+
+```sh
+shellcheck fpga/check_cascade_board.sh
+tclsh fpga/test_cascade_inventory.tcl
+VIVADO=/absolute/path/to/vivado sh fpga/check_cascade_board.sh tools
+# After obtaining real exact target identifiers and a reachable hw_server:
+sh fpga/check_cascade_board.sh hardware
+```
+
+`VIVADO` defaults to `vivado`; `CASCADE_PART` defaults to the existing part above
+and must match an installed part exactly. Hardware mode additionally requires
+`CASCADE_HW_SERVER`, `CASCADE_HW_TARGET_LO`, `CASCADE_HW_TARGET_HI` and
+`CASCADE_DEVICE_PART`. The last is the exact expected JTAG device `PART` value,
+not an assumption that JTAG identifies the full package/speed grade. Supply
+actual exact target strings, not globs: the two targets must differ and each
+must contain exactly one matching-device-part device. Board identity and
+compatibility with `CASCADE_PART` still require the physical board documentation. It never selects the first
+available target, creates a bitstream or calls `program_hw_devices`.
+
+Each invocation has a 60-second Vivado deadline and writes `inventory.log` and
+`status.txt` under `target/fpga/cascade_inventory/`. `status.txt` starts BLOCKED,
+so an old AVAILABLE verdict cannot survive a new failed check. Missing tools,
+parts, targets or an absent expected verdict fail the gate. A successful result
+means **availability only**. Tcl unit tests mock Vivado commands to exercise
+selection/error handling and are explicitly not hardware evidence.
+
+In this workstream's environment `vivado` is absent, `/dev/serial/by-id` is absent,
+and `lsusb` lists no identifiable Digilent/FTDI Arty device. This is not a remote
+JTAG inventory; no reachable hardware server or exact target identifiers were
+provided. Before hardware integration the parent still needs board revisions,
+schematics and actual target identity, a connector/contact/return allocation,
+clock/reset topology, pad voltage compatibility and power sequencing, plus
+max/min I/O delays and measured/closed round-trip timing. Cross-board supervisor
+control would need its own defined transport: the eight arithmetic wires do
+**not** carry readiness, trap or reset coordination.
+
 ## Reproducible validation
 
 Run from the repository root:
@@ -171,8 +316,9 @@ PDK functional SRAM files `RM_IHPSG13_1P_64x16_c2.v` and
 `target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog`; see
 [development setup](development.md). It fails if tools/models are missing,
 a command fails, a diagnostic contains `warning`/`sorry`, or simulation lacks
-its standalone `PASS` verdict. Tool versions, logs, and synthesized adapters
-are written to `target/multi-brick-edge/`. The focused gate is separate from,
+its standalone `PASS` verdict. Every tool invocation has a 120-second deadline.
+Tool versions, logs, and synthesized adapters/supervisors are written to
+`target/multi-brick-edge/`. The focused gate is separate from,
 not automatically registered in, the existing full `sv-check` suite.
 
 - [`tb_br_cascade_edge`](../systemverilog/testbench/rtl/tb_br_cascade_edge.sv)
@@ -191,7 +337,25 @@ not automatically registered in, the existing full `sv-check` suite.
   exercises all eight link channels, endpoint tie-offs and direction, plus reset
   during execution and restart. No private CPU state or production test hook is used.
 
+- [`tb_br_cascade_supervisor`](../systemverilog/testbench/rtl/tb_br_cascade_supervisor.sv)
+  tests one, two and three ranks: common release, each rank's unilateral trap,
+  PC divergence, simultaneous fault causes, sticky first-fault snapshots, and
+  reset priority. The same cases run on Yosys synthesized netlists (`-noabc`:
+  generic synthesis, not technology mapping).
+- [`tb_br_cascade_chain`](../systemverilog/testbench/rtl/tb_br_cascade_chain.sv)
+  exercises one, two and three **real** bricks with balanced LD/ST, all four
+  loaded bytes per rank, independent data, reset/restart across 28 memory phases,
+  and actual illegal-instruction
+  traps. It configures each rank's real eFPGA serial SRAM client in turn and
+  sweeps 12 request phases against both CPU LD and ST at disjoint addresses.
+  Multi-rank collisions are required to produce sticky PC-desync faults;
+  noncolliding phases must complete. No private hierarchy, forced signal, fake
+  brick or replacement SRAM is used. This deliberately validates the present
+  limitation, not successful execution under unequal stalls.
+
 The SRAM models are functional, and the SRAM lint model is only a port stub.
-The tests do not validate physical delay, analog behavior, independent clocks,
-unequal memory stalls, or a running chain of three or more bricks. Interior
-adapter mapping is exhaustively tested in isolation, not board-qualified.
+The tests do not validate physical delay, analog behavior or independent clocks.
+The new running three-brick tests do not establish general pipeline lockstep or
+board qualification. Run checks with one job and a 2 GiB limit; bounded detached
+containers should mount only required source trees, the focused runner, PDK model
+directory read-only, and their artifact directory writable, not the full workspace.

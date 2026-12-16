@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// Opt-in fail-stop supervision, NOT a global pipeline hold. All inputs must be
+// synchronous to clk. A trap or unequal public fetch PCs resets every attached
+// brick on the next edge and saves the first fault until external reset.
+// PC equality cannot prove pipeline equality; already committed writes remain.
+// Flat vectors use rank 0 in the least-significant field. BRICKS must be >= 1.
+module br_cascade_supervisor #(
+    param BRICKS: i32 = 2,
+) (
+    clk            : input  clock               ,
+    rst_n          : input  logic               ,
+    brick_pc       : input  logic<(BRICKS * 6)> ,
+    brick_trap     : input  logic<BRICKS>       ,
+    brick_trap_pc  : input  logic<(BRICKS * 6)> ,
+    brick_trap_word: input  logic<(BRICKS * 16)>,
+    brick_rst_n    : output logic               ,
+    fault          : output logic               ,
+    fault_desync   : output logic               ,
+    fault_trap     : output logic<BRICKS>       ,
+    fault_pc       : output logic<(BRICKS * 6)> ,
+    fault_trap_pc  : output logic<(BRICKS * 6)> ,
+    fault_trap_word: output logic<(BRICKS * 16)>,
+) {
+    var continuous_brick_rst_n: tri logic;
+    assign brick_rst_n = continuous_brick_rst_n;
+    var desync  : tri logic        ;
+    var trip    : tri logic        ;
+    var mismatch: tri logic<BRICKS>;
+    assign mismatch[0] = 1'b0;
+    for rank in 1..BRICKS :g_compare {
+        assign mismatch[rank] = (brick_pc[(rank * 6)+:6] != brick_pc[0+:6]);
+    }
+    assign desync = |mismatch;
+    assign trip   = (desync | |brick_trap);
+    // Reset is synchronous at the consumers. No clock gating or extra edge flops.
+    assign continuous_brick_rst_n = ((rst_n && !fault) && !trip);
+    always_ff (clk) {
+        if !rst_n {
+            fault           = 1'b0;
+            fault_desync    = 1'b0;
+            fault_trap      = '0;
+            fault_pc        = '0;
+            fault_trap_pc   = '0;
+            fault_trap_word = '0;
+        } else if (!fault && trip) {
+            fault           = 1'b1;
+            fault_desync    = desync;
+            fault_trap      = brick_trap;
+            fault_pc        = brick_pc;
+            fault_trap_pc   = brick_trap_pc;
+            fault_trap_word = brick_trap_word;
+        }
+    }
+}
