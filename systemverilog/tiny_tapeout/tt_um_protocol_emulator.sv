@@ -164,6 +164,10 @@ module tt_um_protocol_emulator (
   // not a second eFPGA. The independent reset keeps only the SRAM path alive during load.
   assign brick_ext_in = {16'd0, 4'd0, host_select, host_go, host_shift, uio_in[4], ui_in};
 
+  wire unused_cascade_ready_0;
+  wire unused_cascade_trap_pending_0;
+  wire [5:0] unused_cascade_trap_pc_0;
+  wire [15:0] unused_cascade_trap_word_0;
   br_brick #(
       .SRAM_HOST(1'b1)
   ) brick (
@@ -178,6 +182,11 @@ module tt_um_protocol_emulator (
       .trap,
       .trap_pc,
       .trap_word,
+      .cascade_advance(1'b1),
+      .cascade_ready(unused_cascade_ready_0),
+      .cascade_trap_pending(unused_cascade_trap_pending_0),
+      .cascade_trap_pc(unused_cascade_trap_pc_0),
+      .cascade_trap_word(unused_cascade_trap_word_0),
       // One brick: the link inputs take their single-CPU values, and the outputs are unused.
       .carry_lo_in  (1'b0),
       .carry_hi_out (link_carry),

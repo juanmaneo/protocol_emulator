@@ -25,9 +25,15 @@ module tb_brick_equivalence;
   logic [3:0] cfg_shift = 0, cfg_in = 0, cfg_update = 0;
   logic [3:0] etpu_busy, etpu_done;
 
+  wire unused_cascade_ready_0;
+  wire unused_cascade_trap_pending_0;
+  wire [5:0] unused_cascade_trap_pc_0;
+  wire [15:0] unused_cascade_trap_word_0;
   br_brick dut (
     .clk, .rst_n, .pins_in, .pins_out, .pc, .imem_we, .imem_addr, .imem_data,
     .trap, .trap_pc, .trap_word,
+    .cascade_advance(1'b1), .cascade_ready(unused_cascade_ready_0), .cascade_trap_pending(unused_cascade_trap_pending_0),
+    .cascade_trap_pc(unused_cascade_trap_pc_0), .cascade_trap_word(unused_cascade_trap_word_0),
     .carry_lo_in(1'b0), .carry_hi_out, .zero_lo_in(1'b1), .zero_hi_out,
     .shl_lo_in_f(1'b0), .shl_lo_in_q(1'b0), .shl_hi_out_f, .shl_hi_out_q,
     .shr_hi_in_f(1'b0), .shr_hi_in_q(1'b0), .shr_lo_out_f, .shr_lo_out_q,

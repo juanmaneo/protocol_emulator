@@ -106,8 +106,28 @@ namespace eval physical_lower {
                             lappend snapped [list $x $y [expr {$x+$px}] [expr {$y+$py}] $layer]
                         }
                     }
+                } elseif {$layer eq "Metal2"} {
+                    # DRT models one GCell centerline per guide. A widened
+                    # vertical box can put that line between pin-access cells.
+                    for {set x $lx} {$x < $ux} {incr x $px} {
+                        lappend snapped [list $x $ly [expr {$x+$px}] $uy $layer]
+                    }
+                    # One old GCell can straddle two original-grid columns.
+                    # Its vertical strips need horizontal access between them.
+                    if {$ux-$lx > $px} {
+                        for {set y $ly} {$y < $uy} {incr y $py} {
+                            lappend snapped [list $lx $y $ux [expr {$y+$py}] Metal3]
+                        }
+                    }
                 } else {
-                    lappend snapped [list $lx $ly $ux $uy $layer]
+                    for {set y $ly} {$y < $uy} {incr y $py} {
+                        lappend snapped [list $lx $y $ux [expr {$y+$py}] $layer]
+                    }
+                    if {$uy-$ly > $py} {
+                        for {set x $lx} {$x < $ux} {incr x $px} {
+                            lappend snapped [list $x $ly [expr {$x+$px}] $uy Metal2]
+                        }
+                    }
                 }
             }
             dict set guides $name [lsort -unique $snapped]
@@ -128,7 +148,10 @@ namespace eval physical_lower {
     # Run in a fresh native process with the staged physical API loaded.
     # Reload the frozen input, then rip up ordinary wires, read these guides,
     # and run full DRT at Metal4: native DRT rejects partly routed databases.
-    proc prepare {names output} {
+    proc prepare {names output {input_state detailed}} {
+        if {$input_state ni {detailed global}} {
+            fail "input state must be detailed or global"
+        }
         if {![llength $names] || [llength [lsort -unique $names]] != [llength $names]} {
             fail "selection must be nonempty and unique"
         }
@@ -140,24 +163,37 @@ namespace eval physical_lower {
             fail "nested guide repair is forbidden"
         }
         set block [ord::get_db_block]
+        if {$input_state eq "global"} {
+            foreach candidate [$block getNets] {
+                if {[$candidate getWire] ne "NULL"} {
+                    fail "global input retains ordinary wires"
+                }
+            }
+        }
         set nets {}
         foreach name $names {
             set net [$block findNet $name]
             if {$net eq "NULL" || [$net getSigType] ne "SIGNAL"} { fail "not an exact signal net: $name" }
-            if {[$net getWire] eq "NULL"} { fail "selected net is not detailed-routed: $name" }
+            if {$input_state eq "detailed" && [$net getWire] eq "NULL"} {
+                fail "selected net is not detailed-routed: $name"
+            }
             if {[llength [$net getSWires]]} { fail "selected net has special wires: $name" }
             foreach terminal [$net getITerms] {
                 set inst [$terminal getInst]
                 if {[physical::antenna_diode [$inst getName] [[$inst getMaster] getName]]} {
                     physical::check_antenna_diode $inst
-
                 }
             }
-
             lappend nets $net
         }
+        # OpenDB/guide names escape array brackets; STA names do not.
+        # Resolve the translated spellings back to the exact native objects.
+        set sta_names {}
+        foreach name $names {
+            lappend sta_names [regsub -all {\\([\[\]])} $name {\1}]
+        }
         set resolved {}
-        foreach sta_net [get_nets $names] {
+        foreach sta_net [get_nets $sta_names] {
             lappend resolved [sta::sta_to_db_net $sta_net]
         }
         if {[lsort $resolved] ne [lsort $nets]} { fail "native net patterns are not an exact selection" }
@@ -167,11 +203,15 @@ namespace eval physical_lower {
         set y_axis [grid_axis [$grid getGridY]]
         set before [physical::locations]
         write_guides $output.before
-        foreach net $nets { odb::dbWire_destroy [$net getWire] }
-        set_nets_to_route $names
+        if {$input_state eq "detailed"} {
+            foreach net $nets { odb::dbWire_destroy [$net getWire] }
+        }
+        set_nets_to_route $sta_names
         rename ::global_route ::physical_lower::native_global_route
         proc ::global_route {args} {
-            set_routing_layers -signal Metal2-Metal3 -clock Metal2-Metal4
+            # Native GRT uses the combined maximum during layer assignment.
+            # Only selected SIGNAL nets reroute; other guides are audited.
+            set_routing_layers -signal Metal2-Metal3 -clock Metal2-Metal3
             uplevel 1 [list ::physical_lower::native_global_route {*}$args]
         }
         try {

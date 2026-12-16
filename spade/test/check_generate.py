@@ -13,8 +13,9 @@ from typing import TYPE_CHECKING
 
 # Direct scripts resolve siblings; namespace imports use the repo root.
 if TYPE_CHECKING or __package__:
-    from spade.test import check_packed_views
+    from spade.test import check_brick, check_packed_views
 else:
+    import check_brick
     import check_packed_views
 
 
@@ -166,12 +167,21 @@ def check_targets(transpiler: Path, *, root: Path, work: Path) -> None:
         transpiler,
         root=root,
         output=work / "br_brick",
-        sources=[target, *[path for path in files if path != target]],
+        # Probe only the brick's own dependency closure.
+        sources=[
+            target,
+            rtl / "pe_pkg.sv",
+            *[
+                rtl / f"{name}.sv"
+                for name in check_brick.MODULES
+                if name != "br_brick"
+            ],
+        ],
         diagnostic="module br_brick: module "
         "RM_IHPSG13_1P_64x16_c2 is not in the sources",
     )
     sys.stdout.write(
-        "PASS: four canonical translations and one remaining brick blocker\n"
+        "PASS: four canonical translations and default-mode SRAM rejection\n"
     )
 
 

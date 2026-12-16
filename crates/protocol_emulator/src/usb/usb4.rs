@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! Host-side USB4 tunneled routing and bounded payload transport, not a USB4 controller.
+//! USB4 routing, logical transport formats, wire credits and host frame integrity.
+//! Software packet boundaries are not a physical USB4 controller.
 //!
 //! The [USB4 Specification v2.0, November 2025](https://www.usb.org/document-library/usb4r-specification)
 //! sections 5.1.2.1, 5.2.2–5.2.4 and Appendix A define the header HEC, HopID allocation,
@@ -15,18 +16,61 @@
 //!
 //! The caller must choose the effective ingress adapter, including Lane 0 for an aggregated link,
 //! and verify adapter connectivity, router/adapter capabilities and the next ingress adapter's
-//! HopID limit. This model neither discovers topology nor programs configuration space, enables
-//! protocol adapters or implements control and link-management routing. The [`packet`] and
+//! HopID limit. This snapshot does not enable protocol adapters or implement control and
+//! link-management routing. The [`packet`] and
 //! [`transport`] modules add bounded payload assembly and explicit host packet-slot accounting,
-//! not on-wire credit messages. This module does not model HEC error counters or notifications.
-//! Clearing Valid only changes future lookups here, not packets already in flight. Hardware path
-//! teardown, pending-packet polling and the required delay before reuse remain caller-owned; see
-//! USB4 Connection Manager Guide v2.0 section 5.2.2. No PHY or USB4 compliance is implied.
+//! not on-wire credit messages. Separately, [`wire`] implements Transport Layer DW formats
+//! and credit ECC, [`credits`] implements real per-link wire counters, and [`host_frame`]
+//! implements Host Interface frame packetization/CRC32C. [`configuration`] adds bounded
+//! observed topology and serialized, CRC-checked domain Read/Write transactions. [`path`]
+//! drives actual remote Lane Path setup/Valid-clear writes and Pending Packets reads, with
+//! exclusive entry reservations and the required 2us quiet interval before reuse (§5.4).
+//! Its setup is not automatically mirrored into this routing snapshot: update the snapshot
+//! only after successful setup and disable forwarding before requesting teardown.
+//! [`discovery`] walks selected Router/Adapter capability lists through actual reads and
+//! derives routing limits. [`notifications`] validates ordered events and builds exact
+//! acknowledgements without inventing request correlation or topology changes.
+//! [`initialization::RouterSetup`] enumerates one genuinely observed route, inventories
+//! its effective adapters, checks the restricted TMU-Off policy and configures device
+//! tunneling permissions. [`capabilities::NotificationSetup`] performs actual Get/Set/Get
+//! operations before enabling notification sequence handling. [`tunnel::GenXTunnel`]
+//! installs and drains an exclusive, adjacent-router USB3 Gen X tunnel using four real
+//! path entries, protocol enable writes, and independent 2us/500ms reuse bounds.
+//!
+//! These schedulers require the caller to dispatch every returned request at the supplied
+//! monotonic timestamp and feed back actual, CRC-protected replies. Configuration ACKs
+//! establish register completion, not successful end-to-end USB3 traffic. They retain
+//! uncertain reservations after failures; only confirmed drain or real removal releases
+//! them. The routing snapshot above is still updated separately, after confirmed setup.
+//! Physical topology discovery/port unlocking, domain-wide TMU synchronization, multihop
+//! allocation, PCIe/DP/Gen T admission, notification recovery policy and hardware register
+//! side effects remain outside this implementation. No PHY or full USB4 compliance is implied.
 
+/// Response-driven Get/Set Capabilities and verified notification sequence setup.
+pub mod capabilities;
+/// Domain topology and serialized, CRC-protected configuration transactions.
+pub mod configuration;
+/// Per-link wire credit counters, transmit gating and bounded dedicated ingress buffers.
+pub mod credits;
+/// Bounded transaction-driven Router/Adapter capability-list discovery.
+pub mod discovery;
+/// Host Interface frame packetization and end-to-end CRC32C, without descriptor DMA.
+pub mod host_frame;
+/// Bounded enumeration, adapter inventory, and conservative router initialization.
+pub mod initialization;
+mod managed;
+/// Ordered router notifications, hot-plug events and exact wire acknowledgements.
+pub mod notifications;
 /// Bounded tunneled payloads and lower-link frame assembly.
 pub mod packet;
+/// Response-driven remote Lane Path setup, drain polling and safe reuse.
+pub mod path;
 /// Queued host transport with explicit receiver-slot credit ownership.
 pub mod transport;
+/// Exclusive adjacent-router USB3 Gen X path and adapter lifecycle.
+pub mod tunnel;
+/// Specification-defined transport DW layouts, padding and credit-message ECC.
+pub mod wire;
 
 use std::collections::{HashMap, hash_map::Entry};
 

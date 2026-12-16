@@ -1,0 +1,464 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// One FS bulk endpoint pair. All ports are synchronous to the 60 MHz PHY clock.
+// The raw receive stream is provisional; only CRC-validated payload is published.
+// The PHY supplies decoded bytes and RxError (including stuffing/framing errors).
+// See docs/usb_ulpi.md for response budgets, configuration and retry contracts.
+module usb_ulpi_fs_bulk_engine #(
+    param MAX_PACKET_BYTES     : i32 = 64  ,
+    param ENDPOINT             : i32 = 1   ,
+    param RESPONSE_DELAY_CYCLES: i32 = 10  ,
+    param RESPONSE_START_CYCLES: i32 = 30  ,
+    param TOKEN_WAIT_CYCLES    : i32 = 96  ,
+    param ACK_WAIT_CYCLES      : i32 = 4096,
+) (
+    clk            : input  clock          ,
+    rst_n          : input  logic          ,
+    cfg_valid      : input  logic          ,
+    cfg_ready      : output logic          ,
+    cfg_data       : input  logic<(10 + 1)>,
+    in_valid       : input  logic          ,
+    in_ready       : output logic          ,
+    in_data        : input  logic<(7 + 1)> ,
+    in_last        : input  logic          ,
+    in_empty       : input  logic          ,
+    in_result_valid: output logic          ,
+    in_result_ready: input  logic          ,
+    in_result_error: output logic          ,
+    out_valid      : output logic          ,
+    out_ready      : input  logic          ,
+    out_data       : output logic<(7 + 1)> ,
+    out_last       : output logic          ,
+    out_empty      : output logic          ,
+    rx_start       : input  logic          ,
+    rx_valid       : input  logic          ,
+    rx_data        : input  logic<(7 + 1)> ,
+    rx_end         : input  logic          ,
+    rx_error       : input  logic<(1 + 1)> ,
+    tx_valid       : output logic          ,
+    tx_ready       : input  logic          ,
+    tx_data        : output logic<(7 + 1)> ,
+    tx_last        : output logic          ,
+    tx_abort       : output logic          ,
+    tx_busy        : input  logic          ,
+    tx_done        : input  logic          ,
+    tx_status      : input  logic<(2 + 1)> ,
+    ulpi_dir       : input  logic          ,
+    ulpi_nxt       : input  logic          ,
+    fault          : output logic<(2 + 1)> ,
+) {
+    var continuous_cfg_ready: tri logic;
+    assign cfg_ready = continuous_cfg_ready;
+    var continuous_in_ready: tri logic;
+    assign in_ready = continuous_in_ready;
+    var continuous_out_valid: tri logic;
+    assign out_valid = continuous_out_valid;
+    var continuous_out_data: tri logic<(7 + 1)>;
+    assign out_data = continuous_out_data;
+    var continuous_out_last: tri logic;
+    assign out_last = continuous_out_last;
+    var continuous_out_empty: tri logic;
+    assign out_empty = continuous_out_empty;
+    var continuous_tx_valid: tri logic;
+    assign tx_valid = continuous_tx_valid;
+    var continuous_tx_data: tri logic<(7 + 1)>;
+    assign tx_data = continuous_tx_data;
+    var continuous_tx_last: tri logic;
+    assign tx_last = continuous_tx_last;
+    var continuous_tx_abort: tri logic;
+    assign tx_abort = continuous_tx_abort;
+    if ((((MAX_PACKET_BYTES != 8) && (MAX_PACKET_BYTES != 16)) && (MAX_PACKET_BYTES != 32))
+        && (MAX_PACKET_BYTES != 64)) :g_bad_size {
+        embed (inline) sv{{{
+            $error("usb_ulpi_fs_bulk_engine packet size must be 8, 16, 32 or 64");
+        }}}
+    }
+    if ((ENDPOINT <: 1) || (ENDPOINT >: 15)) :g_bad_endpoint {
+        embed (inline) sv{{{
+            $error("usb_ulpi_fs_bulk_engine endpoint must be 1 through 15");
+        }}}
+    }
+    if (((((RESPONSE_DELAY_CYCLES <: 10) || (RESPONSE_START_CYCLES <= (RESPONSE_DELAY_CYCLES + 3)))
+                || (RESPONSE_START_CYCLES >: 35)) || (TOKEN_WAIT_CYCLES <: 40))
+        || (ACK_WAIT_CYCLES <: (((MAX_PACKET_BYTES + 3) * 47) + 128))) :g_bad_timing {
+        embed (inline) sv{{{
+            $error("usb_ulpi_fs_bulk_engine invalid 60 MHz response/wait budget");
+        }}}
+    }
+    const INDEX_WIDTH  : i32                   = $clog2(MAX_PACKET_BYTES);
+    type cast_signed_4 = signed logic<4>      ;
+    const EP_NUMBER    : logic       <(3 + 1)> = ((ENDPOINT) as cast_signed_4);
+    enum response_t: logic       <(1 + 1)> {
+        RESP_IDLE,
+        RESP_DELAY,
+        RESP_SEND,
+        RESP_FINISH,
+    }
+    var response_q        : response_t                                              ;
+    var enabled_q         : logic                                                   ;
+    var address_q         : logic     <(6 + 1)>                                     ;
+    var halt_out_q        : logic                                                   ;
+    var halt_in_q         : logic                                                   ;
+    var out_toggle_q      : logic                                                   ;
+    var in_toggle_q       : logic                                                   ;
+    var capture_mem       : logic     <(7 + 1)>                   [MAX_PACKET_BYTES];
+    var out_mem           : logic     <MAX_PACKET_BYTES, (7 + 1)>                   ;
+    var in_mem            : logic     <(7 + 1)>                   [MAX_PACKET_BYTES];
+    var out_full_q        : logic                                                   ;
+    var out_length_q      : logic     <(6 + 1)>                                     ;
+    var out_index_q       : logic     <(6 + 1)>                                     ;
+    var in_full_q         : logic                                                   ;
+    var in_length_q       : logic     <(6 + 1)>                                     ;
+    var in_load_q         : logic     <(6 + 1)>                                     ;
+    var in_bad_q          : logic                                                   ;
+    var in_crc_q          : logic     <(15 + 1)>                                    ;
+    var in_wire_crc_q     : logic     <(15 + 1)>                                    ;
+    var rx_active_q       : logic                                                   ;
+    var rx_pid_q          : logic     <(7 + 1)>                                     ;
+    var rx_length_q       : logic     <(7 + 1)>                                     ;
+    var rx_crc_q          : logic     <(15 + 1)>                                    ;
+    var rx_token_q        : logic     <(15 + 1)>                                    ;
+    var token_pending_q   : logic                                                   ;
+    var rx_out_candidate_q: logic                                                   ;
+    var ack_pending_q     : logic                                                   ;
+    var rx_ack_candidate_q: logic                                                   ;
+    var token_timer_q     : logic     <(31 + 1)>                                    ;
+    var ack_timer_q       : logic     <(31 + 1)>                                    ;
+    var response_timer_q  : logic     <(31 + 1)>                                    ;
+    var response_pid_q    : logic     <(7 + 1)>                                     ;
+    var response_data_q   : logic                                                   ;
+    var send_index_q      : logic     <(6 + 1)>                                     ;
+    var prime_q           : logic                                                   ;
+    var command_started_q : logic                                                   ;
+    var expired_q         : logic                                                   ;
+    var packet_ok         : tri logic                                               ;
+    var data_ok           : tri logic                                               ;
+    var token_ok          : tri logic                                               ;
+    var load_crc          : tri logic <(15 + 1)>                                    ;
+    var rx_crc_steps      : tri logic <(8 + 1), (15 + 1)>                           ;
+    var in_crc_steps      : tri logic <(8 + 1), (15 + 1)>                           ;
+    var token_crc_steps   : tri logic <(11 + 1), (4 + 1)>                           ;
+    // Fixed combinational polynomial division, LSB first on the USB byte stream.
+    // Explicit stages also keep synthesis and source-lowering semantics identical.
+    assign rx_crc_steps[0]    = rx_crc_q;
+    assign in_crc_steps[0]    = in_crc_q;
+    assign token_crc_steps[0] = 5'h1f;
+    for bit_index in 0..8 :g_crc16 {
+        assign rx_crc_steps[(bit_index + 1)] = (if (rx_crc_steps[bit_index][0] ^ rx_data[bit_index]) ?
+            ((rx_crc_steps[bit_index] >> 1) ^ 16'ha001)
+        :
+            (rx_crc_steps[bit_index] >> 1)
+        );
+        assign in_crc_steps[(bit_index + 1)] = (if (in_crc_steps[bit_index][0] ^ in_data[bit_index]) ?
+            ((in_crc_steps[bit_index] >> 1) ^ 16'ha001)
+        :
+            (in_crc_steps[bit_index] >> 1)
+        );
+    }
+    for bit_index in 0..11 :g_crc5 {
+        assign token_crc_steps[(bit_index + 1)] = (if (token_crc_steps[bit_index][0] ^ rx_token_q[bit_index]) ?
+            ((token_crc_steps[bit_index] >> 1) ^ 5'h14)
+        :
+            (token_crc_steps[bit_index] >> 1)
+        );
+    }
+    assign packet_ok = (((rx_length_q != 0) && (rx_error == 0)) && (rx_pid_q[7:4] == ~rx_pid_q[3:0]));
+    type cast_signed_8 = signed logic<8>;
+    assign data_ok              = ((((packet_ok && ((rx_pid_q == 8'hc3) || (rx_pid_q == 8'h4b))) && (rx_length_q >= 3))
+            && (rx_length_q <= (((MAX_PACKET_BYTES + 3)) as cast_signed_8))) && (rx_crc_q == 16'hb001));
+    assign token_ok             = ((packet_ok && (rx_length_q == 3)) && (rx_token_q[15:11] == ~token_crc_steps[11]));
+    assign load_crc             = in_crc_steps[8];
+    assign continuous_cfg_ready = (((((((((rst_n && !rx_active_q) && !rx_start) && !tx_busy) && !out_full_q)
+                        && !in_full_q) && !in_result_valid) && !in_valid) && (in_load_q == 0))
+        && (response_q == response_t::RESP_IDLE));
+    assign continuous_in_ready  = (((((rst_n && enabled_q) && !halt_in_q) && !in_full_q) && !in_result_valid)
+        && !(cfg_valid && cfg_ready));
+    assign continuous_out_valid = ((rst_n && out_full_q) && !(cfg_valid && cfg_ready));
+    assign continuous_out_empty = (out_valid && (out_length_q == 0));
+    assign continuous_out_last  = (out_valid && (out_empty || ((out_index_q + 1'b1) == out_length_q)));
+    assign continuous_out_data  = (if (out_valid && !out_empty) ? out_mem[out_index_q[(INDEX_WIDTH - 1):0]] : 8'h00);
+    type cast_signed_32 = signed logic<32>;
+    assign continuous_tx_valid = ((((rst_n && (response_q == response_t::RESP_SEND)) && !rx_start) && !expired_q)
+        && (command_started_q || (response_timer_q <: (((RESPONSE_START_CYCLES - 1)) as cast_signed_32))));
+    assign continuous_tx_last  = (tx_valid && (!response_data_q || (send_index_q == (in_length_q + 7'd2))));
+    assign continuous_tx_abort = (rst_n && expired_q);
+    type cast_INDEX_WIDTH = logic<INDEX_WIDTH>;
+    assign continuous_tx_data = (if !tx_valid ?
+        8'h00
+    :
+        (if (!response_data_q || (send_index_q == 0)) ?
+            response_pid_q
+        :
+            (if (send_index_q <= in_length_q) ?
+                in_mem[(((send_index_q - 1'b1)) as cast_INDEX_WIDTH)]
+            :
+                (if (send_index_q == (in_length_q + 1'b1)) ? in_wire_crc_q[7:0] : in_wire_crc_q[15:8])
+            )
+        )
+    );
+    type cast_7        = logic       <7>;
+    type cast_signed_7 = signed logic<7>;
+    always_ff (clk) {
+        if !rst_n {
+            enabled_q          = 1'b0;
+            address_q          = 7'd0;
+            halt_out_q         = 1'b0;
+            halt_in_q          = 1'b0;
+            out_toggle_q       = 1'b0;
+            in_toggle_q        = 1'b0;
+            out_full_q         = 1'b0;
+            out_length_q       = 7'd0;
+            out_index_q        = 7'd0;
+            in_full_q          = 1'b0;
+            in_length_q        = 7'd0;
+            in_load_q          = 7'd0;
+            in_bad_q           = 1'b0;
+            in_crc_q           = 16'hffff;
+            in_wire_crc_q      = 16'h0000;
+            in_result_valid    = 1'b0;
+            in_result_error    = 1'b0;
+            rx_active_q        = 1'b0;
+            rx_pid_q           = 8'h00;
+            rx_length_q        = 8'd0;
+            rx_crc_q           = 16'hffff;
+            rx_token_q         = 16'h0000;
+            token_pending_q    = 1'b0;
+            rx_out_candidate_q = 1'b0;
+            ack_pending_q      = 1'b0;
+            rx_ack_candidate_q = 1'b0;
+            token_timer_q      = 32'd0;
+            ack_timer_q        = 32'd0;
+            response_q         = response_t::RESP_IDLE;
+            response_timer_q   = 32'd0;
+            response_pid_q     = 8'h00;
+            response_data_q    = 1'b0;
+            send_index_q       = 7'd0;
+            prime_q            = 1'b0;
+            command_started_q  = 1'b0;
+            expired_q          = 1'b0;
+            fault              = 3'b000;
+        } else {
+            if (in_result_valid && in_result_ready) {
+                in_result_valid = 1'b0;
+            }
+            if (out_valid && out_ready) {
+                if out_last {
+                    out_full_q  = 1'b0;
+                    out_index_q = 7'd0;
+                } else {
+                    out_index_q = (out_index_q + 1'b1);
+                }
+            }
+            if (in_valid && in_ready) {
+                if (in_load_q <: ((MAX_PACKET_BYTES) as cast_signed_7)) {
+                    in_mem[in_load_q[(INDEX_WIDTH - 1):0]] = in_data;
+                    in_load_q                              = (in_load_q + 1'b1);
+                    in_crc_q                               = load_crc;
+                } else {
+                    in_bad_q = 1'b1;
+                }
+                if (in_empty && (!in_last || (in_load_q != 0))) {
+                    in_bad_q = 1'b1;
+                }
+                if in_last {
+                    in_load_q = 7'd0;
+                    in_bad_q  = 1'b0;
+                    in_crc_q  = 16'hffff;
+                    if ((in_bad_q || (in_load_q == ((MAX_PACKET_BYTES) as cast_signed_7)))
+                        || (in_empty && (in_load_q != 0))) {
+                        in_result_valid = 1'b1;
+                        in_result_error = 1'b1;
+                        fault[2]        = 1'b1;
+                    } else {
+                        in_length_q   = (if in_empty ? 7'd0 : (in_load_q + 1'b1));
+                        in_wire_crc_q = (if in_empty ? 16'h0000 : ~load_crc);
+                        in_full_q     = 1'b1;
+                    }
+                }
+            }
+            if token_pending_q {
+                if (token_timer_q >= (((TOKEN_WAIT_CYCLES - 1)) as cast_signed_32)) {
+                    token_pending_q = 1'b0;
+                } else {
+                    token_timer_q = (token_timer_q + 1'b1);
+                }
+            }
+            if ack_pending_q {
+                if (ack_timer_q >= (((ACK_WAIT_CYCLES - 1)) as cast_signed_32)) {
+                    ack_pending_q = 1'b0;
+                } else {
+                    ack_timer_q = (ack_timer_q + 1'b1);
+                }
+            }
+            if rx_start {
+                rx_active_q        = 1'b1;
+                rx_pid_q           = 8'h00;
+                rx_length_q        = 8'd0;
+                rx_crc_q           = 16'hffff;
+                rx_token_q         = 16'h0000;
+                rx_out_candidate_q = (token_pending_q
+                    && (token_timer_q <: (((TOKEN_WAIT_CYCLES - 1)) as cast_signed_32)));
+                rx_ack_candidate_q = (ack_pending_q && (ack_timer_q <: (((ACK_WAIT_CYCLES - 1)) as cast_signed_32)));
+                token_pending_q    = 1'b0;
+                ack_pending_q      = 1'b0;
+                // Never launch a queued reply into a newer receive transaction.
+                if ((response_q == response_t::RESP_DELAY)
+                    || ((response_q == response_t::RESP_SEND) && (send_index_q == 0))) {
+                    response_q = response_t::RESP_IDLE;
+                }
+            }
+            if (rx_valid && rx_active_q) {
+                if (rx_length_q <: (((MAX_PACKET_BYTES + 4)) as cast_signed_8)) {
+                    rx_length_q = (rx_length_q + 1'b1);
+                }
+                if (rx_length_q == 0) {
+                    rx_pid_q = rx_data;
+                } else {
+                    rx_crc_q = rx_crc_steps[8];
+                    if (rx_length_q == 1) {
+                        rx_token_q[7:0] = rx_data;
+                    }
+                    if (rx_length_q == 2) {
+                        rx_token_q[15:8] = rx_data;
+                    }
+                    if (rx_length_q <= ((MAX_PACKET_BYTES) as cast_signed_8)) {
+                        capture_mem[(((rx_length_q - 1'b1)) as cast_INDEX_WIDTH)] = rx_data;
+                    }
+                }
+            }
+            if (rx_end && rx_active_q) {
+                rx_active_q = 1'b0;
+                if ((!packet_ok || (((rx_pid_q == 8'hc3) || (rx_pid_q == 8'h4b)) && !data_ok))
+                    || (((((rx_pid_q == 8'he1) || (rx_pid_q == 8'h69)) || (rx_pid_q == 8'ha5)) || (rx_pid_q == 8'h2d))
+                        && !token_ok)) {
+                    fault[0] = 1'b1;
+                }
+                if (((enabled_q && token_ok) && (rx_token_q[6:0] == address_q)) && (rx_token_q[10:7] == EP_NUMBER)) {
+                    if (rx_pid_q == 8'he1) {
+                        token_pending_q = 1'b1;
+                        token_timer_q   = 32'd0;
+                    } else if ((rx_pid_q == 8'h69) && (response_q == response_t::RESP_IDLE)) {
+                        response_q       = response_t::RESP_DELAY;
+                        response_timer_q = 32'd0;
+                        response_data_q  = (!halt_in_q && in_full_q);
+                        response_pid_q   = (if halt_in_q ?
+                            8'h1e
+                        :
+                            (if in_full_q ? (if in_toggle_q ? 8'h4b : 8'hc3) : 8'h5a)
+                        );
+                    }
+                }
+                if (((enabled_q && rx_out_candidate_q) && data_ok) && (response_q == response_t::RESP_IDLE)) {
+                    response_q       = response_t::RESP_DELAY;
+                    response_timer_q = 32'd0;
+                    response_data_q  = 1'b0;
+                    if halt_out_q {
+                        response_pid_q = 8'h1e;
+                    } else if ((rx_pid_q == 8'h4b) != out_toggle_q) {
+                        response_pid_q = 8'hd2;
+                    } else if out_full_q {
+                        response_pid_q = 8'h5a;
+                    } else {
+                        response_pid_q = 8'hd2;
+                        out_full_q     = 1'b1;
+                        out_length_q   = (((rx_length_q - 8'd3)) as cast_7);
+                        out_index_q    = 7'd0;
+                        out_toggle_q   = !out_toggle_q;
+                        for index in 0..MAX_PACKET_BYTES {
+                            out_mem[index] = capture_mem[index];
+                        }
+                    }
+                }
+                if (((((enabled_q && rx_ack_candidate_q) && packet_ok) && (rx_pid_q == 8'hd2)) && (rx_length_q == 1))
+                    && in_full_q) {
+                    in_full_q       = 1'b0;
+                    in_toggle_q     = !in_toggle_q;
+                    in_result_valid = 1'b1;
+                    in_result_error = 1'b0;
+                }
+            }
+            if (response_q != response_t::RESP_IDLE) {
+                if (!command_started_q && (response_timer_q <: ((RESPONSE_START_CYCLES) as cast_signed_32))) {
+                    response_timer_q = (response_timer_q + 1'b1);
+                }
+                if (!command_started_q && (response_timer_q >= (((RESPONSE_START_CYCLES - 1)) as cast_signed_32))) {
+                    fault[1] = 1'b1;
+                    if ((response_q == response_t::RESP_DELAY)
+                        || ((response_q == response_t::RESP_SEND) && (send_index_q == 0))) {
+                        response_q = response_t::RESP_IDLE;
+                    } else {
+                        expired_q = 1'b1;
+                    }
+                }
+            }
+            if (response_q == response_t::RESP_IDLE) {
+                send_index_q      = 7'd0;
+                prime_q           = 1'b0;
+                command_started_q = 1'b0;
+                expired_q         = 1'b0;
+            } else if (response_q == response_t::RESP_DELAY) {
+                if (response_timer_q == (((RESPONSE_DELAY_CYCLES - 1)) as cast_signed_32)) {
+                    response_q = response_t::RESP_SEND;
+                }
+            } else if (response_q == response_t::RESP_SEND) {
+                if (tx_valid && tx_ready) {
+                    if (send_index_q == 0) {
+                        prime_q = 1'b1;
+                    }
+                    send_index_q = (send_index_q + 1'b1);
+                    if tx_last {
+                        response_q = response_t::RESP_FINISH;
+                    }
+                }
+            } else {}
+            // The frontend's mandatory PRIME cycle cannot accept the TX command.
+            if prime_q {
+                prime_q = 1'b0;
+            } else if ((((send_index_q != 0) && !command_started_q) && !ulpi_dir) && ulpi_nxt) {
+                command_started_q = 1'b1;
+            }
+            if (tx_done && (response_q != response_t::RESP_IDLE)) {
+                response_q = response_t::RESP_IDLE;
+                if ((response_data_q && (tx_status == 0)) && !expired_q) {
+                    ack_pending_q = 1'b1;
+                    ack_timer_q   = 32'd0;
+                }
+            }
+            if (rx_start
+                && ((response_q == response_t::RESP_DELAY)
+                    || ((response_q == response_t::RESP_SEND) && (send_index_q == 0)))) {
+                response_q = response_t::RESP_IDLE;
+            }
+            // Reconfigure only after complete packets/results drain. Common reset is
+            // the destructive cancellation path; no published packet can be cut short.
+            // EP0/status-stage policy and bus-reset detection belong to the controller.
+            if (cfg_valid && cfg_ready) {
+                address_q  = cfg_data[6:0];
+                enabled_q  = (cfg_data[7] && (cfg_data[6:0] != 0));
+                halt_out_q = cfg_data[8];
+                halt_in_q  = cfg_data[9];
+                if (((cfg_data[10] || (address_q != cfg_data[6:0])) || !cfg_data[7]) || !enabled_q) {
+                    out_toggle_q = 1'b0;
+                    in_toggle_q  = 1'b0;
+                } else {
+                    if (halt_out_q && !cfg_data[8]) {
+                        out_toggle_q = 1'b0;
+                    }
+                    if (halt_in_q && !cfg_data[9]) {
+                        in_toggle_q = 1'b0;
+                    }
+                }
+                out_full_q         = 1'b0;
+                in_full_q          = 1'b0;
+                in_result_valid    = 1'b0;
+                in_load_q          = 7'd0;
+                in_bad_q           = 1'b0;
+                in_crc_q           = 16'hffff;
+                token_pending_q    = 1'b0;
+                ack_pending_q      = 1'b0;
+                rx_out_candidate_q = 1'b0;
+                rx_ack_candidate_q = 1'b0;
+            }
+        }
+    }
+}

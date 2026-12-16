@@ -92,7 +92,7 @@ Each packet goes through `QdfTxPacket` and its real nine-byte mailbox chunks, th
 
 This is a **Rust host/model proof**, not a pin-driven RTL or board test of the new scheduler. The existing pin-only TT bench separately covers the same fixed serializer/host contract. No new scheduler-specific RTL/physical signoff is claimed.
 
-Workstream verification used one Cargo job and a 2 GiB process address-space limit. GNU BFD was used for host linking because LLD's virtual address reservation exceeded that limit. `cargo check -p protocol_emulator`, focused QDF `cargo clippy --lib --test ... -- -D warnings`, and formatting checks for the changed Rust files passed. All **54 QDF tests passed**, including the pre-existing optional preloaded RTL test (`--include-ignored`); none were skipped in the final run. The subsequent combined workspace gate also passes; see [verification](verification.md#rust-model) for its scope and evidence.
+The earlier publisher-only workstream verification used one Cargo job and a 2 GiB process address-space limit. GNU BFD was used for host linking because LLD's virtual address reservation exceeded that limit. `cargo check -p protocol_emulator`, focused QDF `cargo clippy --lib --test ... -- -D warnings`, and formatting checks for the changed Rust files passed. All **54 QDF tests passed**, including the pre-existing optional preloaded RTL test (`--include-ignored`); none were skipped in the final run. The subsequent combined workspace gate passed at that earlier revision; see [verification](verification.md#rust-model) for its scope and evidence. The board-path validation below supersedes the local QDF totals, not that workspace-wide gate.
 
 The fresh unfiltered LLVM JSON report is `target/qdf-workstream/coverage-i-anchor.json`, and the strict QDF scope audit is `target/qdf-workstream/coverage-i-anchor-proof.txt`. Every executable QDF source (`codec`, `publisher`, `receiver`, `wire`, and `qdf_firmware`) is present: **701/701 lines, 711/711 regions, 72/72 functions**. The `qdf.rs` facade contains only module declarations/re-exports. No coverage exclusions, production test hooks, or lowered thresholds were introduced. The report also contains unrelated crate sources; their coverage is not claimed by this QDF-only test run.
 
@@ -100,7 +100,7 @@ To regenerate the unfiltered report without deleting prior artifacts (the option
 
 ```sh
 CARGO_BUILD_JOBS=1 cargo llvm-cov --locked --no-clean -p protocol_emulator \
-  --test qdf_publisher --test qdf_codec --test qdf_receiver \
+  --test qdf_host --test qdf_publisher --test qdf_codec --test qdf_receiver \
   --test qdf_firmware --test qdf_preloaded \
   --json --output-path target/qdf-coverage.json -- --include-ignored --test-threads=1
 ```
@@ -138,8 +138,9 @@ It does not replace or bypass the real single `64 × 16` SRAM or change the CPU/
 Host mode changes `uio_oe` from `FE` to `E2`, sacrificing PC debug bits 0–4, **not QDF wires**.
 The external driver must wait for enable before driving `uio[4:2]` and release those pins before
 disable/global reset. SELECT/STEP need defined levels (for example, pull-downs during turnaround).
-This interface is synchronous to the common `clk`, not asynchronous SPI; no CDC synchronization
-or physical host controller is supplied.
+This interface is synchronous to the common `clk`, not asynchronous SPI; the port itself adds no
+CDC synchronization. The separate Arty host described below forwards that common clock and drives
+these pins synchronously; it does not turn this interface into asynchronous SPI.
 
 Each selected transaction sends 23 bits `{write, physical_addr[5:0], data[15:0]}` MSB first, with
 STEP enabling each rising clock. Then hold STEP low until DONE and read 16 MISO bits, sampling
@@ -190,15 +191,38 @@ earlier accepted-stage results or diagnostics. See [build limits](info.md#build-
 
 ### External storage contract and remaining board requirements
 
-Inspection of the actual production path (`tt_um_protocol_emulator.sv` → `br_brick.sv` → `br_efpga_client.sv` / `br_sram_arbiter` → `br_sram_macro`) confirms that “external” means an **external producer accessing the same internal 64 × 16 SRAM**, not external packet RAM, a DMA ring, or an on-chip 512-byte FIFO. The serial client has a 23-bit command and 16-bit response shift register; these do not add addressable book/packet storage. There is no implemented external DRAM/SRAM/flash controller for QDF state. The concrete adapter added here is `host_write_commands`, for the already implemented 23-bit port—not an invented new buffer interface.
+Inspection of the actual production path (`tt_um_protocol_emulator.sv` → `br_brick.sv` → `br_efpga_client.sv` / `br_sram_arbiter` → `br_sram_macro`) confirms that “external” means an **external producer accessing the same internal 64 × 16 SRAM**, not external packet RAM, a DMA ring, or an on-chip 512-byte FIFO. The serial client has a 23-bit command and 16-bit response shift register; these do not add addressable book/packet storage. There is no implemented external DRAM/SRAM/flash controller for QDF state. `host_write_commands` encodes the existing 23-bit port. The additional `TtHost` / dedicated Arty bridge below now execute those transactions on physical pins. Neither is an invented external-memory interface.
 
-A board implementation still needs:
+The concrete board-capable implementation is now:
 
-1. An external host/MCU/FPGA with its own RAM for books, pending refreshes and the retained current packet (at least 512 packet bytes plus 160 bytes per ten-level quaternion book, **before** metadata, allocator/queue overhead and receiver snapshots). The current software allocations are host allocations, never ASIC storage.
-2. A real synchronous pin driver for host enable/disable turnaround, SELECT/STEP/MOSI, DONE/MISO response sampling, and independent `ui[7]` request. It must use the common clock or provide a separately engineered CDC solution; arbitrary asynchronous SPI is not the current contract. Serial status polling uses physical cells 8/9 for CPU word 4. Write echoes, ownership, bounded timeouts and abort/reinitialization must be handled. `host_write_commands` only supplies the eight write payloads.
-3. IMEM loading/padding and explicit mailbox-status initialization; reset retains hardware SRAM. Keep competing SRAM writers away from the mailbox. Respect request-low → READY → all eight halfword writes → request-high → ACCEPTED; do not raise load during live refill. An abandoned partial packet needs CPU restart and receiver resynchronization.
-4. A real monotonic scheduler and UTC source, a measured sustainable refill rate for the chosen instrument count, and a policy for stalls/deadline violations. Neither a 500 ns minimum phase nor functional simulation proves one-/five-second delivery deadlines.
-5. Board clock/voltage compatibility, the three QDF output signals and shared ground, measured mode-0 timing, and physical implementation signoff (placement, power, DRC/LVS, area and timing). No board run, new external-memory controller, or new physical closure is delivered by this host-only workstream.
+- [`TtHost`](../crates/protocol_emulator/src/qdf/host.rs): production duplex-byte-stream driver; initializes all 64 IMEM words (NOP padding), enables the host, initializes **both** status halfwords, starts the CPU, checks write echoes, and follows READY → eight writes → request-high → ACCEPTED → request-low → READY. Every transaction uses the existing physical halfword interface.
+- [`HostPublisher`](../crates/protocol_emulator/src/qdf/host.rs): owns `Publisher`, the driver and **one retained ≤512-byte HOST packet**. It polls only when the driver is ready and retains committed bytes before doing transport I/O. Dirty updates, emitted-I refresh anchors, monotonic rejection, message atomicity, CRC and sequence wrap still belong to the unchanged publisher/codec. Books and snapshots remain in host RAM; the retained packet is not put in ASIC SRAM or silently queued ahead.
+- [`qdf_board`](../crates/protocol_emulator/examples/qdf_board.rs): real Linux serial `File` backend configured with `stty`, elapsed `Instant` scheduling and UTC timestamps. It demonstrates two ten-level books, sleeps until `next_deadline`, then drains ordered packets. Use the dedicated **1,000,000-baud** image, not the 115200-baud OLED/demo loader. Take exclusive port ownership and reset the adapter before starting; see [board wiring and startup](arty_a7.md#dedicated-qdf-host-image).
+- [`arty_a7_qdf_bridge.sv`](../fpga/arty_a7_qdf_bridge.sv): synthesizable UART-to-TT pin controller, with a **registered 10 MHz forwarded clock** from Arty's 100 MHz E3 input. No async SPI assumption. It stages 128 bytes of IMEM in **external-host FPGA RAM**, not packets or books; its buffers do not enlarge the ASIC's single 128-byte SRAM. It waits for host-enable turnaround before driving shared pins, polls DONE with STEP low, samples MISO before stepping, and inserts a deselected TT cycle.
+
+### Error and deadline policy
+
+The adapter accepts one CRC-protected local command at a time and acknowledges it only after completion. This is a **local control protocol, not new QDF wire semantics**. Rust checks the echoed opcode, wrapping local command ID, response CRC, reserved bits and status. Invalid QDF envelopes/message contents are rejected before any pin operation. IMEM cannot boot until all 64 staged words are present.
+
+A physical DONE timeout after 32 TT clocks deselects the host and raises load to stop the CPU. A truncated UART request expires after 100 ms without touching the pins. A lost/corrupt reply, bad echo/status, OS I/O error or absolute transfer deadline poisons `TtHost`: there is **no automatic retry**, including when the sender cannot tell whether the final chunk completed. `HostPublisher::pending_packet()` retains the exact committed bytes and stops further sequence consumption. The CLI saves uncertain packets under `target/qdf-board/` before exiting. These files are evidence, **not replay instructions**. Reset the adapter/TT, discard any truncated receiver frame, and explicitly begin a new session; receivers recover books through fresh I/C/L events. If a persistent receiver is retained, the operator must choose a continuation sequence using the public `Publisher` API; the demo CLI restarts at `u32::MAX` and is not a persistent-session manager.
+
+OS reads must be bounded: the Linux backend uses raw 8N1, no flow control, VMIN=0/VTIME=5 (500 ms per read call, not per complete response). A fragmented `read_exact` can span multiple such waits. The monotonic deadline is checked before status-poll iterations and mailbox writes; it cannot preempt an OS read/write or stop an already accepted hardware command. In particular, the last handshake can finish successfully after the deadline. The example's two-second transfer budget is a stop policy, **not** proof of a two-second wire bound. Start lateness is returned in `HostDelivery`; a late poll coalesces current state and never bursts historical heartbeats/refreshes. USB-UART/OS scheduling, an overloaded instrument set and hardware stalls can still violate one-/five-second delivery goals.
+
+### Current implementation proof and remaining hardware gates
+
+The runner explicitly requires Bash for `ulimit -v` / `ulimit -c`; `shellcheck fpga/check_qdf_host.sh` and `bash -n fpga/check_qdf_host.sh` pass without suppression. `bash fpga/check_qdf_host.sh` passed warning-gated top lint, mapped Xilinx synthesis and the production-rate UART/pin simulation, one job under a 1 GiB address-space limit. The bench uses the manifest-selected **latest cascade-aware production TT top**, with cascade opt-in disabled, and the real synchronous IHP SRAM model; there are no memory setters, replacement CPUs or new production test hooks. `target/fpga/qdf-host/sources.sha256` and `source-stability.log` identify and check the source snapshot across the run.
+
+At **100 MHz Arty / 10 MHz TT / 1 Mbaud**, a valid 512-byte packet passed byte-for-byte with **57 refills**, **1,761,748 TT clocks (176.1748 ms)** total including post-transfer checks and an injected producer pause. CS-low was **1,732,033 clocks (173.2033 ms)**; the minimum observed SCK/setup phase was **52 clocks (5.2 µs)**. A sentinel at physical cell 63 remained unchanged. The bench also checks frame boundaries, DATA stability while SCK is high, CS hold, no runtime reset/load, incomplete/corrupt command rejection, IMEM interlock, write echoes, safe pin ownership, status-high initialization and timeout stop/deselect. These are digital simulation measurements, not electrical timing measurements or a fixed throughput guarantee. The earlier accelerated-UART run is not the basis of these production-rate numbers.
+
+Recorded driver-implementation validation: **62 QDF public tests**, including the optional preloaded RTL test, passed. The subsequent complete GNU workspace run also passes all ordinary tests and all three opt-in production integrations, including QDF preload; see [verification](verification.md#rust-model). The coverage command above now includes `qdf_host`; use an absolute root `target/` directory, one job, no debug info/incremental compilation, and the existing BFD host-linker wrapper when reproducing under the 1 GiB limit (LLD reserves excessive virtual address space). The host service tests exercise 512+48-byte two-instrument refreshes, sequence wrap, delayed-drain I anchors, monotonic rejection, no historical burst, retained failure evidence, stream/protocol/status/echo errors, and real monotonic deadline expiry. The unfiltered LLVM report `target/qdf-board-coverage.json` and strict audit `target/qdf-board-coverage-proof.txt` cover all executable QDF library sources: **841/841 lines, 897/897 regions, 84/84 functions**. No exclusions, coverage exemptions or production test hooks were added. The facade has only module exports. Fresh aggregate coverage remains disk-blocked; this scoped report is not substituted for it.
+
+Still required for physical operation:
+
+1. A supported external TT carrier with accessible common clock/reset, all eight `ui` pins, host/load pins, and the three QDF outputs; select/enable the correct TT design. Provide host RAM for books/snapshots and ≥512 retained packet bytes. No external DRAM controller was added to the ASIC.
+2. Verify TT I/O voltage, shared ground, level shifters, cable/clock skew and power sequencing. Arty's selected pins are **LVCMOS33**, which is not a claim that direct connection to an arbitrary TT board is safe. The controller launches TT controls 40 ns before its rising clock and samples return pins 60 ns after it; qualified board/ASIC timing must fit, and routed STA must still pass.
+3. Supply real board timing budgets to `fpga/arty_a7_qdf.xdc`, review CDC/unconstrained paths/setup/hold/DRC, implement with Vivado and program the exact selected device. No Vivado executable, Arty/FTDI JTAG device or serial port was found in the current environment; no bitstream, routed timing report or physical run is claimed.
+4. Confirm that the actual USB-UART backend supports 1 Mbaud and characterize host scheduling/refill throughput for the intended instrument population, then measure QDF electrical timing and recovery on the receiver.
+5. For optional ULPI integration, supply the actual PHY part, power/reset/VBUS plan and pin map first. The available `usb_ulpi_fs_cdc_link` interface has separate `sys_clk`/`phy_clk`, sys TX/RX handshakes, result status and PHY-side controls, but no physical part/pin assignment was found. This image does **not** instantiate it or invent a 60 MHz clock, CDC exceptions or electrical constraints. The standalone enumerating FS device is documented separately in [ULPI](usb_ulpi.md); it has no qualified connection to this board image.
 
 ### Verification entry points
 
@@ -212,7 +236,7 @@ sh tiny_tapeout/test/run_qdf.sh
 cargo xtask sv-check
 
 # Separate host/model/codec/receiver checks:
-CARGO_BUILD_JOBS=1 cargo test -p protocol_emulator --test qdf_publisher --test qdf_preloaded --test qdf_firmware --test qdf_codec --test qdf_receiver -- --test-threads=1
+CARGO_BUILD_JOBS=1 cargo test -p protocol_emulator --test qdf_host --test qdf_publisher --test qdf_preloaded --test qdf_firmware --test qdf_codec --test qdf_receiver -- --test-threads=1
 
 # Older full-Brick harness, NOT evidence of a pin-accessible hardware preload:
 cargo test -p protocol_emulator --test qdf_preloaded rtl_preloaded -- --ignored --nocapture

@@ -16,7 +16,7 @@ else:
     import test as conformance
 
 
-class MemoryDiscoveryTests(unittest.TestCase):
+class MemoryDiscoveryFixture(unittest.TestCase):
     def setUp(self) -> None:
         directory = TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -33,6 +33,8 @@ class MemoryDiscoveryTests(unittest.TestCase):
         ):
             return conformance.memory_programs()
 
+
+class MemoryDiscoveryTests(MemoryDiscoveryFixture):
     def test_all_memory_programs_have_explicit_categories(self) -> None:
         self.assertEqual(
             set(self.inventory()),
@@ -46,6 +48,7 @@ class MemoryDiscoveryTests(unittest.TestCase):
                 "qdf_stream.hex",
                 "usb_fs_capture.hex",
                 "usb_fs_stream_tx.hex",
+                "usb_cpu_tx.hex",
             },
             "discovery must account for every canonical memory program",
         )
@@ -197,6 +200,48 @@ class MemoryDiscoveryTests(unittest.TestCase):
                 self.inventory()
 
 
+class UsbCpuTxDiscoveryTests(MemoryDiscoveryFixture):
+    def test_usb_cpu_tx_requires_its_canonical_example_location(self) -> None:
+        (self.examples / "usb_cpu_tx.hex").rename(
+            self.programs / "usb_cpu_tx.hex"
+        )
+        with self.assertRaisesRegex(AssertionError, "requires the canonical"):
+            self.inventory()
+
+    def test_usb_cpu_tx_prerequisite_must_use_memory(self) -> None:
+        (self.examples / "usb_cpu_tx.hex").write_text(
+            "E000\n", encoding="utf-8"
+        )
+        with self.assertRaisesRegex(AssertionError, "missing.*usb_cpu_tx.hex"):
+            self.inventory()
+
+    def test_usb_cpu_tx_keeps_its_external_peripheral_prerequisite(
+        self,
+    ) -> None:
+        self.assertEqual(
+            conformance.USB_CPU_TX_PROGRAMS,
+            {"usb_cpu_tx.hex": conformance.Prerequisite.USB_CPU_TX},
+            "CPU-fed hardware TX must not inherit fixed-latency model tests",
+        )
+
+    def test_usb_cpu_tx_cannot_overlap_other_categories(self) -> None:
+        for name in (
+            "mem_rw.hex",
+            "qdf_stream.hex",
+            "usb_fs_capture.hex",
+            "usb_fs_stream_tx.hex",
+        ):
+            with (
+                self.subTest(name=name),
+                patch.dict(
+                    conformance.USB_CPU_TX_PROGRAMS,
+                    {name: conformance.Prerequisite.USB_CPU_TX},
+                ),
+                self.assertRaisesRegex(AssertionError, "must be disjoint"),
+            ):
+                self.inventory()
+
+
 class PrerequisiteExecutionTests(unittest.TestCase):
     def setUp(self) -> None:
         directory = TemporaryDirectory()
@@ -280,6 +325,43 @@ class PrerequisiteExecutionTests(unittest.TestCase):
             "stream TX must run its live-refill model and wire-oracle suite",
         )
         self.assertIn("dedicated QDF suites ran", output)
+
+    def test_usb_cpu_tx_includes_the_real_peripheral_and_tt_test(self) -> None:
+        with patch.dict(os.environ, self.environment):
+            output = conformance.check_usb_cpu_tx_programs()
+        self.assertEqual(
+            self.log.read_text(encoding="utf-8").splitlines(),
+            [
+                "test",
+                "--locked",
+                "--quiet",
+                "-p",
+                "protocol_emulator",
+                "--test",
+                "usb_firmware_peripheral_tx",
+                "--",
+                "--include-ignored",
+            ],
+            "CPU-fed TX must require the production TT/PDK peripheral test",
+        )
+        self.assertIn("dedicated QDF suites ran", output)
+
+    def test_usb_cpu_tx_failure_reports_the_dedicated_output(self) -> None:
+        self.environment["QDF_EXIT_CODE"] = "1"
+        with (
+            patch.dict(os.environ, self.environment),
+            self.assertRaisesRegex(
+                AssertionError, "(?s)USB CPU TX.*failed:.*fixture diagnostic"
+            ),
+        ):
+            conformance.check_usb_cpu_tx_programs()
+
+    def test_usb_cpu_tx_missing_cargo_is_an_error_not_a_skip(self) -> None:
+        with (
+            patch.dict(os.environ, {"PATH": ""}),
+            self.assertRaisesRegex(FileNotFoundError, "cargo"),
+        ):
+            conformance.check_usb_cpu_tx_programs()
 
     def test_usb_stream_tx_failure_reports_the_dedicated_output(self) -> None:
         self.environment["QDF_EXIT_CODE"] = "1"

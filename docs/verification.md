@@ -23,16 +23,21 @@ container (see [development.md](development.md)), in the order a change should p
 | eTPU Rust model | `cargo test --locked -p etpu` | cycle model, operation parser and signed/wrap boundary cases | all pass |
 | eTPU RTL with Marlin | `cargo test --locked -p hw_marlin --test etpu --target x86_64-unknown-linux-gnu` | eTPU RTL versus Rust model through Marlin and Verilator | every cycle matches |
 | RTL | `cargo xtask sv-check [cycles]` | every RTL module and testbench, see [SystemVerilog](#systemverilog) | lint, synthesis check, identical traces, and all testbenches pass |
-| QDF/1 | `cargo test -p protocol_emulator --test qdf_publisher --test qdf_codec --test qdf_receiver --test qdf_firmware --test qdf_preloaded -- --include-ignored` and `sh tiny_tapeout/test/run_qdf.sh` | host codec/receiver, Brick firmware, manifest-driven production TT preload/live refill, abort/reset and width guards | exact bytes/CRCs/timing through public pins, warning-fatal lint/synthesis and expected invalid-parameter rejection |
+| QDF/1 | `cargo test -p protocol_emulator --test qdf_host --test qdf_publisher --test qdf_codec --test qdf_receiver --test qdf_firmware --test qdf_preloaded -- --include-ignored` and `sh tiny_tapeout/test/run_qdf.sh` | host codec/receiver/driver, Brick firmware and production TT preload/live refill | exact bytes/CRCs/timing through public pins and typed uncertain-session errors |
+| QDF board driver | `bash fpga/check_qdf_host.sh` | 1 Mbaud UART bridge, 10 MHz TT clock, actual manifest/IHP SRAM | native/mapped checks, 512 bytes/57 refills; no bitstream or real-board claim |
 | USB FS CPU capture | `cargo test -p protocol_emulator --test usb_firmware_capture --test usb_firmware_tt_capture -- --include-ignored` | register-staged capture on the Rust Brick and 29 pin-only production TT/PDK vectors | exact raw slots/publication and host packet/error validation |
 | USB FS streaming experiment | `cargo test -p protocol_emulator --test usb_firmware_stream_tx` | live-refill DATA0/DATA1 on the uncached Rust Brick | six tests pass; exact five-EX-clock memory service required, not production RTL |
-| USB3 Polling | `cargo test -p protocol_emulator --test usb_superspeed_host_polling_model` | bounded downstream Gen1x1 state/timer/coding-state recovery model | public-API cases pass; not a full LTSSM |
-| USB4 host transport | `cargo test -p protocol_emulator --test usb4_routing --test usb4_packet --test usb4_transport` | HopID lifecycle, HEC, bounded payloads, queues and receiver-slot receipts | public-API cases pass; no wire-credit/controller/PHY claim |
-| Cascade edge | `sh scripts/check_multi_brick_edge.sh` | connectors, 1/2/3 real bricks, memory/reset/trap and fail-stop supervisor | RTL/netlist/generated equivalence; divergence detection is not coordinated lockstep |
+| USB FS peripheral TX | `cargo test -p protocol_emulator --test usb_firmware_peripheral_tx -- --include-ignored` | CPU GPIO feeder plus explicit external serializer/FIFO | production TT/PDK pins, safe underrun/abort and native/mapped/generated comparisons |
+| USB3 operation | `cargo test -p protocol_emulator --test usb_superspeed_port --test usb_superspeed_endpoint --test usb_superspeed_power` | downstream Gen1 packet/header/burst processing, retries and power deadlines | public API and actual-completion accounting; not complete LTSSM/PHY |
+| USB4 host operation | `cargo test -p protocol_emulator --test usb4_wire --test usb4_wire_credits --test usb4_configuration --test usb4_discovery --test usb4_notifications --test usb4_path --test usb4_management` | wire integrity/credits, observed topology, request ownership and bounded lifecycle | public response-driven checks; no physical-controller/compliance claim |
+| Cascade edge | `sh scripts/check_multi_brick_edge.sh` | connectors, 1/2/3 real bricks, coordinated stalls/traps and supervisor | exact-once retirement, held responses, RTL/netlist/generated equivalence; no rollback of committed halfwords |
 | Cascade board inventory | `sh fpga/check_cascade_board.sh tools` | explicit Vivado/part/JTAG target prerequisites | read-only availability check; no board implementation/programming claim |
 | ULPI FS/LS transport | `sh scripts/check_usb_ulpi_fs_frontend.sh` | standalone RTL and synthesized netlist; see [interface](usb_ulpi.md) | warning-free lint/synthesis and identical public-port scoreboard |
 | ULPI packet buffer | `sh scripts/check_usb_ulpi_fs_packet_buffer.sh` | two same-clock slots per direction at capacities 1, 2, 3, 5 and 128 | RTL/netlist public-port scoreboard; generated Veryl also checked when its tools are available |
 | Configured ULPI CDC | `sh scripts/check_usb_ulpi_integration.sh` | FS/LS PHY configuration, dual-clock mailboxes, configured link | RTL/netlist/generated comparisons, ten config/mailbox formal checks; not physical CDC or whole-wrapper formal signoff |
+| ULPI FS bulk | `sh scripts/check_usb_ulpi_bulk.sh` | CRC-checked transactions, retries and packet ownership | native/mapped/generated comparisons at all supported packet sizes |
+| ULPI enumerating FS device | `sh scripts/check_usb_ulpi_device.sh full` and `sh scripts/check_usb_ulpi_device.sh reset` | EP0, VBUS attachment, valid reset detection and ordered cancellation | native/mapped/generated public records and parameter rejection; no electrical/suspend-current claim |
+| Spade brick/cascade | `python3 spade/test/check_brick.py --help` | full production clients, functional IHP SRAM, signed eTPU and actual coordinated chain | native/Spade plus independent Hardcaml replay and mutations |
 | FPGA loader/OLED simulation | `sh fpga/check_arty_a7_reload.sh` | loader RTL/netlist and full Arty/OLED bench with Verilator >= 5.054 | six loader scenarios, two OLED images and reload interlock; `cargo xtask fpga-test` is the slower Icarus alternative |
 | FPGA synthesis | `cargo xtask fpga-synth` (or `scripts/fpga_synth.sh`) | SystemVerilog for the Arty A7-35T | Verilator lint and Yosys `check -assert` pass |
 | FPGA implementation | `VIVADO_ROOT=... cargo xtask fpga-vivado` (or `scripts/fpga_vivado.sh`) | hierarchical Yosys netlist for the Arty A7-35T | Vivado: DRC report written, 100 MHz setup timing met, bitstream written only then |
@@ -74,30 +79,51 @@ re-exports and constant tables need no LLVM record; functions, closures, async b
 opaque attributes do. Parse errors retain their source context, and nested runtime bodies cannot
 hide inside constant/type syntax. `cargo test -p xtask --test coverage` checks this public API.
 
-The final GNU workspace run passes **1,069 cases**, including all six Marlin tests. Both normally
-ignored QDF/production-TT USB capture cases also pass when run explicitly: **1,071 cases total**.
-The unchanged `cargo xtask coverage` passes **9,684/9,684 lines, 9,110/9,110 regions and 1,015/1,015
-functions**, with source completeness checked across 37 files. Runtime-source hashes remain
-unchanged through the later xtask-only fix. This is not branch or MC/DC coverage.
+The last complete GNU workspace snapshot passes format, all-target check, warning-fatal Clippy
+and **1,201 tests**, including all six Marlin tests. All three normally ignored production integrations also
+pass explicitly: QDF preload, USB TT capture and peripheral TX. Total: **1,204 passed, zero failed**.
+The deterministic xtask closed-pipe regression creates and closes the reader before spawning the
+writer, rather than racing a short child write. All 207 recorded Rust/Cargo input hashes remained
+stable. Exact commands, counts and fingerprints are in
+`target/rust-workspace-stable-final-20261216/REPORT.md`.
 
-Public-contract tests cover encoding boundaries, pending descriptor replacement, endpoint identity,
-scheduling, FEC rejection and Polling transitions. Shared validated encoding and explicit internal
-state invariants remove contradictory fallbacks without relaxing public validation, thresholds or
-exclusions. Exact commands, coverage and source hashes are retained under
-`target/rust-workspace-qdf-anchor-final-20261216/`; the final xtask follow-up and 905 stable input
-hashes are in `target/rust-workspace-xtask-final-20261216/`. The GNU build uses isolated Flex 2.6.4 with unchanged
-Verilator and Flex header pins; it does not use the host's incompatible Flex 2.6.10/header pair.
+Subsequent independent review found and fixed USB3 scheduling races: unsent LGO now rechecks
+current readiness and drains new work; the pending-header timer starts only for connector-completed
+headers, not reservations. LBAD additionally suspends it until an eligible replay of the current
+oldest retained header completes, even across late LGOOD or repeated LBAD. Eleven new public
+regressions cover these races; the final bounded direct run passes 34 port tests, nine power tests
+and both original reviewer repros, with metadata-only Clippy. USB4 review also
+corrected Lane IFC/EFC matching, paired-DW v2 path teardown/pending accesses and reserved priority
+zero. Its 33 focused public cases and changed-module zero-uncovered gate pass (452 lines /
+549 regions / 31 functions). These corrections **postdate the last full Cargo snapshot**; the full
+workspace/Clippy/coverage gates must be repeated after disk headroom is restored. Evidence is in
+`target/superspeed-final-review/` and `target/ws3b-usb4-validation/`.
+
+**Fresh aggregate coverage is resource-blocked, not passed.** The unchanged `cargo xtask coverage`
+was stopped during compilation to preserve 30 GiB free disk; no instrumented tests ran. The
+retained aggregate LCOV is stale for the expanded 56-file runtime tree and is not substituted.
+Before those reviewed corrections, owner-scoped reports measured 100% for SuperSpeed
+(3,055 lines / 3,156 regions / 319 functions), USB4 (2,759 / 2,968 / 272) and QDF
+(841 / 897 / 84). These are neither current aggregate coverage nor recertification of changed
+SuperSpeed lines; only the USB4 changed-module follow-up has fresh scoped coverage. Resume the unchanged zero-uncovered/source-completeness gate after additional
+space is available; no thresholds or exclusions were relaxed. This is not branch or MC/DC coverage.
+
+The GNU build uses retained Flex **2.6.4** with unchanged Verilator and header pins, not the host's
+incompatible Flex 2.6.10/header pair. SuperSpeed/USB4 scoped evidence is in
+`target/ws3b/superspeed-coverage.json` and `target/ws3b-usb4-current.json`.
 
 ## Python and physical-tool integration
 
 The full Python gate runs `ruff format --check .`, `ruff check .`, strict mypy with explicit
 package bases, syntax compilation, and pytest across `fpga`, `ocaml/transpiler/test`, `scripts`,
-`spade/test`, `test` and `veryl/test`. The final run passes **285 tests and 751 subtests**, with
-no skips. This includes all 13 optional staged integrations, both rotatable inventory checks,
-and the ten lower-metal helper tests. The fresh cocotb wrapper also passes its three cases.
+`spade/test`, `test` and `veryl/test`. The latest run passes **298 tests and 759 subtests**, with
+no skips, Ruff on all 73 Python files and strict mypy on 28 source files. This includes all 13
+optional staged integrations, both rotatable inventory checks and 16 lower-metal helper tests.
+The QDF script's supplementary ShellCheck finding was subsequently fixed by explicitly requiring
+Bash for its resource-limit builtins; Bash syntax, ShellCheck and its pin-level runner pass.
 
 Exact commands, tool versions and fixture environment are in
-`target/python-precommit-20261216/COMMANDS.md`. The optional physical tests use actual restored
+`target/python-global-final-20261216/REPORT.md`. The optional physical tests use actual restored
 bridge states and freshly generated real-design pin abstracts, not historical hardened outputs;
 passing them does not establish physical signoff. Their provenance and the compiler-matrix
 results are retained in `target/workstream6-verification-20261215/HANDOFF.md`.
@@ -123,9 +149,9 @@ CLI error paths without production hooks.
 
 The unchanged full `cargo xtask coverage-ocaml` passes **1,885/1,885 points across all 24 measured
 files**, with no zero-count points. The model run includes 54 software-model groups and 58
-Hardcaml groups; the separate transpiler regression now has ten suites. Coverage/source hashes
-are retained in `target/python-precommit-20261216/`, with the latest transpiler checks in
-`target/veryl-cdc-cast-review-20261216/`. The measured scope is the software model and
+Hardcaml groups; the separate transpiler regression now has **11 suites**. Coverage/source hashes
+are retained in `target/python-precommit-20261216/`, with final transpiler/brick/cascade checks in
+`target/spade-final-core-20261216/`. The measured scope is the software model and
 Hardcaml, not 100% instrumentation of the transpiler.
 
 Coverage uses bisect_ppx, which counts points: each branch of an `if`, each `match` arm and each
@@ -174,13 +200,20 @@ Spade through separate backends; see [README](../README.md#implementations) for 
 are used. Unsupported constructs return explicit errors rather than silently changing semantics.
 Edit the RTL, not the generated HDL sources.
 
-Spade translates the unsigned ALU, SRAM/instruction-bank leaves, full canonical `pe_nibble`,
-all eight banks of `pe_instruction_memory`, and the CPU at 2, 3 and 8 nibbles. It is **not a
-full-brick translation**. `python3 spade/test/check_cpu.py --help` describes **42,246 public-port
-comparisons and 288 independent arithmetic programs**, including memory backpressure, WAIT/DLY,
-pin jumps, traps and PC mutation detection. `python3 spade/test/check_canonical.py --help`
-describes **65,752 nibble, 30,454 instruction-memory and 2,048 wide/process comparisons**, with
-independent public-port expectations and mutation detection.
+Spade translates the full production CPU/eFPGA/eTPU/arbiter brick and coordinated two-brick
+chain. The explicit CLI `--ihp-sram` binding implements the functional IHP 64 × 16 contract;
+warning-fatal hierarchy checks require one actual SRAM and all real clients per brick. The final
+single-brick run covers **201,900 public-output comparisons** across directed and four seeded
+scenarios with independent Hardcaml replay. The final actual two-brick chain adds **1,135,950
+comparisons**, including no-NOP OUT-to-WAIT feedback, asymmetric contention, traps/reset and
+halfword assertions. Three CPU/fabric/eTPU mutations must be detected.
+
+`python3 spade/test/check_brick.py --help` describes the gate and tool arguments. Separate SRAM
+contract tests perform **1,090 comparisons**; signed eTPU checks run **256 jobs**, **4,353 native
+comparisons** and **512 independent results**. `check_cpu.py` retains **42,246 comparisons and
+288 arithmetic programs** at 2/3/8 nibbles. `check_canonical.py` retains **65,752 nibble, 30,454
+instruction-memory and 2,048 wide/process comparisons**. All 11 transpiler suites and emitted
+19-file production closure pass; hashes and commands are in `target/spade-final-core-20261216/`.
 
 Supported lowering includes bounded whole-value blocking `always_comb`/`if`/`case`, sequential
 whole-value/whole-word writes, parameter-specialized child hierarchy with clock forwarding,
@@ -194,12 +227,11 @@ Separate public CLI gates cover **5,513 packed-view comparisons**, **65,537 pack
 The exact supported subset and rejection contracts are in the
 [transpiler guide](../ocaml/transpiler/README.md#spade-packed-views).
 
-CPU lowering now supports checked unsigned runtime arithmetic/comparisons, dynamic bit reads,
-constant procedural partial writes, bounded nested loops and output-sensitive child scheduling.
-Signed dynamic indices are explicitly rejected rather than reinterpreted as unsigned. Full-brick
-composition still needs the external SRAM contract, enum/sequential-case clients, dynamic arbiter
-writes and remaining eFPGA/eTPU hierarchy. The [current blocker probes](../ocaml/transpiler/VALIDATION.md#current-first-lowering-blockers)
-record those limits; finite CPU comparisons are not full-brick equivalence.
+Production lowering includes enum/sequential-case clients, bounded dynamic packed writes/loops,
+signed eTPU arithmetic, ascending unpacked storage and cascade output concatenations. General
+signed dynamic indices/widening and X/Z-control equivalence remain fail-closed or outside the
+measured contract; production integration is not arbitrary-language or arbitrary-topology proof.
+See the [validation limits](../ocaml/transpiler/VALIDATION.md#current-first-lowering-blockers).
 
 `scripts/test_spade_alu.sh` regenerates the prefix ALU and exhaustively compares its result and
 group-generate/group-propagate outputs over 4,096 input combinations. The separate
@@ -232,7 +264,7 @@ existing Veryl project separately, from `veryl/`, run `veryl fmt --check`, `very
 `veryl build`. Regeneration uses the OCaml emitter followed by two `veryl fmt` passes and
 `veryl fmt --check`; Veryl 0.23.0 needs the second pass to stabilize wrapped grid expressions.
 The public `scripts/test_veryl_checks.sh` runner enforces this formatted-source parity for
-all 34 production inputs, including the TT wrapper outside `systemverilog/rtl/`. Literal
+all production inputs, including the TT wrapper outside `systemverilog/rtl/`. Literal
 `initial $fatal(0|1|2, "literal")` guards preserve generate scope using the existing simulation-only
 embed path; unsupported initial forms/arguments and unsafe embed text are rejected. These guards
 do not synthesize runtime hardware.
@@ -257,6 +289,33 @@ checks on eight directed cases, and tests detection of CPU, fabric and MAC mutat
 validates the source sets it compiles, not conformance to the target architecture. See the
 [regression documentation](../veryl/test/README.md) for scenarios and limits. You can select
 Veryl with `VERYL=target/tools/bin/veryl`.
+
+### Simulator provenance
+
+The generated variable-input control tests expose upstream Icarus issue **#1730** in the pinned
+13.0 release: an `input var` is incorrectly coerced to inout. Validation uses the paired compiler/
+runtime built from exact release commit `dfeee909ed9f20b4870dd93423156c0170c0e1ff`, with upstream
+fix `708c77e540732adcef08506aee97e9005902c7bf` backported and explicitly labeled
+`v13_0+input-var-708c77e54073`. No repository tool pin or HDL warning policy was changed.
+Do not describe this as an unmodified pinned-tool pass.
+
+The retained installation is `target/iverilog-conformance-20261216/install-patched/`; put its
+`bin` directory first on `PATH`, keeping its sibling `lib/ivl` tree and matching `vvp`. Build
+commands, the exact two-file patch, upstream regression and tool hashes are in that directory's
+parent `HANDOFF.md`. Upstream validation passes **3,013** compiler/runtime cases, **284** Python
+cases and **76** configured VPI cases. Nine unsupported optional legacy PLI-1 tests are not
+claimed passing. Both clean release and backport retain an existing negative-diagnostic gap for
+an invalid procedural write to an input variable; no valid production design relies on that.
+
+Before the reset-only update, `test-veryl-checks`, `hdl-check`, full `sv-check` and the 493-cycle
+brick/mutation gate passed on the final coordinated core. After reset regeneration, `hdl-check`
+and affected native/generated/mapped tests pass: **180,763 public records per implementation**
+across device/PHY cases and **28** native/generated invalid-threshold rejection cases. Mapped
+device binaries were hash-verified and rerun, not rebuilt in this last generated comparison;
+the native owner separately rebuilt its complete native/mapped gate. Only the two expected
+counterparts changed; other production sources/outputs match the previous audit. The final
+full `sv-check` attempt and fresh `test-veryl-checks` rerun are disk-blocked, not current full
+passes. Evidence: `target/veryl-usb-reset-20261216/outcome.json`.
 
 ## Cross-model traces
 
@@ -283,7 +342,7 @@ CPU traces and memory events. The PDK model is needed for the SRAM wrapper and A
 simulations (see [development](development.md)). These regressions exercise the checked-in RTL;
 target-brick integration status is tracked in [status](STATUS.md).
 
-The four QDF listings and `usb_fs_capture` are explicitly classified as prerequisite-dependent,
+The four QDF listings, `usb_fs_capture` and peripheral-assisted `usb_cpu_tx` are explicitly classified as prerequisite-dependent,
 not run against uninitialized SRAM/constant input or silently omitted. `usb_fs_stream_tx` is
 separately classified as a model-only live-refill experiment: its dedicated Rust Brick suite
 must pass, but no cached RTL trace equivalence is claimed. `sv-check` and both cocotb
@@ -298,15 +357,24 @@ The original three self-contained memory fixtures retain their instruction-deriv
 expectations and exhaustive discovery guard. See [QDF](qdf.md) and the
 [USB capture guide](../examples/usb_fs_capture.md).
 
-The final full run passed **313 trace/event comparisons** at 200 cycles; the dedicated
-prerequisite and model-only suites run in addition. The one-cycle smoke also passes. The cascade
-and configured-ULPI focused runners remain explicit commands, not silently registered as general
-trace comparisons. Configured ULPI passes 21 RTL/netlist/generated cases and ten config/mailbox
-formal checks; eight mailbox X/Z variants and six cascade generated-equivalence pairs also pass.
-The whole configured wrapper is not proven by those block-level formal checks. Supplementary
-lint across all 33 standalone module tops passes 32; the existing diagnostic `br_etpu1` in
-`br_etpu_corner.sv` still reports filename mismatch and a missing final newline. This is separate
-from the passing standard production RTL gate.
+The last completed full run passed **321 trace/event comparisons** at 200 cycles on the final
+coordinated core, with dedicated prerequisite/model-only suites in addition. One-cycle smoke
+passed. The reset-only follow-up has fresh affected-device and `hdl-check` results, but the last
+full RTL rerun stopped at the disk guard; see [simulator provenance](#simulator-provenance).
+
+Cascade tests include no-NOP OUT-to-WAIT at 1/2/3 ranks, asymmetric memory/eTPU/eFPGA stalls,
+retained responses, exact request counts and a 24-offset partial-halfword abort sweep. Older
+MEM/WB/OUT retire once during an EX stall; shared trap/reset veto remains. Abort does not undo
+an SRAM halfword already granted. Generated comparisons and the Spade chain exercise the same
+public stimulus. Configured ULPI retains its ten config/mailbox formal checks; these do not
+prove whole-wrapper or physical CDC safety. The autonomous device's full native/mapped runner
+passes 11 device variants and 13 matching trace pairs (**181,146 rows**) plus 28 reset-parameter
+rejections. Four required device mutations are detected.
+
+Standalone-top lint now passes all **41** native tops. The diagnostic `br_etpu_corner` module
+matches its filename and has a final newline; a thin `br_etpu1.sv` compatibility wrapper preserves
+the old top. Public-port and blackbox-flattening checks verify compatibility, not physical
+qualification of that diagnostic.
 
 Use `tb/tb_br_sram_arbiter.sv` for simultaneous requests, round-robin progress and tagged
 responses. For target integration, check low/high CPU access order, invalid addresses, fabric
@@ -363,17 +431,23 @@ Magic markers, slow setup **−3.313411 ns**, and antenna/electrical violations.
 terminal export passes the **real pinned Tiny Tapeout precheck, 10/10 applicable checks**. Its
 PDN/export changes are target-only; precheck success does not certify timing or production defaults.
 
-Later candidates remove the four Magic markers in filled diagnostic geometry and retain native
-routing DRC0, but do not obtain an accepted outer route because antenna repair still fails. CK
-proves actual lower-metal protection for all five former CI offenders, then reports **six different
-antenna violations** (five Metal3, one Metal2). Fresh extraction on that unfilled route has
-**−0.801379 ns slow setup across five paths**, SRAM DIN7 slew **0.598861 > 0.595200 ns**, DOUT11
-capacitance **0.068925 > 0.064 pF**, and clock fanout **9 > 8**. The separate sizing experiment's
-improved estimates still need routing/extraction. Neither has accepted filled signoff or a
-replacement precheck. Separate diagnostic results must not be combined into a signoff claim.
-Exact source, tool, PDK, configuration, insertion-history and report evidence for each candidate is
-indexed in the [physical record](../scripts/librelane/staged/RESULTS.md). Tool pins and acceptance
-guards remain unchanged.
+The latest **CO four-helper** candidate preserves the repaired local geometry and qualifies the
+same exact ODB with **native routing DRC0, antenna0, connected VPWR/VGND and complete-history
+origin/ownership/capacity/placement audits**. Fresh extraction/three-corner STA has **zero slew,
+capacitance, fanout, hold or partial-annotation violations**. Setup still fails: slow WNS
+**−0.513560 ns**, at the CPU zero flag plus four wrapper outputs. Three former failing output
+paths now pass. Original displacement remains **30.24/37.8 µm**, within unchanged 500/100 µm
+bounds. Default-mode sequential equivalence to the frozen physical RTL proves **8,731 points,
+zero unproven**, with all 17 canonical source hashes checked.
+
+This is **not filled signoff or precheck**: fill, foundry DRC/LVS and fresh precheck were not run
+on this candidate because setup fails. Pin-swap diagnostics that failed restoration are explicitly
+disqualified. The experimental route planner remains under `target/`, not promoted into production
+hooks while its lint issues remain. Further exports stopped at the 30 GiB disk floor. Exact
+candidate receipt: `target/physical-audit/current-host-cn-20261216/result/co-closure.json`.
+The [physical record](../scripts/librelane/staged/RESULTS.md) preserves separate source/tool/PDK/
+configuration/history evidence. No old BL precheck or unrelated ECO estimate is combined with
+this candidate; acceptance guards remain unchanged.
 
 ## SystemC model
 

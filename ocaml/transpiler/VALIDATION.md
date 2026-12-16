@@ -2,7 +2,8 @@
 
 Follow the [coding rules](../../coding_rules/README.md). Current checks cover Spade CPU
 lowering at 2, 3 and 8 nibbles and complete production Veryl generation, including explicitly
-annotated CDC. Full Spade brick translation and physical closure remain unvalidated.
+annotated CDC. The production Spade brick now has an explicit functional SRAM binding
+and full directed/seeded public-port co-simulation; physical closure remains separate.
 
 The earlier investigation below dates from 2026-12-14 and is retained as historical evidence;
 the later CPU and CDC sections supersede its narrower translation scope. FPGA implementation
@@ -280,6 +281,53 @@ no canonical RTL, checked-in generated source or central documentation is edited
 The prior full Spade and CDC trace matrices are retained evidence, not rerun here:
 this emitter-only change leaves their production Veryl bytes unchanged. Exact
 commands, input/source hashes and parity file lists are in the retained report.
+
+### Constant continuous drivers in generate alternatives (2026-12-16)
+
+The coordinated CPU has procedural response registers in its cascade branch and
+constant continuous drivers in its direct branch. Module-wide driver collection
+must keep those destinations as variables. Previously, Veryl turned the constant
+assignments into zero-sensitivity `always_comb` processes. The emitter now inserts
+an assignment-local, exactly typed `tri` source inside the continuous branch and
+copies it to the original variable. No driver is inserted in the procedural branch;
+width, signedness and four-state fills retain their assignment context. Mixed partial
+writes, unpacked aggregates and non-logic types are not newly supported by this fix.
+The prefix CPU bench explicitly connects `cascade_advance` to one and leaves its
+unused cascade outputs open, matching its direct-mode configuration.
+
+The public API regression checks branch-local constants, signed types, stable and
+collision-free names, and the CDC discovery second render. The public CLI fixture
+`veryl_constant_controls.sv` compiles with real Veryl and compares native/generated
+constant and registered branches against an independent scoreboard at widths 3,
+8 and 17. It covers X/Z fills, signed extension, internal child inputs, wire
+initializers and pre-/post-clock old-state observations. The pre-fix emitter hash
+`e449c9247045522d333cd1bea649a84e1910a6bc3d113cc93a40d762d0896106`
+reproduces seven zero-sensitivity warnings and is rejected by this unchanged runner.
+
+Fresh evidence is under `target/veryl-constant-drivers-20261216/`:
+
+- All eleven forced OCaml transpiler suites pass, including the Spade signed-index,
+  signed-constant and nested-widening guards.
+- Four public fixtures pass real Veryl formatting/build and warning-fatal Icarus
+  compile/simulation: 6,144 prefix checks, 2,049 storage checks and 1,026
+  constant/registered checks at each of the three widths (each checks both DUTs).
+- All 42 production units pass `veryl fmt` twice, `fmt --check`, `check` and `build`.
+  All sixteen native/generated CPU/eTPU prefix simulations pass: CPU SLICES 2, 3,
+  5 and 8; eTPU ACC_W 8, 17, 24 and 32. Production inputs and compiler/library hashes
+  remain stable during this run. Exact commands are in `production-results.json`.
+- Comparing the pre-fix and fixed emitter against the **same current inputs**, 41
+  of 42 formatted Veryl files are byte-identical; only `protocol_emulator.veryl`
+  changes. All 19 production Spade files are byte-identical. This is emission parity,
+  not a new full-brick behavioral run. Older retained Spade output differs in two
+  files because the coordinated core RTL changed separately.
+- Python syntax, Ruff formatting/lint and strict mypy pass for the modified runner.
+
+The scratch run uses Veryl 0.23.0 and the separately documented Icarus 13.0 input-var
+conformance backport, with one CPU and a 2-GiB address-space cap. At this verification,
+the checked-in `protocol_emulator.veryl` still needs regeneration by its owner;
+no checked-in generated source or canonical RTL is changed by this fix. Final global
+source-parity/brick gates remain the generator/parent owner's responsibility after
+coordinated core hashes are finalized. No diagnostic waiver is added.
 
 ### Concurrent RTL integration (2026-12-15)
 
@@ -562,7 +610,39 @@ For the generated-grid compile, replace only the eleven `systemverilog/rtl/`
 source paths with `veryl/sv/` and use `/work/build/generated-grid.vvp` as the output.
 The bench, timeunit source and functional PDK models stay unchanged.
 
-## Spade: full CPU co-simulation, remaining brick layers
+### Ascending unpacked storage and open input-port blocker (2026-12-16)
+
+Zero-based unpacked ranges now support both `[DEPTH-1:0]` and `[0:DEPTH-1]`.
+Each numeric element index is preserved. Veryl continues to reject whole-array
+uses/initializers of ranged arrays; Spade retains its no-aggregate unpacked storage
+contract, checked index widths/signedness and 1..1024 length bounds. Packed-range
+restrictions and nonzero-based unpacked-range rejection are unchanged.
+
+Fresh evidence is under `target/transpiler-boundaries-20261216/final/`:
+
+- All **11 transpiler suites** pass, including ascending/descending public Spade
+  output parity and invalid-bound regressions.
+- All eight scoped Python files pass Ruff format/lint and strict mypy.
+- The real Veryl prefix/storage runner passes **6,144** existing prefix cases and
+  **2,049** ascending/descending storage checks against native RTL and an independent
+  scoreboard, including X/Z data, uninitialized storage, holds and NBA old-state reads.
+- All **38 current production inputs**, including `usb_cpu_tx`, generate; real Veryl
+  format twice, format-check, check and build pass in scratch.
+- The current Spade executable regenerates all **19** previously co-simulated production
+  brick/cascade sources byte-identically. No new full Spade compilation is claimed.
+
+The separate `tb_pe_cascade_control` generated-Icarus gate is **still blocked**, not
+passed. An isolated source with an entirely unused `input var logic` reproduces
+input-to-inout coercion even with no tri net or identity assignment. The installed
+Veryl 0.23 emitter unconditionally prints `var` on input ports; asking for `input tri
+logic` instead prints invalid `input var tri logic`. Input-value casts inside the
+module do not fix this behavior and that attempted change was removed. The unchanged
+control bench still reports eight multiple-driver errors. No warning waiver, native
+bench change, port tie-off, wrapper hierarchy, or generated-SV patch was applied.
+Resolving that gate requires a reviewed input-port representation/toolchain remedy;
+it is not evidence of a passing global parity gate.
+
+## Spade: full CPU and production brick co-simulation
 
 The public ALU runner now uses the shared `tb_alu.sv` entrypoint, which instantiates
 `spade/test/tb_alu_prefix.sv`. It regenerates and compiles the current `(f, group_g, group_p)`
@@ -842,11 +922,14 @@ this review fix. The known-control and four-state limitations above still apply.
 
 ### Current first lowering blockers
 
+This retained pre-binding snapshot is superseded by the production brick section below.
+The ordinary CLI without `--ihp-sram` still fails closed on the missing external macro.
+
 `check_generate.py` and `check_packed_connectivity.py` now require four successful canonical
 translations. CPU probes use dependency-only source sets. Rejected translations require
 exit 1, exact stderr, empty stdout and no partially emitted files.
 
-| Target | Current result |
+| Target | Pre-binding result |
 | --- | --- |
 | `pe_nibble` | Full translation, compilation and public-port co-simulation pass |
 | `pe_instruction_memory` | Eight-bank translation, compilation and co-simulation pass |
@@ -854,10 +937,10 @@ exit 1, exact stderr, empty stdout and no partially emitted files.
 | `pe_cpu32` | Parameterized wrapper translation passes; 32-bit core co-simulation passes |
 | `br_brick` | `module br_brick: module RM_IHPSG13_1P_64x16_c2 is not in the sources` |
 
-No external SRAM stand-in was inserted. The PDK macro's active-high enable/read/write,
-write-through, output-hold, unknown-initial-memory and mandatory `A_DLY=1` contract still
-needs an explicit, validated external binding/model; a dummy zero memory is not equivalent.
-Direct unchanged-source probes additionally report:
+At that checkpoint no external SRAM binding was provided. The macro's active-high
+enable/read/write, write-through, output-hold, unknown-initial-memory and mandatory
+`A_DLY=1` contract required an explicit functional model, not a dummy zero memory.
+The earlier unchanged-source probes reported:
 
 - `br_cpu_sram_client` and `br_efpga_client`: `typedef state_t is not supported yet`.
 - `br_sram_arbiter`: `candidate is not a constant` (dynamic procedural bit writes and
@@ -866,12 +949,90 @@ Direct unchanged-source probes additionally report:
 
 Exact probe output is retained in
 [`diagnostics.txt`](../../target/spade-ws2-brick-probes/diagnostics.txt).
-Enum typing/constants, sequential cases, dynamic procedural partial writes, eFPGA/eTPU
-semantics, macro integration, and real cascaded/shared-fetch brick co-simulation remain
-separate layers. Dynamic indexed starts, selects after a part select, continuous unpacked
-array writes, and sequential partial writes remain errors. `always_ff` bounded loops now
-expand, but cases still reject. Active initial fatal/elaboration tasks still reject;
-unknown initial forms fail parsing even in inactive branches.
+The production-brick increment below implements enum constants, sequential cases,
+packed partial writes, signed eTPU arithmetic and explicit macro integration. Dynamic
+indexed part-select starts, selects after a part select and continuous unpacked array
+writes remain unsupported. Active initial fatal/elaboration tasks still reject; unknown
+initial forms fail parsing even in inactive branches.
+
+### Production Spade brick and coordinated cascade (2026-12-16)
+
+The public `spade/test/check_brick.py` gate uses `spade --ihp-sram` to translate the
+actual `br_brick` dependency closure. The binding models the 64×16 macro's functional
+contract, including unknown initial memory/output, enabled writes, REN-controlled
+read/write-through and output hold. Every instantiated `A_DLY` must be constant one;
+ordinary lowering without the opt-in still rejects the missing macro. Binding filenames
+are hygienic when an authored input is itself named `ihp_sram_binding`.
+
+The closure retains the real CPU, enum/sequential-case clients, dynamic arbiter,
+serial eFPGA, eTPU port and signed MAC. Lowering preserves old-state nonblocking RHS
+reads, source-order partial-write priority, disjoint-bit ownership across processes,
+current-environment dynamic blocking indices, checked packed order/width and
+output-sensitive hierarchical scheduling. It does not flatten away brick state.
+Local unsigned enums are checked for duplicate values/overflow. Explicit runtime
+signed extension and truncated equal-width products implement the production eTPU;
+inherited signed constant/conditional widening and signed dynamic indices still reject.
+
+The integration bench reuses the unchanged canonical directed stimulus and the existing
+Hardcaml seeds 1, 7, 42 and 99, with native and raw generated instances driven together.
+It compares each public output whose native vector is known, retains original assertions,
+and replays the same trace in the independent Hardcaml model. The separate macro bench
+checks unknown initial state explicitly. Three native-reference mutations (CPU store,
+serial-fabric store and eTPU stream count) must produce public divergence.
+
+The final public run passed with the following measured scope:
+
+| Gate | Measured result |
+| --- | --- |
+| Directed production brick | 493 cycles, 9,324 public-output comparisons |
+| Four production-brick seeds | 2,434 cycles and 48,144 comparisons each; seeds 1, 7, 42, 99 |
+| Combined single-brick traces | 10,229 cycles, 201,900 comparisons; all five independent Hardcaml replays pass |
+| Functional SRAM contract | 1,090 native/independent comparisons, including initial unknown memory/output |
+| Signed production eTPU | 256 jobs, 4,353 native comparisons, 512 independent ReLU results |
+| Mutation sensitivity | CPU-store, serial-fabric-store and eTPU-count mutations all rejected |
+| Actual coordinated two-brick chain | 921,720 known public-output comparisons; original directed assertions pass |
+| Hierarchy/driver checks | Warning-fatal Yosys `hierarchy -check` and `check -assert`; exactly one SRAM and real client set per brick, two in the chain |
+
+`final/results.json` records exact commands, working directories, elapsed times and
+zero exit codes for all 14 final driver steps. This includes all **11 transpiler suites**
+(the ten existing suites plus the brick suite), Ruff formatting/lint and strict mypy
+on all eight scoped Python files, plus fresh CPU, canonical, conditional-generate,
+packed-connectivity and packed-view gates. The final CPU gate checks 42,246 public
+outputs; canonical gates check 65,752 nibble, 30,454 instruction-memory and 2,048
+wide-value cases; packed gates check 65,537 connectivity, 131,073 storage and 5,513
+view cases; conditional generates check 2,050 cases. Their rejection probes,
+mutations and synthesis/lint checks also pass.
+
+The final driver verifies stable source/tool hashes and byte-identical regeneration
+of all **19** production Spade files, including the SRAM-binding filename-collision
+CLI/real-compiler regression. Exact generated/raw-HDL hashes, canonical inputs,
+bench inputs and owned-source manifests are retained with the results. No raw
+Spade-generated HDL is modified for simulation.
+
+The supplemental full OCaml run retains **1,885/1,885** covered points in 24
+model/Hardcaml source files, all 25 summary rows at 100.00%, and all 25 HTML reports
+without zero-count points. This is the existing model/Hardcaml coverage scope,
+**not transpiler instrumentation**. No OCaml code changed after that run. Real Veryl
+format-twice, format-check, check and build also pass on 18 emitted fixture modules,
+including CDC/localparam cast ordering and defaulted child inputs.
+
+Artifacts and exact command logs are under `target/spade-brick-final-20261216/`:
+`final/` is authoritative for the final public gates, `supplement/` for full OCaml
+coverage, and `logs/veryl-*.log` plus `veryl-fixtures/` for real Veryl checks. Earlier
+aggregate-driver failures are retained, not presented as passing runs.
+Resource-bound detached containers use one CPU and 3 GiB, no network or lifetime timeout;
+Spade gets a 64-MiB stack. Raw generated Verilog is never patched. Scratch native copies
+rename modules and use the identical command-file timescale instead of mixed explicit
+and default time units. The pre-binding probe errors above are retained historical
+results, not current supported-layer limits.
+
+Remaining unsupported semantics include general signed arithmetic/relations, signed
+public ports, context-dependent arithmetic widening, signed runtime indices without a
+range proof, runtime indexed part-select starts, selections after part selects,
+continuous unpacked-array writes, multiple clocks/CDC and active initialization/tasks.
+Known-control integration traces do not establish general X/Z-control or single-bit Z
+equivalence. The functional SRAM binding is not a timing/analog macro proof; co-simulation
+does not establish physical closure or arbitrary-topology U-cascade equivalence.
 
 ## Arty target-brick synthesis and hardware: retained evidence only
 

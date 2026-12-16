@@ -14,6 +14,10 @@ module tb_spade_cpu #(
   logic mem_rsp_valid = 1'b0;
   logic [31:0] mem_rsp_data = '0;
   wire [85:0] actual;
+  wire [23:0] cascade_actual;
+  wire cascade_ready, cascade_pending;
+  wire [5:0] cascade_pc;
+  wire [15:0] cascade_word;
   wire [85:0] expected_ports;
   wire [7:0] pins_out;
   wire [5:0] pc;
@@ -42,7 +46,8 @@ module tb_spade_cpu #(
       .mem_rsp_data_i(mem_rsp_data), .carry_lo_in_i(1'b0), .zero_lo_in_i(1'b1),
       .shl_lo_in_f_i(1'b0), .shl_lo_in_q_i(1'b0),
       .shr_hi_in_f_i(1'b0), .shr_hi_in_q_i(1'b0),
-      .flag_c_hi_in_i(1'b0), .flag_z_hi_in_i(1'b0), .output__(actual)
+      .flag_c_hi_in_i(1'b0), .flag_z_hi_in_i(1'b0),
+            .cascade_advance_i(1'b1), .output__({actual, cascade_actual})
   );
   reference_protocol_emulator #(.SLICES(SLICES)) native(
       .clk, .rst_n, .pins_in, .pins_out, .pc, .imem_we, .imem_addr, .imem_data,
@@ -57,7 +62,10 @@ module tb_spade_cpu #(
       .shr_hi_in_f(1'b0), .shr_hi_in_q(1'b0),
       .shr_lo_out_f(shr_f), .shr_lo_out_q(shr_q),
       .flag_c_hi_in(1'b0), .flag_z_hi_in(1'b0),
-      .flag_c_lo_out(flag_c), .flag_z_lo_out(flag_z)
+      .flag_c_lo_out(flag_c), .flag_z_lo_out(flag_z),
+      .cascade_advance(1'b1), .cascade_ready(cascade_ready),
+      .cascade_trap_pending(cascade_pending), .cascade_trap_pc(cascade_pc),
+      .cascade_trap_word(cascade_word)
   );
   assign expected_ports = {pins_out, pc, trap, trap_pc, trap_word,
       req_valid, req_write, req_addr, req_wdata,
@@ -77,6 +85,10 @@ module tb_spade_cpu #(
       $fatal(1, "FAIL: CPU memory request mismatch actual=%h native=%h", actual, expected_ports);
     if (!$isunknown(expected_ports[7:0]) && actual[7:0] !== expected_ports[7:0])
       $fatal(1, "FAIL: CPU known link mismatch actual=%h native=%h", actual, expected_ports);
+    if (cascade_actual[23:22] !== {cascade_ready, cascade_pending})
+      $fatal(1, "FAIL: CPU cascade status mismatch");
+    if (cascade_pending && cascade_actual[21:0] !== {cascade_pc, cascade_word})
+      $fatal(1, "FAIL: CPU cascade trap metadata mismatch");
     checks = checks + 1;
   endtask
 

@@ -362,6 +362,8 @@ let rec evaluate env = function
       | Ir.Shift_right -> a lsr b
       | Ir.Add -> a + b
       | Ir.Subtract -> a - b
+      | Ir.Multiply -> a * b
+      | Ir.Shift_left -> a lsl b
       | Ir.Less -> if a < b then 1 else 0
       | Ir.Less_equal -> if a <= b then 1 else 0
       | Ir.Greater -> if a > b then 1 else 0
@@ -501,14 +503,14 @@ endmodule|} in
   in
   List.iter (fun (body, message) -> reject body message)
     [ ("always_ff @(posedge clk) q = data;", "blocking assignments");
-      ("always_ff @(posedge clk) q[0] <= en;", "partial scalar writes");
+      ("always_ff @(posedge clk) q[0] <= en; always_ff @(posedge clk) q[0]<=en;", "overlapping always_ff drivers");
       ("always_ff @(posedge clk) q <= data; always_ff @(posedge clk) q <= data;", "overlapping always_ff drivers");
       ("always_ff @(posedge clk) q <= data; assign q=data;", "two drivers");
       ("always_ff @(posedge clk) q <= data; always_ff @(posedge other) q <= data;", "multiple clocks");
       ("always_ff @(posedge en) q <= {4{en}};", "cannot be used as data");
       ("always_ff @(posedge addr) q <= data;", "must be a one-bit input");
       ("always_ff @(posedge clk) begin logic tmp; q <= data; end", "local declarations");
-      ("always_ff @(posedge clk) case(en) default: q<=data; endcase", "case statements");
+      ("always_ff @(posedge clk) case(en) default: q<=data; default: q<=data; endcase", "multiple defaults");
       ("always_ff @(posedge clk) for(int i=0;i<addr;i++) q<=data;", "addr is not a constant");
       ("always_ff @(posedge clk) $display(\"x\"); assign q=data;", "system tasks");
       ("logic [3:0] cells [3]; always_ff @(posedge clk) cells[addr]<=data; assign q=cells[addr];", "power-of-two");
@@ -522,7 +524,7 @@ endmodule|} in
       ("logic [3:0] cells [4:1]; assign q=data;", "array ranges must end at index 0");
       ("logic [3:0] cells [1025]; assign q=data;", "array length");
       ("logic [3:0] cells [4][4]; assign q=data;", "more than one unpacked dimension");
-      ("logic [3:0] cells [4]; always_ff @(posedge clk) cells[0][0]<=en; assign q=data;", "whole array words");
+      ("logic [3:0] cells [4]; always_ff @(posedge clk) cells[0][4]<=en; assign q=data;", "outside array");
       ("logic [3:0] x=4'd0; assign q=x;", "initialised in its declaration");
       ("wire [3:0] x; always_ff @(posedge clk) x<=data; assign q=x;", "cannot drive wire");
       ("bit [3:0] x; always_ff @(posedge clk) x<=data; assign q=x;", "unsupported two-state coercion and zero initialisation");

@@ -177,6 +177,7 @@ type port = {
   ptype : data_type;
   pname : string;
   shared_sync_reset : bool;
+  default_value : expr option;
 }
 
 type module_def = {

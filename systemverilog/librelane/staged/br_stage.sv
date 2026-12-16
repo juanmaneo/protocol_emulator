@@ -117,6 +117,10 @@ module br_stage #(
   logic [3:0][1:0]   snoop_client;
 
 
+  wire unused_cascade_ready_0;
+  wire unused_cascade_trap_pending_0;
+  wire [5:0] unused_cascade_trap_pc_0;
+  wire [15:0] unused_cascade_trap_word_0;
   pe_cpu32 #(
       .HAS_LO(HAS_LO),
       .HAS_HI(HAS_HI)
@@ -132,6 +136,11 @@ module br_stage #(
       .trap,
       .trap_pc,
       .trap_word,
+      .cascade_advance(1'b1),
+      .cascade_ready(unused_cascade_ready_0),
+      .cascade_trap_pending(unused_cascade_trap_pending_0),
+      .cascade_trap_pc(unused_cascade_trap_pc_0),
+      .cascade_trap_word(unused_cascade_trap_word_0),
       .mem_req_valid,
       .mem_req_write,
       .mem_req_addr,

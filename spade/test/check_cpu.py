@@ -21,7 +21,7 @@ else:
     import check_packed_views
 
 
-CPU_PORT_COUNT = 34
+CPU_PORT_COUNT = 39
 MIN_SLICES = 2
 
 
@@ -33,7 +33,7 @@ def wrapper(source: Path, *, slices: int) -> str:
     """Keep public ports; specialize only parent parameters."""
     header, separator, _ = source.read_text(encoding="utf-8").partition(");")
     ports = re.findall(
-        r"^\s*(?:input|output)\s+logic[^\n]*?\b(\w+)\s*(?:,|$)",
+        r"^\s*(?:input|output)\s+logic[^\n]*?\b(\w+)\s*(?:=\s*[^,\n]+)?\s*(?:,|$)",
         header,
         re.MULTILINE,
     )
@@ -47,7 +47,7 @@ def wrapper(source: Path, *, slices: int) -> str:
             "parameter int SLICES = 2", f"parameter int SLICES = {slices}"
         )
         + ");\nprotocol_emulator #(.SLICES(SLICES), .MEM_EN(MEM_EN), "
-        ".HAS_LO(HAS_LO), .HAS_HI(HAS_HI)) core("
+        ".HAS_LO(HAS_LO), .HAS_HI(HAS_HI), .CASCADE_SYNC(CASCADE_SYNC)) core("
         + ", ".join(f".{name}({name})" for name in ports)
         + ");\nendmodule\n"
     )

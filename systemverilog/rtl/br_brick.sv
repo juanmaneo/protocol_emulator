@@ -21,7 +21,8 @@ module br_brick #(
     parameter logic [5:0] ETPU_STREAM_ADDR = 6'd2,
     parameter logic [5:0] ETPU_STREAM_COUNT = 6'd2,
     parameter logic [5:0] ETPU_RESULT_ADDR = 6'd4,
-    parameter bit SRAM_HOST = 1'b0
+    parameter bit SRAM_HOST = 1'b0,
+    parameter bit CASCADE_SYNC = 1'b0
 ) (
     input  logic                  clk,
     input  logic                  rst_n,
@@ -59,7 +60,12 @@ module br_brick #(
     input  logic [3:0]            cfg_in,
     input  logic [3:0]            cfg_update,
     output logic [3:0]            etpu_busy,
-    output logic [3:0]            etpu_done
+    output logic [3:0]            etpu_done,
+    input  logic                  cascade_advance = 1'b1,
+    output logic                  cascade_ready,
+    output logic                  cascade_trap_pending,
+    output logic [5:0]            cascade_trap_pc,
+    output logic [15:0]           cascade_trap_word
 );
   logic        cpu_mem_req_valid;
   logic        cpu_mem_req_write;
@@ -123,7 +129,8 @@ module br_brick #(
 
   pe_cpu32 #(
       .HAS_LO(HAS_LO),
-      .HAS_HI(HAS_HI)
+      .HAS_HI(HAS_HI),
+      .CASCADE_SYNC(CASCADE_SYNC)
   ) cpu (
       .clk,
       .rst_n,
@@ -158,7 +165,12 @@ module br_brick #(
       .flag_c_hi_in,
       .flag_z_hi_in,
       .flag_c_lo_out,
-      .flag_z_lo_out
+      .flag_z_lo_out,
+      .cascade_advance,
+      .cascade_ready,
+      .cascade_trap_pending,
+      .cascade_trap_pc,
+      .cascade_trap_word
   );
 
   br_cpu_sram_client cpu_memory (
@@ -233,6 +245,11 @@ module br_brick #(
       .rsp_valid(etpu_rsp_valid),
       .rsp_data(etpu_rsp_data)
   );
+
+  // The host has an independent reset and can write after a cascade abort.
+  if (CASCADE_SYNC && SRAM_HOST) begin : g_invalid_cascade_host
+    initial $fatal(1, "CASCADE_SYNC requires SRAM_HOST=0 for common reset cancellation");
+  end
 
   if (SRAM_HOST && !HOST_WIDTHS_VALID) begin : g_invalid_sram_host
     initial $fatal(1, "SRAM_HOST requires N_EXT >= 4 and N_OUT >= 2");

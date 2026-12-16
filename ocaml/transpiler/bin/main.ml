@@ -7,7 +7,7 @@ let usage () =
   Printf.eprintf
     "usage: sv-transpile parse <input.sv>...\n\
     \       sv-transpile veryl <out_dir> <input.sv>...\n\
-    \       sv-transpile spade <out_dir> <input.sv>...\n";
+    \       sv-transpile spade [--ihp-sram] <out_dir> <input.sv>...\n";
   2
 
 let read_file path =
@@ -74,8 +74,10 @@ let main arguments =
   | _ :: "parse" :: (_ :: _ as paths) -> parse_command paths
   | _ :: "veryl" :: out_dir :: (_ :: _ as paths) ->
       generate_command Transpiler.to_veryl out_dir paths
+  | _ :: "spade" :: "--ihp-sram" :: out_dir :: (_ :: _ as paths) ->
+      generate_command (Transpiler.to_spade ~ihp_sram:true) out_dir paths
   | _ :: "spade" :: out_dir :: (_ :: _ as paths) ->
-      generate_command Transpiler.to_spade out_dir paths
+      generate_command (Transpiler.to_spade ~ihp_sram:false) out_dir paths
   | _ -> usage ()
 
 let () = exit (main (Array.to_list Sys.argv))

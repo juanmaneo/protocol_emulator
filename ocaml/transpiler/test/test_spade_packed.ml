@@ -221,9 +221,9 @@ let () =
       ("out-of-bounds part select",
        "module bad(input logic [3:0] d, output logic [3:0] q); assign q=d[4:1]; endmodule",
        "outside a descending packed dimension");
-      ("runtime packed-port index",
-       "module bad(input logic [1:0][3:0] d, input logic i, output logic [3:0] q); assign q=d[i]; endmodule",
-       "i is not a constant");
+      ("signed runtime packed-port index",
+       "module bad(input logic [1:0][3:0] d, input logic i, output logic [3:0] q); assign q=d[i?1'(1):1'(0)]; endmodule",
+       "signed dynamic index");
       ("runtime part bound",
        "module bad(input logic [3:0] d, input logic [1:0] i, output logic [2:0] q); assign q=d[i:0]; endmodule",
        "i is not a constant");

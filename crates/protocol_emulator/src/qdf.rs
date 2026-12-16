@@ -42,6 +42,7 @@
 //! This module does not model firmware timing, analog signals, or hardware RX.
 
 mod codec;
+mod host;
 mod publisher;
 mod receiver;
 mod wire;
@@ -50,6 +51,7 @@ pub use codec::{
     BookLevel, CodecError, Header, InstrumentDefinition, LevelError, MAX_PACKET_LEN,
     MIN_PACKET_LEN, Message, Packet, Quaternion, UnknownMessage, crc16_ccitt_false,
 };
+pub use host::{HostDelivery, HostError, HostPublisher, TtHost};
 pub use publisher::{HEARTBEAT_INTERVAL, Publisher, PublisherError, REFRESH_INTERVAL};
 pub use receiver::{
     Book, BookEvent, BookKey, BookReceiver, BookSnapshot, BookStatus, LevelRejection,

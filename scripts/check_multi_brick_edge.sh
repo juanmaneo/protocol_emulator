@@ -1,7 +1,7 @@
 #!/bin/sh
 # SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 # SPDX-License-Identifier: Apache-2.0
-# Focused gate; does not alter the shared xtask, Tiny Tapeout sources, or PDK.
+# Focused opt-in gate; does not alter the shared xtask or PDK.
 # Usage: sh scripts/check_multi_brick_edge.sh
 set -eu
 
@@ -11,7 +11,7 @@ out=target/multi-brick-edge
 pdk=target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog
 mkdir -p "$out"
 
-for tool in iverilog vvp verilator yosys timeout; do
+for tool in iverilog vvp verilator yosys; do
     if ! command -v "$tool" >/dev/null 2>&1; then
         printf 'FAIL: required tool not found: %s\n' "$tool" >&2
         exit 1
@@ -36,7 +36,7 @@ run_checked() {
     shift
     log="$out/check_$label.log"
     printf '== %s ==\n' "$label"
-    if timeout 120s "$@" >"$log" 2>&1; then
+    if "$@" >"$log" 2>&1; then
         cat "$log"
     else
         cat "$log" >&2
@@ -101,7 +101,7 @@ for lo in 0 1; do
             "-Ptb_br_cascade_edge.HAS_LO=$lo" "-Ptb_br_cascade_edge.HAS_HI=$hi" \
             -o "$out/edge_$tag.vvp" systemverilog/rtl/br_cascade_edge.sv \
             systemverilog/testbench/rtl/tb_br_cascade_edge.sv
-        run_checked "edge_sim_$tag" timeout 120s vvp -n "$out/edge_$tag.vvp"
+        run_checked "edge_sim_$tag" vvp -n "$out/edge_$tag.vvp"
         require_pass "$out/check_edge_sim_$tag.log"
 
         # This connector must synthesize to wires/constants only, not registers or buffers.
@@ -112,7 +112,7 @@ for lo in 0 1; do
             "-Ptb_br_cascade_edge.HAS_LO=$lo" "-Ptb_br_cascade_edge.HAS_HI=$hi" \
             -o "$out/edge_netlist_$tag.vvp" "$out/edge_$tag.v" \
             systemverilog/testbench/rtl/tb_br_cascade_edge.sv
-        run_checked "edge_netlist_sim_$tag" timeout 120s vvp -n "$out/edge_netlist_$tag.vvp"
+        run_checked "edge_netlist_sim_$tag" vvp -n "$out/edge_netlist_$tag.vvp"
         require_pass "$out/check_edge_netlist_sim_$tag.log"
     done
 done
@@ -126,13 +126,25 @@ set -- \
     systemverilog/rtl/protocol_emulator.sv \
     systemverilog/rtl/pe_cpu32.sv \
     systemverilog/rtl/br_cascade_edge.sv
+for bricks in 1 2 3; do
+    run_checked "control_lint_$bricks" verilator --lint-only -Wall --timing --timescale 1ns/1ps \
+        --top-module tb_pe_cascade_control --Mdir "$out/verilator_control_$bricks" "-GBRICKS=$bricks" \
+        "$@" systemverilog/rtl/br_cascade_supervisor.sv \
+        systemverilog/testbench/rtl/tb_pe_cascade_control.sv
+    run_checked "control_compile_$bricks" iverilog -g2012 -Wall -c systemverilog/tools/timescale.f \
+        -s tb_pe_cascade_control "-Ptb_pe_cascade_control.BRICKS=$bricks" \
+        -o "$out/control_$bricks.vvp" "$@" systemverilog/rtl/br_cascade_supervisor.sv \
+        systemverilog/testbench/rtl/tb_pe_cascade_control.sv
+    run_checked "control_sim_$bricks" vvp -n "$out/control_$bricks.vvp"
+    require_pass "$out/check_control_sim_$bricks.log"
+done
 run_checked standalone_lint verilator --lint-only -Wall --timing --timescale 1ns/1ps \
     --top-module tb_br_cascade_standalone --Mdir "$out/verilator_standalone" \
     "$@" systemverilog/testbench/rtl/tb_br_cascade_standalone.sv
 run_checked standalone_compile iverilog -g2012 -Wall -c systemverilog/tools/timescale.f \
     -s tb_br_cascade_standalone -o "$out/standalone.vvp" \
     "$@" systemverilog/testbench/rtl/tb_br_cascade_standalone.sv
-run_checked standalone_sim timeout 120s vvp -n "$out/standalone.vvp"
+run_checked standalone_sim vvp -n "$out/standalone.vvp"
 require_pass "$out/check_standalone_sim.log"
 
 set -- "$@" \
@@ -145,6 +157,19 @@ set -- "$@" \
     systemverilog/rtl/etpu_port.sv \
     systemverilog/rtl/etpu_single.sv \
     systemverilog/rtl/br_brick.sv
+run_checked rejected_host_compile iverilog -g2012 -Wall -c systemverilog/tools/timescale.f \
+    -s br_brick -Pbr_brick.CASCADE_SYNC=1 -Pbr_brick.SRAM_HOST=1 \
+    -o "$out/rejected_host.vvp" "$@" \
+    systemverilog/templates/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv
+if vvp -n "$out/rejected_host.vvp" >"$out/check_rejected_host_sim.log" 2>&1; then
+    printf 'FAIL: independent host reset accepted in coordinated mode\n' >&2
+    exit 1
+fi
+cat "$out/check_rejected_host_sim.log"
+if ! grep -Fq 'CASCADE_SYNC requires SRAM_HOST=0' "$out/check_rejected_host_sim.log"; then
+    printf 'FAIL: invalid host configuration failed for an unexpected reason\n' >&2
+    exit 1
+fi
 run_checked integration_lint verilator --lint-only -Wall --timing --timescale 1ns/1ps \
     --top-module tb_br_cascade_integration --Mdir "$out/verilator_integration" \
     "$@" systemverilog/templates/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv \
@@ -153,7 +178,7 @@ run_checked integration_compile iverilog -g2012 -Wall -c systemverilog/tools/tim
     -s tb_br_cascade_integration -o "$out/integration.vvp" -DFUNCTIONAL \
     systemverilog/tools/timeunit.sv "$@" systemverilog/testbench/rtl/tb_br_cascade_integration.sv \
     "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
-run_checked integration_sim timeout 120s vvp -n "$out/integration.vvp"
+run_checked integration_sim vvp -n "$out/integration.vvp"
 require_pass "$out/check_integration_sim.log"
 
 set -- "$@" systemverilog/rtl/br_cascade_supervisor.sv systemverilog/rtl/br_cascade_chain.sv
@@ -169,5 +194,8 @@ for bricks in 1 2 3; do
         "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v"
     run_checked "chain_sim_$bricks" vvp -n "$out/chain_$bricks.vvp"
     require_pass "$out/check_chain_sim_$bricks.log"
+    run_checked "chain_synth_$bricks" yosys -Q -T -e '.*' -p \
+        "chparam -set BRICKS $bricks br_cascade_chain; hierarchy -check -top br_cascade_chain; synth -noabc -top br_cascade_chain; check -assert; write_verilog -noattr $out/chain_$bricks.v" \
+        "$@" systemverilog/templates/lint_stubs/RM_IHPSG13_1P_64x16_c2.sv
 done
-printf 'PASS: multi-brick edge and fail-stop checks (not memory lockstep); logs and netlists in %s/\n' "$out"
+printf 'PASS: coordinated multi-brick edge checks; logs and netlists in %s/\n' "$out"

@@ -87,6 +87,10 @@ module tb_pe_link;
 
   // Bottom brick: bits 31:0. Its carry in and shift in at the bottom are tied to the single-CPU
   // values, and its shift out and flag outputs go nowhere.
+  wire unused_cascade_ready_0;
+  wire unused_cascade_trap_pending_0;
+  wire [5:0] unused_cascade_trap_pc_0;
+  wire [15:0] unused_cascade_trap_word_0;
   pe_cpu32 #(
       .HAS_LO(1'b0),
       .HAS_HI(1'b1)
@@ -102,6 +106,11 @@ module tb_pe_link;
       .trap     (trap),
       .trap_pc  (trap_pc),
       .trap_word(trap_word),
+      .cascade_advance(1'b1),
+      .cascade_ready(unused_cascade_ready_0),
+      .cascade_trap_pending(unused_cascade_trap_pending_0),
+      .cascade_trap_pc(unused_cascade_trap_pc_0),
+      .cascade_trap_word(unused_cascade_trap_word_0),
       .mem_req_valid (nc_lo_mem_req_valid),
       .mem_req_write (nc_lo_mem_req_write),
       .mem_req_addr  (nc_lo_mem_req_addr),
@@ -129,6 +138,10 @@ module tb_pe_link;
 
   // Top brick: bits 63:32. Its shift in from above and its flags from above are tied to zero,
   // because it is the top of the chain. Its own carry and zero are the chain's C and Z.
+  wire unused_cascade_ready_1;
+  wire unused_cascade_trap_pending_1;
+  wire [5:0] unused_cascade_trap_pc_1;
+  wire [15:0] unused_cascade_trap_word_1;
   pe_cpu32 #(
       .HAS_LO(1'b1),
       .HAS_HI(1'b0)
@@ -144,6 +157,11 @@ module tb_pe_link;
       .trap     (hi_trap),
       .trap_pc  (nc_hi_trap_pc),
       .trap_word(nc_hi_trap_word),
+      .cascade_advance(1'b1),
+      .cascade_ready(unused_cascade_ready_1),
+      .cascade_trap_pending(unused_cascade_trap_pending_1),
+      .cascade_trap_pc(unused_cascade_trap_pc_1),
+      .cascade_trap_word(unused_cascade_trap_word_1),
       .mem_req_valid (nc_hi_mem_req_valid),
       .mem_req_write (nc_hi_mem_req_write),
       .mem_req_addr  (nc_hi_mem_req_addr),

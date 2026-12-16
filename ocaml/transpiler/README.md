@@ -23,7 +23,7 @@ dune runtest --build-dir "$PWD/../target/dune/ocaml" ./transpiler
 The tests cover parsing, elaboration, emitted source, explicit rejection of unsupported constructs,
 and selected Spade behavior. See [the verification notes](../../docs/verification.md#ocaml-systemverilog-transpiler)
 for the supported subset, and [the Models/HDL validation report](VALIDATION.md) for current
-full-CPU/full-brick blockers and measured checks.
+full-CPU/full-brick scope and measured checks.
 
 ## Command line
 
@@ -58,7 +58,10 @@ ports and wire aliases, with a maximum flattened width of **4096 bits**. Interna
 register arrays retain word-array storage: reading the whole packed value concatenates
 words from the highest index down to index zero, matching SystemVerilog bit order.
 Larger register arrays remain usable through word reads without a whole-value view.
-True unpacked arrays still cannot be read as aggregate integers.
+True unpacked arrays still cannot be read as aggregate integers. Zero-based unpacked
+storage ranges may descend (`[DEPTH-1:0]`) or ascend (`[0:DEPTH-1]`); both retain
+native numeric element indices and old-state nonblocking reads. This does not
+enable ascending packed ranges or nonzero-based unpacked ranges.
 
 Constant packed word/bit selects and trailing constant part selects are supported,
 including `words[address][3:1]` after an existing supported array read. Indexed part-select
@@ -81,21 +84,23 @@ widths from conditional branches, bitwise operands and comparison peers. Wide al
 values use typed complement rather than a host integer. Explicit sized numeric literals
 and constant casts remain limited to 60 bits; wide ports, fills, concatenations,
 replications, reductions and unsigned runtime size casts do not have that restriction.
-Size casts inherit their operand's signedness in SystemVerilog: widening signed
-intermediates (including nested constant casts and signed conditional/bitwise results)
-is explicitly rejected, not zero-extended. Narrowing casts do not establish general
-signed-expression support.
+Size casts inherit their operand's signedness in SystemVerilog. Explicit runtime
+signed casts and signed internal signals support sign extension; inherited signed
+constant casts and signed conditional/bitwise widening remain rejected, never
+zero-extended. Narrowing casts do not establish general signed-expression support.
 
-Signed types, nonzero/ascending ranges, dynamic outer-word selects of flattened packed
-values, selects after a part select and continuous unpacked-array writes remain explicitly
-rejected. Runtime bit reads accept a power-of-two single packed dimension and an exactly
+Signed public ports, nonzero/ascending packed ranges, selects after a part select and
+continuous unpacked-array writes remain explicitly rejected. Dynamic outer-word reads
+of flattened packed values require a power-of-two dimension and an exactly sized
+unsigned index; checked muxes preserve packed order. Runtime bit reads accept a power-of-two single packed dimension and an exactly
 sized unsigned index; storage-array runtime indices must also be unsigned. Signed dynamic
 indices are conservatively rejected even when their values happen to be nonnegative:
 matching width alone cannot rule out a negative SystemVerilog index. Constant index
 validation and signed-widening restrictions remain unchanged.
 Constant nested/part-select net writes and child output connections have
-bit-level overlap, completeness and dependency checks; dynamic writes remain unsupported. Internal storage supports two packed
-dimensions; ports and wires can have higher rank. Child outputs can drive constant
+bit-level overlap, completeness and dependency checks. Procedural dynamic packed
+writes support the same checked unsigned indices as reads. Internal storage, ports
+and wires support higher packed rank (aggregate values remain bounded to 4096 bits). Child outputs can drive constant
 outer packed words or bits, with the same bounds, completeness and driver checks.
 Boolean lowering retains its existing four-state limitations; these checks do not establish
 unknown-control or one-bit Z equivalence. The [packed-connectivity gate](../../spade/test/README.md#constant-packed-connectivity)
@@ -111,17 +116,20 @@ projection regression; its leaf checks are not CPU equivalence.
 
 ## Spade combinational processes and hierarchy
 
-`always_comb` accepts blocking assignments to whole scalar/vector variables, nested
+`always_comb` accepts blocking assignments to scalar/vector variables, nested
 blocks without declarations, one-bit `if` conditions, and ordinary constant-label
 `case` statements (including comma labels and defaults). Source-order substitution
 preserves read-after-write behavior. Every target must be definitely assigned on every
 paths, and reads before definite assignment, duplicate case labels/defaults, latches,
-nonblocking/array writes, local declarations and tasks reject. Constant partial writes
-require a prior whole-value assignment and update the current source-order value.
+nonblocking writes, local declarations and tasks reject. Packed partial writes
+require a prior whole-value assignment and update the current source-order value,
+including when an earlier blocking statement changes a dynamic index.
 Nested procedural loops accept nonnegative constant bounds, `<`, unit increments,
 at most 1024 iterations per loop and 4096 expanded iterations per process. Constant
 conditions select only their active branch. `always_ff` accepts the same bounded
-loop expansion but still rejects partial writes and `case` statements.
+loop expansion, constant-label `case`, whole packed-array resets/copies and checked
+packed partial writes. RHS reads retain old-state values, later writes win within
+one process, and separate processes may own disjoint bits but never overlapping bits.
 Separate processes still participate in the global driver and cycle checks.
 Mux-based control lowering is checked with known selectors, not general four-state
 `if`/`case` equivalence.
@@ -132,7 +140,8 @@ out-of-range overrides reject. At most 1024 variants are allowed. Selected child
 propagate through sequential hierarchy, must connect to plain one-bit input clocks,
 and cannot be used as data. Recursive hierarchy and multiple clocks reject. Specialized
 entities are appended to the first emitted source, so compile **all emitted files**.
-Authored default modules must also be lowerable. Child output dependencies are derived
+Authored default modules must also be lowerable. Omitted child inputs may use an
+explicit matching-width constant or fill default; clocks cannot have defaults. Child output dependencies are derived
 recursively from their checked IR; registers break combinational paths, not arbitrary
 child outputs. Genuine cycles and undriven reads still reject. Valid feedback between
 independent outputs uses Spade forward declarations, preserving the instantiated
@@ -171,9 +180,9 @@ Runtime unsigned equal-width `+`, `-`, `<`, `<=`, `>` and `>=` are checked; addi
 subtraction explicitly truncate Spade's extra result bit to preserve SV wrapping.
 Widening casts of arithmetic expressions reject rather than silently lose context-sized
 carry bits. Sized literals and signed expressions retain their existing restrictions.
-The full brick probe still encounters the unavailable `RM_IHPSG13_1P_64x16_c2` external
-module. No SRAM substitute or macro-equivalence claim is made; see
-[the remaining layers](VALIDATION.md#current-first-lowering-blockers).
+The default full-brick probe still rejects the unavailable external SRAM. The explicit
+functional binding described below enables the real production hierarchy without
+changing that default or replacing its clients.
 
 The shared parser accepts only the single-statement `initial $fatal(...)` form for the
 Veryl diagnostic path. Spade still rejects an active initial fatal or elaboration task,
@@ -181,6 +190,33 @@ including inside a selected generate scope. A constant-inactive supported guard 
 eliminated, but unknown initial forms (assignments, blocks, delays or other tasks) are
 rejected during parsing even in inactive branches. The AST retains explicit system items;
 it does not silently discard initial behavior.
+
+## Production Spade brick and SRAM binding
+
+`spade --ihp-sram OUTPUT INPUT...` (API: `Transpiler.to_spade ~ihp_sram:true`)
+adds an explicit functional binding for `RM_IHPSG13_1P_64x16_c2`. Every instantiated
+binding must have `A_DLY` tied to constant one. Storage and held output remain
+uninitialized: MEN/WEN writes, REN enables write-through or a read, and inactive
+controls hold the output. There is no reset, extra memory, black-box client or
+zero-filled surrogate. This models the repository's functional macro contract,
+not SRAM timing, physical implementation or analog behavior.
+
+The production `br_brick` dependency closure now lowers with its actual CPU,
+enum/sequential-case SRAM clients, dynamic round-robin arbiter, serial eFPGA and
+signed eTPU hierarchy. Local unsigned logic/bit enums become checked constants;
+duplicate values and overflow reject. Signed internal bitvectors support explicit
+runtime sign extension, equal-width truncated multiplication and constant logical
+shifts, sufficient for the real eTPU. General signed arithmetic/relations, implicit
+width changes and context-dependent arithmetic widening remain unsupported.
+Constant concatenated plain-net destinations support the cascade edge adapter;
+bit-level overlap and output-sensitive cycle checks still apply.
+
+Run [the brick gate](../../spade/test/README.md#production-brick-and-coordinated-cascade)
+for unchanged directed/seeded public-port traces, independent signed-MAC and SRAM
+contract checks, mutation sensitivity and hierarchy counts. Its optional `--cascade`
+uses the actual coordinated two-brick chain, not a flattened equivalent. Known-control
+co-simulation and selected unknown-memory checks do not prove general X/Z-control
+or metastability behavior.
 
 ## Veryl clock domains
 
@@ -263,7 +299,8 @@ the prefix-output ALU through the shared bench; see
 [`spade/test/README.md`](../../spade/test/README.md).
 Veryl target-brick checking is described in
 [`veryl/test/README.md`](../../veryl/test/README.md). These checks have different coverage; the
-Spade backend translates and co-simulates the whole CPU, but not the complete brick.
+Spade backend's CPU and explicit-SRAM brick gates exercise different full hierarchies;
+see their local validation scopes rather than treating a leaf pass as brick proof.
 
 The OCaml emitter writes unformatted Veryl and does not invoke external tools. The canonical
 checked-in generation pipeline uses the already-required Veryl 0.23.0 formatter. From the
@@ -283,12 +320,23 @@ byte-compares all 25 freshly generated sources with their checked-in counterpart
 legacy `pe_carry_hop.veryl` is retained and format-checked, but no current RTL input emits it.
 
 Veryl wire declarations retain count-form unpacked dimensions, including initialized wire
-aliases. Zero-based descending unpacked ranges such as `[PREFIX_LEVELS:0]` are supported
-when fully indexed; whole-array reads, writes and initializers remain rejected because
-reversing aggregate order is not safe. Ascending and nonzero-lower-bound ranges are rejected.
+aliases. Zero-based unpacked ranges in either direction, such as `[PREFIX_LEVELS:0]`
+and `[0:DEPTH-1]`, are supported when fully indexed. Whole-array reads, writes and
+initializers of ranged arrays remain rejected because normalizing their declaration
+order is not safe for aggregate values. Nonzero-based ranges remain rejected.
 `scripts/test_veryl_checks.sh` checks parameter failures and compiled four-state/index
 semantics, including production CPU/eTPU prefix networks at non-power-of-two widths.
 Continuous four-state expressions use native nets, with whole-value variable bridges at
 ports and instance boundaries; named generate branches retain their authored hierarchy.
-The strict public gate passes without suppressing Icarus diagnostics; see
-[the validation report](VALIDATION.md) for coverage and remaining limits.
+When alternative generate branches drive a whole four-state scalar/packed variable
+procedurally or continuously, the variable keeps its type. The continuous branch uses
+an assignment-local `tri` source with the destination's exact width and signedness,
+then copies that net to the variable. This avoids constant `always_comb` processes with
+empty sensitivity lists without adding a driver to the procedural branch. Names are
+hygienic and stable across CDC discovery renders. This does not extend mixed partial
+writes, unpacked aggregate assignments, two-state types or inout support. The public
+prefix gate also checks constant/registered branches at widths 3, 8 and 17, including
+signed extension, X/Z fills, child inputs and wire initializers.
+The strict public gate does not suppress Icarus diagnostics. The current coordinated
+CPU-control bench exposes an additional Icarus/Veryl `input var` interoperability
+blocker; see [the validation report](VALIDATION.md) for exact evidence and limits.

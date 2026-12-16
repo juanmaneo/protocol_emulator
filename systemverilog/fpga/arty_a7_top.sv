@@ -137,6 +137,10 @@ module arty_a7_top #(
   // The pins are the switches and buttons, and the bit 7 MISO of the SPI demo's slave.
   assign pins_in = {spi_in[7], 1'b0, inputs_sync[5:0]};
 
+  wire unused_cascade_ready_0;
+  wire unused_cascade_trap_pending_0;
+  wire [5:0] unused_cascade_trap_pc_0;
+  wire [15:0] unused_cascade_trap_word_0;
   br_brick brick (
       .clk      (clk100),
       .rst_n    (brick_rst_n),
@@ -149,6 +153,11 @@ module arty_a7_top #(
       .trap,
       .trap_pc,
       .trap_word,
+      .cascade_advance(1'b1),
+      .cascade_ready(unused_cascade_ready_0),
+      .cascade_trap_pending(unused_cascade_trap_pending_0),
+      .cascade_trap_pc(unused_cascade_trap_pc_0),
+      .cascade_trap_word(unused_cascade_trap_word_0),
       .carry_lo_in  (1'b0),
       .carry_hi_out,
       .zero_lo_in   (1'b1),

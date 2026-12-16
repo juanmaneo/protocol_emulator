@@ -1,0 +1,177 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// Opt-in raw FS serializer, not a CPU bitbanger or ULPI/transaction controller.
+// CPU output: bit 7 request, bits 6:0 token. Hold until input bit 7 acknowledges,
+// then lower request and wait for acknowledge low. 1=START, 0=END; other tokens
+// carry 1..6 J/K slots, low bit first, terminated by a high sentinel.
+// CPU input: bit 0 busy, bit 1 done, bit 2 underflow, bit 3 external abort.
+// Bits 6:4 are zero; an external feeder may supply CPU input 6 independently.
+module usb_cpu_tx (
+    clk          : input  clock         ,
+    rst_n        : input  logic         ,
+    cpu_out      : input  logic<(7 + 1)>,
+    cpu_in       : output logic<(7 + 1)>,
+    abort_request: input  logic         ,
+    usb_pins     : output logic<(1 + 1)>,
+    usb_oe       : output logic         ,
+) {
+    var continuous_cpu_in: tri logic<(7 + 1)>;
+    assign cpu_in = continuous_cpu_in;
+    const DEPTH              : i32                           = 16;
+    const PTR_W              : i32                           = $clog2(DEPTH);
+    const COUNT_W            : i32                           = $clog2((DEPTH + 1));
+    const IDLE               : logic       <(2 + 1)>         = 3'd0;
+    const ARMED              : logic       <(2 + 1)>         = 3'd1;
+    const RUN                : logic       <(2 + 1)>         = 3'd2;
+    const ABORTING           : logic       <(2 + 1)>         = 3'd3;
+    const EOP                : logic       <(2 + 1)>         = 3'd4;
+    const LAST_J             : logic       <(2 + 1)>         = 3'd5;
+    const DONE               : logic       <(2 + 1)>         = 3'd6;
+    var   state              : logic       <(2 + 1)>        ;
+    var   fifo               : logic       <(6 + 1)> [DEPTH];
+    var   read_at            : logic       <PTR_W>          ;
+    var   write_at           : logic       <PTR_W>          ;
+    var   count              : logic       <COUNT_W>        ;
+    var   shift_slots        : logic       <(6 + 1)>        ;
+    var   clocks_left        : logic       <(5 + 1)>        ;
+    var   ack                : logic                        ;
+    var   underflow          : logic                        ;
+    var   aborted            : logic                        ;
+    var   end_queued         : logic                        ;
+    let   request            : tri logic                     = (cpu_out[7] && !ack);
+    let   start              : tri logic                     = ((request && (cpu_out[6:0] == 7'd1))
+        && ((state == IDLE) || (state == DONE)));
+    type cast_signed_COUNT_W = signed logic<COUNT_W>        ;
+    let push               : tri logic                     = (((((request && (cpu_out[6:0] != 7'd1)) && !end_queued)
+                && ((state == ARMED) || (state == RUN))) && (count <: ((DEPTH) as cast_signed_COUNT_W)))
+        && !abort_request);
+    let pop                : tri logic                     = (((((state == RUN) && (clocks_left == 0))
+                && (shift_slots == 7'd1)) && (count != 0)) && !abort_request);
+    let failed             : tri logic                     = ((((state == ABORTING) || (state == EOP))
+            || (state == LAST_J)) || (state == DONE));
+    assign continuous_cpu_in = {ack, 3'b000, aborted, underflow, (state == DONE), ((state != IDLE) && (state != DONE))};
+    always_ff (clk) {
+        if !rst_n {
+            state       = IDLE;
+            read_at     = '0;
+            write_at    = '0;
+            count       = '0;
+            shift_slots = 7'd1;
+            clocks_left = '0;
+            ack         = 1'b0;
+            underflow   = 1'b0;
+            aborted     = 1'b0;
+            end_queued  = 1'b0;
+            usb_pins    = 2'b01;
+            usb_oe      = 1'b0;
+        } else {
+            if !cpu_out[7] {
+                ack = 1'b0;
+            }
+            if push {
+                fifo[write_at] = cpu_out[6:0];
+                write_at       = (write_at + 1'b1);
+                if (cpu_out[6:0] == 0) {
+                    end_queued = 1'b1;
+                }
+                ack = 1'b1;
+            }
+            // Error completion drains CPU offers without replaying them. A new START
+            // is the only operation that clears the sticky outcome and rearms storage.
+            if ((request && (cpu_out[6:0] != 7'd1)) && failed) {
+                ack = 1'b1;
+            }
+            if ({push, pop} == 2'b10) {
+                count = (count + 1'b1);
+            } else if ({push, pop} == 2'b01) {
+                count = (count - 1'b1);
+            } else {}
+            if pop {
+                read_at = (read_at + 1'b1);
+            }
+            if start {
+                state       = (if abort_request ? DONE : ARMED);
+                read_at     = '0;
+                write_at    = '0;
+                count       = '0;
+                shift_slots = 7'd1;
+                clocks_left = '0;
+                underflow   = 1'b0;
+                aborted     = abort_request;
+                end_queued  = 1'b0;
+                ack         = 1'b1;
+                usb_pins    = 2'b01;
+                usb_oe      = 1'b0;
+            } else if (abort_request && ((state == ARMED) || (state == RUN))) {
+                aborted = 1'b1;
+                count   = '0;
+                if (state == ARMED) {
+                    state  = DONE;
+                    usb_oe = 1'b0;
+                } else {
+                    state       = ABORTING;
+                    clocks_left = 6'd63;
+                }
+            } else {
+                if (state == ARMED) {
+                    // Four queued tokens absorb CPU/host service jitter. Short packets
+                    // may launch once END is queued, even below that watermark.
+                    if ((count >= ((4) as cast_signed_COUNT_W)) || end_queued) {
+                        state = RUN;
+                    }
+                } else if (state == RUN) {
+                    if (clocks_left != 0) {
+                        clocks_left = (clocks_left - 1'b1);
+                    } else if (shift_slots != 7'd1) {
+                        usb_pins    = {~shift_slots[0], shift_slots[0]};
+                        shift_slots = {1'b0, shift_slots[6:1]};
+                        clocks_left = 6'd7;
+                    } else if (count == 0) {
+                        underflow   = 1'b1;
+                        state       = ABORTING;
+                        clocks_left = 6'd63;
+                    } else if (fifo[read_at] == 0) {
+                        state       = EOP;
+                        clocks_left = 6'd15;
+                        usb_pins    = 2'b00;
+                        usb_oe      = 1'b1;
+                    } else {
+                        usb_pins    = {~fifo[read_at][0], fifo[read_at][0]};
+                        usb_oe      = 1'b1;
+                        shift_slots = {1'b0, fifo[read_at][6:1]};
+                        clocks_left = 6'd7;
+                    }
+                } else if (state == ABORTING) {
+                    // A later external cancellation is sticky, but never restarts the
+                    // bounded malformed-packet tail while abort remains asserted.
+                    if abort_request {
+                        aborted = 1'b1;
+                    }
+                    if (clocks_left != 0) {
+                        clocks_left = (clocks_left - 1'b1);
+                    } else {
+                        state       = EOP;
+                        usb_pins    = 2'b00;
+                        clocks_left = 6'd15;
+                    }
+                } else if (state == EOP) {
+                    if (clocks_left != 0) {
+                        clocks_left = (clocks_left - 1'b1);
+                    } else {
+                        state       = LAST_J;
+                        usb_pins    = 2'b01;
+                        clocks_left = 6'd7;
+                    }
+                } else if (state == LAST_J) {
+                    if (clocks_left != 0) {
+                        clocks_left = (clocks_left - 1'b1);
+                    } else {
+                        state  = DONE;
+                        usb_oe = 1'b0;
+                        count  = '0;
+                    }
+                } else {}
+            }
+        }
+    }
+}

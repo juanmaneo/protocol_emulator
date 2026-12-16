@@ -40,7 +40,8 @@
 // inputs to the single-CPU values (zero_lo_in 1, the others 0) and leaves the link outputs unused.
 module pe_cpu32 #(
     parameter bit HAS_LO = 1'b0,
-    parameter bit HAS_HI = 1'b0
+    parameter bit HAS_HI = 1'b0,
+    parameter bit CASCADE_SYNC = 1'b0
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -80,7 +81,12 @@ module pe_cpu32 #(
     input  logic        flag_c_hi_in,
     input  logic        flag_z_hi_in,
     output logic        flag_c_lo_out,
-    output logic        flag_z_lo_out
+    output logic        flag_z_lo_out,
+    input  logic        cascade_advance = 1'b1,
+    output logic        cascade_ready,
+    output logic        cascade_trap_pending,
+    output logic [5:0]  cascade_trap_pc,
+    output logic [15:0] cascade_trap_word
 );
   // Eight 4-bit slices: four 8-bit tiny CPUs of two nibbles each.
   localparam int SLICES = 8;
@@ -88,7 +94,8 @@ module pe_cpu32 #(
   protocol_emulator #(
       .SLICES(SLICES),
       .HAS_LO(HAS_LO),
-      .HAS_HI(HAS_HI)
+      .HAS_HI(HAS_HI),
+      .CASCADE_SYNC(CASCADE_SYNC)
   ) u_core (
       .clk,
       .rst_n,
@@ -123,6 +130,11 @@ module pe_cpu32 #(
       .flag_c_hi_in,
       .flag_z_hi_in,
       .flag_c_lo_out,
-      .flag_z_lo_out
+      .flag_z_lo_out,
+      .cascade_advance,
+      .cascade_ready,
+      .cascade_trap_pending,
+      .cascade_trap_pc,
+      .cascade_trap_word
   );
 endmodule

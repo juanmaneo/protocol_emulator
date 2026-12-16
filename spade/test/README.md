@@ -1,7 +1,8 @@
 # Spade co-simulation
 
 These checks compare supported leaves, full nibble/instruction-memory hierarchies,
-and full CPUs with authored SystemVerilog. They do not establish brick equivalence. Follow the [coding rules](../../coding_rules/README.md).
+CPUs and the explicit-SRAM production brick with authored SystemVerilog. Each gate
+has a separate proof scope. Follow the [coding rules](../../coding_rules/README.md).
 
 ## Prefix-output ALU
 
@@ -141,7 +142,7 @@ It requires:
   follow the existing dynamic storage-array word read; this does not enable runtime
   indexed starts on flattened integers.
 - Eight exact public-CLI rejection diagnostics with no partially emitted files,
-  four successful canonical translations, one remaining brick blocker probe, and
+  four successful canonical translations, one default-mode missing-SRAM rejection probe, and
   byte-identical regeneration of the three existing leaves. The separate OCaml public-API suite covers additional invalid
   widths/bounds, scalar rank, overlapping/missing drivers, name collisions and
   unsupported write shapes.
@@ -154,8 +155,8 @@ It requires:
 This is a packed-connectivity/storage fixture gate, **not full nibble, CPU,
 instruction-memory hierarchy or brick equivalence**. Controls and input data are
 known-valued; no broader unknown-control or one-bit Z behavior is established.
-Part-select/nested writes and dynamic indexed starts remain unsupported. Bounded
-generate loops, continuously driven packed storage words, child-output word connections
+This gate does not cover part-select/nested writes; runtime indexed part-select
+starts remain unsupported. Bounded generate loops, continuously driven packed storage words, child-output word connections
 and parameterized sequential hierarchy are covered by the canonical gate below.
 
 ## Conditional generates
@@ -178,7 +179,7 @@ and parent shadowing, reset, enable holds and old-state sequential reads. Narrow
 Verilator warnings remain fatal. Yosys checks the emitted Verilog, and Verilator checks
 its Yosys-regenerated bit-split netlist. The gate also checks eight exact CLI rejection
 diagnostics with no emitted files, four successful canonical translations and one
-remaining brick blocker probe. CPU probes use dependency-only source closures.
+default-mode missing-SRAM rejection probe. CPU probes use dependency-only source closures.
 A wrong selected-branch expression is retranslated and recompiled; the comparison
 must reject that mutation rather than report a false pass.
 Controls and data in this fixture are known-valued; this is not a full CPU simulation.
@@ -259,10 +260,66 @@ Verilator lint of a flattened, bit-split, cleaned netlist. Unused split input bi
 are removed only in that lint netlist, never from the simulated interface.
 A retranslated/recompiled PC-increment mutation must fail the public-port bench.
 
+## Production brick and coordinated cascade
+
+```sh
+PYTHONPYCACHEPREFIX=target/pycache python3 spade/test/check_brick.py \
+  --transpiler target/dune-spade-hierarchy/default/transpiler/bin/main.exe \
+  --spade target/spade-lowering-tools/install/bin/spade \
+  --trace-tool target/dune-spade-hierarchy/default/hardcaml/test/brick_trace.exe \
+  --cascade
+```
+
+Build `hardcaml/test/brick_trace.exe` in the selected Dune build directory first.
+The runner uses the public CLI's explicit `--ihp-sram` binding and compiles every
+emitted entity with real Spade. It retains generated sources, native renamed
+references, raw compiler output, traces and SHA-256 input hashes under `target/`.
+`--work NEW_DIRECTORY` selects a fixed artifact location; omit `--cascade` for a
+single brick only. The process has a 3-GiB address-space limit and a 64-MiB stack.
+No source clients are replaced or simplified.
+
+- The unchanged `tb_brick_equivalence.sv` directed stimulus and four existing
+  Hardcaml stress seeds **1, 7, 42, 99** run against native RTL and raw Spade in
+  parallel. Every known public output vector is compared after each clock edge;
+  original assertions and independent Hardcaml trace replay remain enabled. The final
+  run covers **10,229 cycles / 201,900 public-output comparisons**: 493 directed
+  cycles and 2,434 cycles for each seed.
+- The traces exercise the actual CPU client, serial fabric client and eTPU client,
+  the real round-robin arbiter, LUT configuration/routing, SRAM accesses,
+  backpressure, reset-preserved memory and trap/fabric independence.
+- `tb_spade_macro.sv` independently checks initial unknown memory/output,
+  all 64 locations, all MEN/WEN/REN combinations, read/write-through and output
+  hold: **1,090** native/scoreboard comparisons. The binding is functional only,
+  not an SRAM timing or analog equivalence claim; every bound `A_DLY` is one.
+- `tb_spade_etpu.sv` compares **256** signed jobs (including negative extremes)
+  against native RTL (**4,353 comparisons**) and independently checks **512**
+  final ReLU results.
+- Three scratch native-reference mutations must cause a public mismatch: CPU
+  store data, serial-fabric store data and eTPU stream length.
+- Yosys checks hierarchy/drivers and recursively counts one actual macro,
+  wrapper and each real client per brick. There is no extra backing SRAM.
+- `--cascade` additionally translates the real edge adapters, supervisor and
+  two-brick chain. It reuses `tb_br_cascade_chain.sv` public stimulus, including
+  independent rank state, SRAM contention, readiness, coordinated traps/reset,
+  and requires two actual SRAM/client hierarchies. The final two-brick run passes
+  **1,135,950 public-output comparisons**, including adjacent OUT-to-WAIT feedback
+  without NOPs and contended load-dependent output handshakes, the original assertions, and the
+  warning-fatal hierarchy/driver checks.
+
+The final coordinated-core run and source/tool/generated-HDL hashes are retained under
+`target/spade-final-core-20261216/`; see `HANDOFF.md` and `results.json` for exact commands,
+source stability and full logs. Earlier evidence remains under `target/spade-brick-final-20261216/`.
+
+Scratch native references change module names only, except for removing the
+identical explicit 1 ns/1 ps macro/bench timescale so all compilation units use
+`systemverilog/tools/timescale.f` consistently. Raw generated HDL is not patched.
+
 ## Limits
 
-These benches do not cover a full Spade brick or a multi-core U cascade.
-Memory controls/addresses are known-valued; X/Z control equivalence is not established.
-The backend rejects unsupported constructs rather than approximating their semantics.
-See [the validation report](../../ocaml/transpiler/VALIDATION.md) for the full-CPU/full-brick
-translation probes and their concrete blockers.
+Memory controls/addresses in the integration traces are known-valued. Comparisons
+skip a native output vector when it contains X/Z; the dedicated SRAM bench checks
+initial X explicitly. This is not general unknown-control, one-bit Z, asynchronous
+CDC, physical timing, or arbitrary-topology U-cascade equivalence. The backend
+rejects unsupported constructs rather than approximating their semantics.
+See [the validation report](../../ocaml/transpiler/VALIDATION.md) for measured gates
+and the remaining unsupported semantics.

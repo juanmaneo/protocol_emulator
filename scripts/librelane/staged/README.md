@@ -15,6 +15,79 @@ These are **separate diagnostic structural copies**, not replacements for produc
 
 ## Host-enabled Tiny Tapeout U flow
 
+**Latest CO result: native antenna/DRC/electrical closure, not timing or
+integrated signoff.** The same CM candidate5 lineage now has fresh extraction
+and actual-native-netlist three-corner STA: **antenna0 / native DRC0 / slew0 /
+capacitance0 / fanout0 / hold violations0**, with zero partially unannotated
+drivers in every corner. A subsequently routed local `wire6216` buf1→buf8
+ECO improves fresh slow setup to −0.681231 ns. CO's actual local carry-driver
+isolation further improves it to **−0.513560 ns**. Three additional routed
+wrapper-driver isolations reduce the remaining failures to **five endpoints**;
+fast/typical setup pass and every electrical/annotation gate remains clean. Independent
+original-origin/ownership/capacity/rows/
+placement/PG checks pass with the unchanged die, 10.4 ns clock and guards.
+The qualified ODB is
+`target/physical-audit/current-host-cn-20261216/runs/co-four-wirepath/local.odb`.
+Two actual SRAM-output buffers and four carry/wrapper-isolation buffers were added,
+and one existing buffer was resized; downstream routes were retained
+and locally stitched. A redundant net6189 M4 bridge was removed to fix a
+freshly discovered RC-extraction topology split, not hidden with patched SPEF.
+See CO/CN in [RESULTS.md](RESULTS.md) for exact receipts and later timing-ECO
+results. Filled foundry DRC/LVS and fresh precheck are not established.
+
+**CO proves default-mode canonical-source equivalence** with pinned Yosys:
+**8,731 points proven / zero unproven**, explicitly cutting the unchanged SRAM
+at its boundary with identical unconstrained read data and proving all SRAM
+input pins alongside wrapper outputs. The intentionally inverted-output
+negative control fails on precisely eight bits. Exact frozen/live hashes,
+scope and logs are bound by
+`target/physical-audit/current-host-cn-20261216/result/co-default-equivalence-qualified.json`.
+This covers the frozen default wrapper, not cascade-enabled configurations or
+later source changes. The carry-isolation ECO has its own full-history audit
+and fresh actual-netlist RCX/STA. The four-helper descendant also passes both
+physical audits and fresh fully annotated extraction: a contained ordinary M1
+segment fixes RCX connectivity at a rectangle-only helper-pin extension without
+changing the physical metal union. Its earlier partial-annotation result remains
+rejected; no old measurement is substituted. A target-only parallel zero-precompute
+identity passes warning-clean Icarus/Verilator, all 4,096 input combinations
+and native Yosys SAT, but is not a canonical RTL change or mapped timing gain.
+A later fixed-RC pin-swap sweep is disqualified as evidence of gain: rejected
+swaps did not restore timing until the original SPEF was reloaded. No diagnostic
+slack replaces fresh routed extraction. No unlinted planner is promoted.
+
+**CM local detour candidate5 passes full-chip antenna0, native DRC0 and
+VPWR/VGND connectivity**, using append-only M1/M2/M3 connections to actual
+existing diffusion on all 14 offending nets. Collision-aware native geometry,
+exact foundry vias, cut reuse, wide-PG spacing and marker-driven via-landing
+repair replace the illegal direct M2 spans. All 25,052 cell entries, 24,939
+nonselected ordinary nets, functional pin connections, PG entries and every DEF
+section outside ordinary NETS are unchanged. The accepted local ODB/DEF are
+`target/physical-audit/current-host-cm-20261216/runs/detour-candidate-5/accepted-local.{odb,def}`.
+A fresh independent origin/ownership/capacity/row/placement/PG audit also passes;
+original-origin displacement remains 30.24/37.8 µm within unchanged 500/100 µm
+bounds. The consolidated receipt is `result/detour-closure.json` under the CM
+root. That CM receipt closes the native antenna/local-DRC mechanism, **not
+extracted timing, filled foundry DRC/LVS, production equivalence or a new
+precheck**; CN subsequently measures and repairs extraction/electrical issues
+on its direct descendant, as described above. Five bounded
+native checks were used, sequentially at **6 GiB / 1 CPU**, without full reroute.
+
+The sizing branch remains separate: native buffer upsizes and SRAM-output
+isolation pass their physical/PG audit, but 25 incident nets still need routing.
+Neither its old timing nor the original candidate4's extracted metrics are
+measurements of the accepted detour candidate. No production hook is promoted.
+See CM and CL in [RESULTS.md](RESULTS.md) for exact native reports, preserved
+failed trials, source manifests and remaining closure gates.
+
+The physical runs use frozen sources and retain every original guard. Four
+canonical RTL files changed after the routed snapshot; CO's explicit default
+sequential-equivalence proof covers their exact new frozen hashes. It does
+not replace the routed source manifest or qualify a later revision silently.
+No default physical capability is promoted without a passing combined
+route/signoff/precheck result.
+
+### Historical BL–CK evidence
+
 **Spatial ECO reservation resolves the helper/functional displacement blocker;
 the routed, filled candidate now passes the real pinned Tiny Tapeout precheck
 (10/10 applicable checks), including the actual CMOS5L DRC deck.** This is
@@ -215,24 +288,40 @@ the real downstream antenna check and all final signoff checks remain enabled.
 
 ### Explicit lower-metal guide prototype
 
-`lower_metal.tcl` provides `physical_lower::prepare <exact-net-list> <output>`
-for a **fresh native process** with the existing staged physical API and a
-fully routed frozen input. This is an explicit experimental API, not a default
+`lower_metal.tcl` provides
+`physical_lower::prepare <exact-net-list> <output> [detailed|global]`
+for a **fresh native process** with the existing staged physical API. The default
+`detailed` mode requires routed selected nets. Explicit `global` mode supports a
+newly resized or split netlist: existing native global guides are required, and
+**any retained ordinary wire anywhere in the database is rejected** before
+mutation. Neither mode changes cell coordinates. This is an experimental API, not a default
 flow option or a signoff bypass. It uses native selected-net global routing on
-M2–M3 while retaining the global M4 ceiling, cells and power wiring. Existing
+M2–M3 while retaining the final M4 ceiling, cells and power wiring. During this
+selected-SIGNAL-only calculation both native layer ranges are capped at M3:
+GRT otherwise uses the combined clock/data maximum for layer assignment.
+Unselected clock guides must remain unchanged, and the M4 runtime configuration
+is restored afterward. Existing
 native diodes are checked, but a net is not assumed to contain a diode: driver
 diffusion may be its only protection.
 
-The helper prevalidates the entire exact signal-net selection, refuses existing
-output evidence, and writes `.before` and `.raw` guide evidence. Lowering the
+The helper prevalidates the entire exact signal-net selection, translates
+OpenDB's escaped array brackets into STA lookup names and verifies that they
+resolve back to exactly the requested objects. It refuses existing output
+evidence and writes `.before` and `.raw` guide evidence. Nets requiring M4 pin
+access (such as harness or SRAM pins) cannot satisfy its M3-only contract; do not
+select them or bypass the layer audit. Lowering the
 native GRT ceiling changes its GCell pitch in this PDK. The final guide therefore
 uses the **original database's actual GCell grid**, subdividing M1 pin-access
-hints into individual original GCells. Both raw and final guide audits require
+hints into individual original GCells. M2 vertical and M3 horizontal guides are
+split into single-GCell-width strips so rounding cannot place their native
+centerlines between the pin-access cells. When remapping splits a native
+corridor across multiple columns or rows, orthogonal M3/M2 guide connections
+keep those strips connected. These are routing hints, not fabricated wires. Both raw and final guide audits require
 an unchanged net census and unchanged non-selected guides; selected guides may
 use only M1 pin access and M2/M3 routing. Router commands and the M4 runtime
 ceiling are restored even when guide generation fails.
 
-Reload the frozen routed input in a separate process before consuming these
+Reload the same frozen input in a separate process before consuming these
 guides. The pinned detailed router refuses a partially routed database, so a
 fresh full ordinary-wire route is still required; PG remains untouched. A
 lower-metal guide is a hint, **not proof of lower-metal connectivity**. Actual

@@ -1,7 +1,8 @@
 {
   "DESIGN_NAME": "br_etpu1",
   "VERILOG_FILES": [
-    "dir::../../systemverilog/rtl/br_etpu_corner.sv"
+    "dir::../../systemverilog/rtl/br_etpu_corner.sv",
+    "dir::../../systemverilog/rtl/br_etpu1.sv"
   ],
   "PDK": "ihp-sg13cmos5l",
   "STD_CELL_LIBRARY": "sg13cmos5l_stdcell",
@@ -23,7 +24,7 @@
   "KLAYOUT_DRC_RUNSET": "pdk_dir::libs.tech/klayout/tech/drc/ihp-sg13cmos5l.drc",
   "WIRE_LENGTH_THRESHOLD": 1000,
   "PDN_MACRO_CONNECTIONS": [
-    "u_tpu VPWR VGND VPWR VGND"
+    "u_corner.u_tpu VPWR VGND VPWR VGND"
   ],
   "DESIGN_REPAIR_MAX_SLEW_PCT": 30,
   "DESIGN_REPAIR_MAX_WIRE_LENGTH": 300,
@@ -54,7 +55,7 @@
         "nom_slow_1p08V_125C": ["dir::../../target/librelane/macros/etpu_dual/etpu_dual__nom_slow_1p08V_125C.lib"]
       },
       "instances": {
-        "u_tpu": {
+        "u_corner.u_tpu": {
           "location": [47.12, 38.66],
           "orientation": "N"
         }

@@ -1,0 +1,405 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// Enumerating FS peripheral with autonomous EP0 and bulk IN/OUT, no CPU timing
+// dependency. sys_session_reset explicitly cancels partial/application records.
+module usb_ulpi_fs_device #(
+    param MAX_PACKET_BYTES     : i32 = 64   ,
+    param ENDPOINT             : i32 = 1    ,
+    param VENDOR_ID            : i32 = 0    ,
+    param PRODUCT_ID           : i32 = 0    ,
+    param DEVICE_BCD           : i32 = 256  ,
+    param MAX_POWER_MA         : i32 = 100  ,
+    param CONFIG_TIMEOUT_CYCLES: i32 = 1024 ,
+    param RESET_SE0_CYCLES     : i32 = 60000,
+    param RESPONSE_DELAY_CYCLES: i32 = 10   ,
+    param RESPONSE_START_CYCLES: i32 = 30   ,
+    param TOKEN_WAIT_CYCLES    : i32 = 96   ,
+    param ACK_WAIT_CYCLES      : i32 = 4096 ,
+) (
+    sys_clk            : input  'sv_domain_sys_clk clock         ,
+    phy_clk            : input  'sv_domain_phy_clk clock         ,
+    rst_n              : input                     logic         ,
+    sys_attach         : input  'sv_domain_sys_clk logic         ,
+    ulpi_data_i        : input  'sv_domain_phy_clk logic<(7 + 1)>,
+    ulpi_dir           : input  'sv_domain_phy_clk logic         ,
+    ulpi_nxt           : input  'sv_domain_phy_clk logic         ,
+    ulpi_data_o        : output 'sv_domain_phy_clk logic<(7 + 1)>,
+    ulpi_data_oe       : output 'sv_domain_phy_clk logic         ,
+    ulpi_stp           : output 'sv_domain_phy_clk logic         ,
+    sys_phy_ready      : output 'sv_domain_sys_clk logic         ,
+    sys_phy_error      : output 'sv_domain_sys_clk logic<(1 + 1)>,
+    sys_attached       : output 'sv_domain_sys_clk logic         ,
+    sys_bus_reset      : output 'sv_domain_sys_clk logic         ,
+    sys_configured     : output 'sv_domain_sys_clk logic         ,
+    sys_address        : output 'sv_domain_sys_clk logic<(6 + 1)>,
+    sys_halt           : output 'sv_domain_sys_clk logic<(1 + 1)>,
+    sys_online         : output 'sv_domain_sys_clk logic         ,
+    sys_session_reset  : output 'sv_domain_sys_clk logic         ,
+    sys_fault          : output 'sv_domain_sys_clk logic<(2 + 1)>,
+    sys_in_valid       : input  'sv_domain_sys_clk logic         ,
+    sys_in_ready       : output 'sv_domain_sys_clk logic         ,
+    sys_in_data        : input  'sv_domain_sys_clk logic<(7 + 1)>,
+    sys_in_last        : input  'sv_domain_sys_clk logic         ,
+    sys_in_empty       : input  'sv_domain_sys_clk logic         ,
+    sys_in_result_valid: output 'sv_domain_sys_clk logic         ,
+    sys_in_result_ready: input  'sv_domain_sys_clk logic         ,
+    sys_in_result_error: output 'sv_domain_sys_clk logic         ,
+    sys_out_valid      : output 'sv_domain_sys_clk logic         ,
+    sys_out_ready      : input  'sv_domain_sys_clk logic         ,
+    sys_out_data       : output 'sv_domain_sys_clk logic<(7 + 1)>,
+    sys_out_last       : output 'sv_domain_sys_clk logic         ,
+    sys_out_empty      : output 'sv_domain_sys_clk logic         ,
+    phy_tx_active      : output 'sv_domain_phy_clk logic         ,
+    phy_rx_cmd_valid   : output 'sv_domain_phy_clk logic         ,
+    phy_rx_cmd         : output 'sv_domain_phy_clk logic<(7 + 1)>,
+) {
+    var continuous_ulpi_data_o: 'sv_domain_phy_clk tri logic<(7 + 1)>;
+    assign ulpi_data_o = continuous_ulpi_data_o;
+    var continuous_ulpi_data_oe: 'sv_domain_phy_clk tri logic;
+    assign ulpi_data_oe = continuous_ulpi_data_oe;
+    var continuous_ulpi_stp: 'sv_domain_phy_clk tri logic;
+    assign ulpi_stp = continuous_ulpi_stp;
+    var continuous_sys_phy_ready: 'sv_domain_sys_clk tri logic;
+    assign sys_phy_ready = continuous_sys_phy_ready;
+    var continuous_sys_phy_error: 'sv_domain_sys_clk tri logic<(1 + 1)>;
+    assign sys_phy_error = continuous_sys_phy_error;
+    var continuous_sys_attached: 'sv_domain_sys_clk tri logic;
+    assign sys_attached = continuous_sys_attached;
+    var continuous_sys_bus_reset: 'sv_domain_sys_clk tri logic;
+    assign sys_bus_reset = continuous_sys_bus_reset;
+    var continuous_sys_configured: 'sv_domain_sys_clk tri logic;
+    assign sys_configured = continuous_sys_configured;
+    var continuous_sys_address: 'sv_domain_sys_clk tri logic<(6 + 1)>;
+    assign sys_address = continuous_sys_address;
+    var continuous_sys_halt: 'sv_domain_sys_clk tri logic<(1 + 1)>;
+    assign sys_halt = continuous_sys_halt;
+    var continuous_sys_online: 'sv_domain_sys_clk tri logic;
+    assign sys_online = continuous_sys_online;
+    var continuous_sys_fault: 'sv_domain_sys_clk tri logic<(2 + 1)>;
+    assign sys_fault = continuous_sys_fault;
+    var continuous_sys_in_ready: 'sv_domain_sys_clk tri logic;
+    assign sys_in_ready = continuous_sys_in_ready;
+    var continuous_sys_in_result_valid: 'sv_domain_sys_clk tri logic;
+    assign sys_in_result_valid = continuous_sys_in_result_valid;
+    var continuous_sys_out_valid: 'sv_domain_sys_clk tri logic;
+    assign sys_out_valid = continuous_sys_out_valid;
+    unsafe (cdc) {
+        let cdc_rst_n_sv_domain_phy_clk: 'sv_domain_phy_clk tri logic = rst_n;
+    }
+    unsafe (cdc) {
+        let cdc_rst_n_sv_domain_sys_clk: 'sv_domain_sys_clk tri logic = rst_n;
+    }
+    unsafe (cdc) {
+        let cdc_sys_attach_sv_domain_phy_clk: 'sv_domain_phy_clk tri logic = sys_attach;
+    }
+    var attach_meta_q                   : 'sv_domain_phy_clk logic    ;
+    var attach_sync_q                   : 'sv_domain_phy_clk logic    ;
+    var phy_ready                       : 'sv_domain_phy_clk logic    ;
+    unsafe (cdc) {
+        let cdc_phy_ready_sv_domain_sys_clk: 'sv_domain_sys_clk tri logic          = phy_ready;
+    }
+    var phy_error                      : 'sv_domain_phy_clk logic    <(1 + 1)>;
+    unsafe (cdc) {
+        let cdc_phy_error_sv_domain_sys_clk: 'sv_domain_sys_clk tri logic<(1 + 1)> = phy_error;
+    }
+    var attached                       : 'sv_domain_phy_clk logic             ;
+    unsafe (cdc) {
+        let cdc_attached_sv_domain_sys_clk: 'sv_domain_sys_clk tri logic = attached;
+    }
+    var bus_reset                     : 'sv_domain_phy_clk logic    ;
+    unsafe (cdc) {
+        let cdc_bus_reset_sv_domain_sys_clk: 'sv_domain_sys_clk tri logic          = bus_reset;
+    }
+    var register_busy                  : 'sv_domain_phy_clk logic             ;
+    var register_data                  : 'sv_domain_phy_clk logic    <(7 + 1)>;
+    var register_oe                    : 'sv_domain_phy_clk logic             ;
+    var register_stp                   : 'sv_domain_phy_clk logic             ;
+    var frontend_data                  : 'sv_domain_phy_clk logic    <(7 + 1)>;
+    var frontend_oe                    : 'sv_domain_phy_clk logic             ;
+    var frontend_stp                   : 'sv_domain_phy_clk logic             ;
+    var rx_start                       : 'sv_domain_phy_clk logic             ;
+    var rx_valid                       : 'sv_domain_phy_clk logic             ;
+    var rx_data                        : 'sv_domain_phy_clk logic    <(7 + 1)>;
+    var rx_end                         : 'sv_domain_phy_clk logic             ;
+    var rx_error                       : 'sv_domain_phy_clk logic    <(1 + 1)>;
+    var tx_valid                       : 'sv_domain_phy_clk logic             ;
+    var tx_ready                       : 'sv_domain_phy_clk logic             ;
+    var tx_data                        : 'sv_domain_phy_clk logic    <(7 + 1)>;
+    var tx_last                        : 'sv_domain_phy_clk logic             ;
+    var tx_abort                       : 'sv_domain_phy_clk logic             ;
+    var tx_done                        : 'sv_domain_phy_clk logic             ;
+    var tx_status                      : 'sv_domain_phy_clk logic    <(2 + 1)>;
+    var configured                     : 'sv_domain_phy_clk logic             ;
+    unsafe (cdc) {
+        let cdc_configured_sv_domain_sys_clk: 'sv_domain_sys_clk tri logic          = configured;
+    }
+    var address                         : 'sv_domain_phy_clk logic    <(6 + 1)>;
+    unsafe (cdc) {
+        let cdc_address_sv_domain_sys_clk: 'sv_domain_sys_clk tri logic<(6 + 1)> = address;
+    }
+    var halt                         : 'sv_domain_phy_clk logic    <(1 + 1)>;
+    unsafe (cdc) {
+        let cdc_halt_sv_domain_sys_clk: 'sv_domain_sys_clk tri logic<(1 + 1)> = halt;
+    }
+    var fault                     : 'sv_domain_phy_clk logic    <(2 + 1)>;
+    unsafe (cdc) {
+        let cdc_fault_sv_domain_sys_clk: 'sv_domain_sys_clk tri logic<(2 + 1)> = fault;
+    }
+    var session_change             : 'sv_domain_phy_clk logic             ;
+    var engine_rst_n               : 'sv_domain_phy_clk logic             ;
+    var continuous_engine_rst_n    : 'sv_domain_phy_clk tri logic         ;
+    assign engine_rst_n = continuous_engine_rst_n;
+    var phy_mailbox_rst_n           : 'sv_domain_phy_clk logic    ;
+    var continuous_phy_mailbox_rst_n: 'sv_domain_phy_clk tri logic;
+    assign phy_mailbox_rst_n = continuous_phy_mailbox_rst_n;
+    var sys_mailbox_rst_n           : 'sv_domain_sys_clk logic    ;
+    var continuous_sys_mailbox_rst_n: 'sv_domain_sys_clk tri logic;
+    assign sys_mailbox_rst_n = continuous_sys_mailbox_rst_n;
+    var flush_q: 'sv_domain_phy_clk logic;
+    unsafe (cdc) {
+        let cdc_flush_q_sv_domain_sys_clk: 'sv_domain_sys_clk tri logic = flush_q;
+    }
+    var flush_released_q             : 'sv_domain_phy_clk logic    ;
+    var flush_again_q                : 'sv_domain_phy_clk logic    ;
+    var flush_ack_q                  : 'sv_domain_sys_clk logic    ;
+    unsafe (cdc) {
+        let cdc_flush_ack_q_sv_domain_phy_clk: 'sv_domain_phy_clk tri logic = flush_ack_q;
+    }
+    var flush_ack_meta_q                 : 'sv_domain_phy_clk logic    ;
+    var flush_ack_sync_q                 : 'sv_domain_phy_clk logic    ;
+    var flush_meta_q                     : 'sv_domain_sys_clk logic    ;
+    var flush_sync_q                     : 'sv_domain_sys_clk logic    ;
+    var phy_online                       : 'sv_domain_phy_clk logic    ;
+    var continuous_phy_online            : 'sv_domain_phy_clk tri logic;
+    assign phy_online = continuous_phy_online;
+    var status_meta_q    : 'sv_domain_sys_clk logic<(17 + 1)>;
+    var status_sync_q    : 'sv_domain_sys_clk logic<(17 + 1)>;
+    var in_source_ready  : 'sv_domain_sys_clk logic          ;
+    var in_valid         : 'sv_domain_phy_clk logic          ;
+    var in_ready         : 'sv_domain_phy_clk logic          ;
+    var in_word          : 'sv_domain_phy_clk logic<(9 + 1)> ;
+    var result_valid     : 'sv_domain_phy_clk logic          ;
+    var result_ready     : 'sv_domain_phy_clk logic          ;
+    var result_error     : 'sv_domain_phy_clk logic          ;
+    var out_valid        : 'sv_domain_phy_clk logic          ;
+    var out_ready        : 'sv_domain_phy_clk logic          ;
+    var out_word         : 'sv_domain_phy_clk logic<(9 + 1)> ;
+    var out_sink_valid   : 'sv_domain_sys_clk logic          ;
+    var result_sink_valid: 'sv_domain_sys_clk logic          ;
+    assign continuous_engine_rst_n = ((cdc_rst_n_sv_domain_phy_clk && attached) && !bus_reset);
+    // Keep PHY source data stable until the system has observed cancellation.
+    assign continuous_phy_mailbox_rst_n   = (cdc_rst_n_sv_domain_phy_clk && !(flush_q && flush_ack_sync_q));
+    assign continuous_sys_mailbox_rst_n   = (cdc_rst_n_sv_domain_sys_clk && !flush_sync_q);
+    assign continuous_phy_online          = ((((engine_rst_n && !flush_q) && !flush_ack_sync_q) && !flush_again_q)
+        && !session_change);
+    assign continuous_sys_online          = (((cdc_rst_n_sv_domain_sys_clk && !flush_sync_q) && !flush_ack_q)
+        && sys_configured);
+    assign continuous_sys_in_ready        = ((sys_online && !sys_halt[1]) && in_source_ready);
+    assign continuous_sys_out_valid       = (sys_online && out_sink_valid);
+    assign continuous_sys_in_result_valid = (sys_online && result_sink_valid);
+    // Four-phase reset barrier: both mailbox ends are reset before either side
+    // can use them again. EP0 never waits for this application-only barrier.
+    always_ff (phy_clk) {
+        if !cdc_rst_n_sv_domain_phy_clk {
+            attach_meta_q    = 1'b0;
+            attach_sync_q    = 1'b0;
+            flush_ack_meta_q = 1'b0;
+            flush_ack_sync_q = 1'b0;
+            flush_q          = 1'b1;
+            flush_released_q = 1'b0;
+            flush_again_q    = 1'b0;
+        } else {
+            attach_meta_q    = cdc_sys_attach_sv_domain_phy_clk;
+            attach_sync_q    = attach_meta_q;
+            flush_ack_meta_q = cdc_flush_ack_q_sv_domain_phy_clk;
+            flush_ack_sync_q = flush_ack_meta_q;
+            if flush_q {
+                if (engine_rst_n && flush_ack_sync_q) {
+                    flush_q          = 1'b0;
+                    flush_released_q = 1'b1;
+                }
+            } else if flush_released_q {
+                if (!engine_rst_n || session_change) {
+                    flush_again_q = 1'b1;
+                }
+                if !flush_ack_sync_q {
+                    flush_released_q = 1'b0;
+                    if ((flush_again_q || !engine_rst_n) || session_change) {
+                        flush_q = 1'b1;
+                    }
+                    flush_again_q = 1'b0;
+                }
+            } else if (!engine_rst_n || session_change) {
+                flush_q = 1'b1;
+            }
+        }
+    }
+    always_ff (sys_clk) {
+        if !cdc_rst_n_sv_domain_sys_clk {
+            flush_meta_q      = 1'b1;
+            flush_sync_q      = 1'b1;
+            flush_ack_q       = 1'b0;
+            sys_session_reset = 1'b0;
+            status_meta_q     = 18'd0;
+            status_sync_q     = 18'd0;
+        } else {
+            flush_meta_q      = cdc_flush_q_sv_domain_sys_clk;
+            flush_sync_q      = flush_meta_q;
+            flush_ack_q       = flush_sync_q;
+            sys_session_reset = (flush_sync_q && !flush_ack_q);
+            status_meta_q     = {
+                cdc_fault_sv_domain_sys_clk, cdc_halt_sv_domain_sys_clk, cdc_address_sv_domain_sys_clk,
+                cdc_configured_sv_domain_sys_clk, cdc_bus_reset_sv_domain_sys_clk, cdc_attached_sv_domain_sys_clk,
+                cdc_phy_error_sv_domain_sys_clk, cdc_phy_ready_sv_domain_sys_clk
+            };
+            status_sync_q     = status_meta_q;
+        }
+    }
+    assign {continuous_sys_fault, continuous_sys_halt, continuous_sys_address, continuous_sys_configured, continuous_sys_bus_reset, continuous_sys_attached, continuous_sys_phy_error, continuous_sys_phy_ready} = (if cdc_rst_n_sv_domain_sys_clk ?
+        status_sync_q
+    :
+        18'd0
+    );
+    inst phy_control: usb_ulpi_fs_device_phy #(
+        CONFIG_TIMEOUT_CYCLES: CONFIG_TIMEOUT_CYCLES,
+        RESET_SE0_CYCLES     : RESET_SE0_CYCLES     ,
+    ) (
+        clk          : phy_clk                               ,
+        rst_n        : $unsigned(cdc_rst_n_sv_domain_phy_clk),
+        attach_enable: attach_sync_q                         ,
+        tx_busy      : phy_tx_active                         ,
+        rx_cmd_valid : phy_rx_cmd_valid                      ,
+        rx_cmd       : phy_rx_cmd                            ,
+        ulpi_data_i  : ulpi_data_i                           ,
+        ulpi_dir     : ulpi_dir                              ,
+        ulpi_nxt     : ulpi_nxt                              ,
+        ulpi_data_o  : register_data                         ,
+        ulpi_data_oe : register_oe                           ,
+        ulpi_stp     : register_stp                          ,
+        register_busy: register_busy                         ,
+        ready        : phy_ready                             ,
+        error        : phy_error                             ,
+        attached     : attached                              ,
+        bus_reset    : bus_reset                             ,
+    );
+    inst frontend: usb_ulpi_fs_frontend (
+        clk         : phy_clk                               ,
+        rst_n       : $unsigned(cdc_rst_n_sv_domain_phy_clk),
+        ulpi_data_i : ulpi_data_i                           ,
+        ulpi_dir    : ulpi_dir                              ,
+        ulpi_nxt    : ulpi_nxt                              ,
+        ulpi_data_o : frontend_data                         ,
+        ulpi_data_oe: frontend_oe                           ,
+        ulpi_stp    : frontend_stp                          ,
+        tx_allow    : (engine_rst_n && !register_busy)      ,
+        tx_valid    : tx_valid                              ,
+        tx_ready    : tx_ready                              ,
+        tx_data     : tx_data                               ,
+        tx_last     : tx_last                               ,
+        tx_abort    : (tx_abort || !engine_rst_n)           ,
+        tx_busy     : phy_tx_active                         ,
+        tx_done     : tx_done                               ,
+        tx_status   : tx_status                             ,
+        rx_start    : rx_start                              ,
+        rx_valid    : rx_valid                              ,
+        rx_ready    : 1'b1                                  ,
+        rx_data     : rx_data                               ,
+        rx_end      : rx_end                                ,
+        rx_error    : rx_error                              ,
+        rx_cmd_valid: phy_rx_cmd_valid                      ,
+        rx_cmd      : phy_rx_cmd                            ,
+    );
+    inst engine: usb_ulpi_fs_device_engine #(
+        MAX_PACKET_BYTES     : MAX_PACKET_BYTES     ,
+        ENDPOINT             : ENDPOINT             ,
+        VENDOR_ID            : VENDOR_ID            ,
+        PRODUCT_ID           : PRODUCT_ID           ,
+        DEVICE_BCD           : DEVICE_BCD           ,
+        MAX_POWER_MA         : MAX_POWER_MA         ,
+        RESPONSE_DELAY_CYCLES: RESPONSE_DELAY_CYCLES,
+        RESPONSE_START_CYCLES: RESPONSE_START_CYCLES,
+        TOKEN_WAIT_CYCLES    : TOKEN_WAIT_CYCLES    ,
+        ACK_WAIT_CYCLES      : ACK_WAIT_CYCLES      ,
+    ) (
+        clk            : phy_clk       ,
+        rst_n          : engine_rst_n  ,
+        app_online     : phy_online    ,
+        configured     : configured    ,
+        device_address : address       ,
+        endpoint_halt  : halt          ,
+        session_change : session_change,
+        in_valid       : in_valid      ,
+        in_ready       : in_ready      ,
+        in_data        : in_word[7:0]  ,
+        in_last        : in_word[8]    ,
+        in_empty       : in_word[9]    ,
+        in_result_valid: result_valid  ,
+        in_result_ready: result_ready  ,
+        in_result_error: result_error  ,
+        out_valid      : out_valid     ,
+        out_ready      : out_ready     ,
+        out_data       : out_word[7:0] ,
+        out_last       : out_word[8]   ,
+        out_empty      : out_word[9]   ,
+        rx_start       : rx_start      ,
+        rx_valid       : rx_valid      ,
+        rx_data        : rx_data       ,
+        rx_end         : rx_end        ,
+        rx_error       : rx_error      ,
+        tx_valid       : tx_valid      ,
+        tx_ready       : tx_ready      ,
+        tx_data        : tx_data       ,
+        tx_last        : tx_last       ,
+        tx_abort       : tx_abort      ,
+        tx_done        : tx_done       ,
+        tx_status      : tx_status     ,
+        ulpi_dir       : ulpi_dir      ,
+        ulpi_nxt       : ulpi_nxt      ,
+        fault          : fault         ,
+    );
+    inst in_crossing: usb_ulpi_fs_session_mailbox #(
+        WIDTH: 10,
+    ) (
+        src_clk  : sys_clk                                       ,
+        dst_clk  : phy_clk                                       ,
+        src_rst_n: sys_mailbox_rst_n                             ,
+        dst_rst_n: phy_mailbox_rst_n                             ,
+        src_valid: ((sys_in_valid && sys_online) && !sys_halt[1]),
+        src_ready: in_source_ready                               ,
+        src_data : {sys_in_empty, sys_in_last, sys_in_data},
+        dst_valid: in_valid                                      ,
+        dst_ready: in_ready                                      ,
+        dst_data : in_word                                       ,
+    );
+    inst out_crossing: usb_ulpi_fs_session_mailbox #(
+        WIDTH: 10,
+    ) (
+        src_clk  : phy_clk                                    ,
+        dst_clk  : sys_clk                                    ,
+        src_rst_n: phy_mailbox_rst_n                          ,
+        dst_rst_n: sys_mailbox_rst_n                          ,
+        src_valid: out_valid                                  ,
+        src_ready: out_ready                                  ,
+        src_data : out_word                                   ,
+        dst_valid: out_sink_valid                             ,
+        dst_ready: (sys_out_ready && sys_online)              ,
+        dst_data : {sys_out_empty, sys_out_last, sys_out_data},
+    );
+    inst result_crossing: usb_ulpi_fs_session_mailbox #(
+        WIDTH: 1,
+    ) (
+        src_clk  : phy_clk                            ,
+        dst_clk  : sys_clk                            ,
+        src_rst_n: phy_mailbox_rst_n                  ,
+        dst_rst_n: sys_mailbox_rst_n                  ,
+        src_valid: result_valid                       ,
+        src_ready: result_ready                       ,
+        src_data : result_error                       ,
+        dst_valid: result_sink_valid                  ,
+        dst_ready: (sys_in_result_ready && sys_online),
+        dst_data : sys_in_result_error                ,
+    );
+    assign continuous_ulpi_data_o  = (if register_busy ? register_data : frontend_data);
+    assign continuous_ulpi_data_oe = (if register_busy ? register_oe : frontend_oe);
+    assign continuous_ulpi_stp     = (if register_busy ? register_stp : frontend_stp);
+}

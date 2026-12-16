@@ -33,6 +33,10 @@ module tb_protocol_emulator;
   wire  _unused_link = &{carry_hi_out, zero_hi_out, shl_hi_out_f, shl_hi_out_q, shr_lo_out_f,
                          shr_lo_out_q, flag_c_lo_out, flag_z_lo_out};
 
+  wire unused_cascade_ready_0;
+  wire unused_cascade_trap_pending_0;
+  wire [5:0] unused_cascade_trap_pc_0;
+  wire [15:0] unused_cascade_trap_word_0;
   // The Yosys netlist has no SLICES parameter, so NETLIST selects the instance without it.
 `ifdef NETLIST
   protocol_emulator dut (
@@ -52,6 +56,11 @@ module tb_protocol_emulator;
       .trap     (trap),
       .trap_pc  (trap_pc),
       .trap_word(trap_word),
+      .cascade_advance(1'b1),
+      .cascade_ready(unused_cascade_ready_0),
+      .cascade_trap_pending(unused_cascade_trap_pending_0),
+      .cascade_trap_pc(unused_cascade_trap_pc_0),
+      .cascade_trap_word(unused_cascade_trap_word_0),
       .mem_req_ready(1'b0),
       .mem_rsp_valid(1'b0),
       .mem_rsp_data(32'd0),

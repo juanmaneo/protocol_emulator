@@ -1,0 +1,296 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// Awake ULPI 1.1 FS peripheral attachment and line-state reset monitor.
+// The external PHY must supply 60 MHz continuously, including USB suspend.
+// Register ownership is acquired only after the packet transmitter is idle.
+module usb_ulpi_fs_device_phy #(
+    param CONFIG_TIMEOUT_CYCLES: i32 = 1024 ,
+    param RESET_SE0_CYCLES     : i32 = 60000,
+) (
+    clk          : input  clock         ,
+    rst_n        : input  logic         ,
+    attach_enable: input  logic         ,
+    tx_busy      : input  logic         ,
+    rx_cmd_valid : input  logic         ,
+    rx_cmd       : input  logic<(7 + 1)>,
+    ulpi_data_i  : input  logic<(7 + 1)>,
+    ulpi_dir     : input  logic         ,
+    ulpi_nxt     : input  logic         ,
+    ulpi_data_o  : output logic<(7 + 1)>,
+    ulpi_data_oe : output logic         ,
+    ulpi_stp     : output logic         ,
+    register_busy: output logic         ,
+    ready        : output logic         ,
+    error        : output logic<(1 + 1)>,
+    attached     : output logic         ,
+    bus_reset    : output logic         ,
+) {
+    var continuous_ulpi_data_oe: tri logic;
+    assign ulpi_data_oe = continuous_ulpi_data_oe;
+    var continuous_register_busy: tri logic;
+    assign register_busy = continuous_register_busy;
+    var continuous_ready: tri logic;
+    assign ready = continuous_ready;
+    var continuous_attached: tri logic;
+    assign attached = continuous_attached;
+    var continuous_bus_reset: tri logic;
+    assign bus_reset = continuous_bus_reset;
+    if (CONFIG_TIMEOUT_CYCLES <: 32) :g_bad_timeout {
+        embed (inline) sv{{{
+            $error("usb_ulpi_fs_device_phy timeout must be at least 32 clocks");
+        }}}
+    }
+    // USB 2.0 7.1.7.5: 10 ms is the host drive minimum, not our detection
+    // minimum. Keep qualification inside TDETRST with margin for clock error
+    // and PHY reporting latency; the board must validate that remaining budget.
+    if ((RESET_SE0_CYCLES <: 300) || (RESET_SE0_CYCLES >: 300000)) :g_bad_reset {
+        embed (inline) sv{{{
+            $error("usb_ulpi_fs_device_phy reset threshold must be 300..300000 clocks at 60 MHz");
+        }}}
+    }
+    const TIMER_WIDTH: i32            = $clog2(CONFIG_TIMEOUT_CYCLES);
+    const RESET_WIDTH: i32            = $clog2((RESET_SE0_CYCLES + 1));
+    enum state_t: logic<(3 + 1)> {
+        WAIT_BUS,
+        PRIME,
+        COMMAND,
+        WRITE_DATA,
+        WRITE_STOP,
+        READ_TURN,
+        READ_DATA,
+        IDLE,
+        FAILED,
+    }
+    var state_q         : state_t               ;
+    var step_q          : logic    <(3 + 1)>    ;
+    var timer_q         : logic    <TIMER_WIDTH>;
+    var se0_q           : logic    <RESET_WIDTH>;
+    var dir_q           : logic                 ;
+    var acquired_q      : logic                 ;
+    var initialized_q   : logic                 ;
+    var vbus_valid_q    : logic                 ;
+    var function_on_q   : logic                 ;
+    var target_on_q     : logic                 ;
+    var line_valid_q    : logic                 ;
+    var line_state_q    : logic    <(1 + 1)>    ;
+    var rx_event_q      : logic    <(1 + 1)>    ;
+    var register_address: logic    <(5 + 1)>    ;
+    var register_value  : logic    <(7 + 1)>    ;
+    var register_read   : logic                 ;
+    var link_owns       : tri logic             ;
+    var deadline        : tri logic             ;
+    var desired_on      : tri logic             ;
+    var unused_rx_status: tri logic<(1 + 1)>    ;
+    assign unused_rx_status = rx_cmd[7:6];
+    assign link_owns        = (((rst_n && acquired_q) && !dir_q) && !ulpi_dir);
+    type cast_signed_TIMER_WIDTH = signed logic<TIMER_WIDTH>;
+    assign deadline                 = (timer_q == (((CONFIG_TIMEOUT_CYCLES - 1)) as cast_signed_TIMER_WIDTH));
+    assign continuous_ready         = ((rst_n && initialized_q) && (error == 0));
+    assign continuous_attached      = (((ready && function_on_q) && vbus_valid_q) && attach_enable);
+    assign desired_on               = (vbus_valid_q && attach_enable);
+    assign continuous_register_busy = ((rst_n && (state_q != state_t::IDLE)) && (state_q != state_t::FAILED));
+    assign continuous_ulpi_data_oe  = (register_busy && link_owns);
+    type cast_signed_RESET_WIDTH = signed logic<RESET_WIDTH>;
+    assign continuous_bus_reset = (((attached && line_valid_q) && (line_state_q == 0))
+        && (se0_q == ((RESET_SE0_CYCLES) as cast_signed_RESET_WIDTH)));
+    // Clear TermSelect before enabling VBUS notifications. Read the current
+    // interrupt status as well: an already-valid VBUS need not produce an edge.
+    always_comb {
+        register_address = 6'h04;
+        register_value   = (if target_on_q ? 8'h45 : 8'h41);
+        register_read    = 1'b0;
+        if (step_q == 0) {
+            register_address = 6'h0a;
+            register_value   = 8'h00;
+        } else if (step_q == 1) {
+            register_value = 8'h41;
+        } else if (step_q == 2) {
+            register_address = 6'h0d;
+            register_value   = 8'h02;
+        } else if (step_q == 3) {
+            register_address = 6'h10;
+            register_value   = 8'h02;
+        } else if (step_q == 4) {
+            register_address = 6'h0a;
+            register_value   = 8'h00;
+            register_read    = 1'b1;
+        } else if (step_q == 5) {
+            register_value = 8'h41;
+            register_read  = 1'b1;
+        } else if (step_q == 6) {
+            register_address = 6'h0d;
+            register_value   = 8'h02;
+            register_read    = 1'b1;
+        } else if (step_q == 7) {
+            register_address = 6'h10;
+            register_value   = 8'h02;
+            register_read    = 1'b1;
+        } else if (step_q == 8) {
+            register_address = 6'h13;
+            register_read    = 1'b1;
+        } else if (step_q == 10) {
+            register_read = 1'b1;
+        } else {}
+        ulpi_data_o = 8'h00;
+        ulpi_stp    = 1'b0;
+        if ulpi_data_oe {
+            if ((state_q == state_t::PRIME) || (state_q == state_t::COMMAND)) {
+                ulpi_data_o = {(if register_read ? 2'b11 : 2'b10), register_address};
+            } else if (state_q == state_t::WRITE_DATA) {
+                ulpi_data_o = register_value;
+            } else if (state_q == state_t::WRITE_STOP) {
+                ulpi_stp = 1'b1;
+            } else {}
+        }
+    }
+    always_ff (clk) {
+        if !rst_n {
+            dir_q      = 1'b1;
+            acquired_q = 1'b0;
+        } else {
+            dir_q      = ulpi_dir;
+            acquired_q = 1'b1;
+        }
+    }
+    always_ff (clk) {
+        if !rst_n {
+            line_valid_q = 1'b0;
+            line_state_q = 2'b00;
+            rx_event_q   = 2'b00;
+            se0_q        = '0;
+        } else {
+            if !attached {
+                se0_q        = '0;
+                line_valid_q = 1'b0;
+            } else if ((rx_cmd_valid && (state_q != state_t::READ_DATA)) && (state_q != state_t::READ_TURN)) {
+                line_valid_q = 1'b1;
+                line_state_q = rx_cmd[1:0];
+                rx_event_q   = rx_cmd[5:4];
+                if ((rx_cmd[1:0] != 0) || (rx_cmd[5:4] != 0)) {
+                    se0_q = '0;
+                } else if (se0_q <: ((RESET_SE0_CYCLES) as cast_signed_RESET_WIDTH)) {
+                    se0_q = (se0_q + 1'b1);
+                }
+            } else if ((line_valid_q && (line_state_q == 0)) && (rx_event_q == 0)) {
+                if (se0_q <: ((RESET_SE0_CYCLES) as cast_signed_RESET_WIDTH)) {
+                    se0_q = (se0_q + 1'b1);
+                }
+            } else {
+                se0_q = '0;
+            }
+        }
+    }
+    // Expiry is an error, never permission to replace an offered write byte.
+    // Drain acknowledged writes through STP; only DIR may preempt ownership.
+    always_ff (clk) {
+        if !rst_n {
+            state_q       = state_t::WAIT_BUS;
+            step_q        = 4'd0;
+            timer_q       = '0;
+            error         = 2'd0;
+            initialized_q = 1'b0;
+            vbus_valid_q  = 1'b0;
+            function_on_q = 1'b0;
+            target_on_q   = 1'b0;
+        } else {
+            // DIR can deliver a VBUS change while preempting a register write.
+            // Only immediate-read turnaround/data are not ordinary RxCmd bytes.
+            if ((rx_cmd_valid && (state_q != state_t::READ_DATA)) && (state_q != state_t::READ_TURN)) {
+                vbus_valid_q = (rx_cmd[3:2] == 2'b11);
+            }
+            if ((state_q != state_t::IDLE) && (state_q != state_t::FAILED)) {
+                if deadline {
+                    error = 2'd1;
+                } else {
+                    timer_q = (timer_q + 1'b1);
+                }
+            }
+            if (state_q == state_t::WAIT_BUS) {
+                if deadline {
+                    state_q = state_t::FAILED;
+                } else if link_owns {
+                    state_q = state_t::PRIME;
+                }
+            } else if (state_q == state_t::PRIME) {
+                if ulpi_dir {
+                    if deadline {
+                        state_q = state_t::FAILED;
+                    } else {
+                        state_q = state_t::WAIT_BUS;
+                    }
+                } else {
+                    state_q = state_t::COMMAND;
+                }
+            } else if (state_q == state_t::COMMAND) {
+                if ulpi_dir {
+                    if deadline {
+                        state_q = state_t::FAILED;
+                    } else {
+                        state_q = state_t::WAIT_BUS;
+                    }
+                } else if (link_owns && ulpi_nxt) {
+                    if register_read {
+                        state_q = state_t::READ_TURN;
+                    } else {
+                        state_q = state_t::WRITE_DATA;
+                    }
+                }
+            } else if (state_q == state_t::WRITE_DATA) {
+                if ulpi_dir {
+                    if deadline {
+                        state_q = state_t::FAILED;
+                    } else {
+                        state_q = state_t::WAIT_BUS;
+                    }
+                } else if (link_owns && ulpi_nxt) {
+                    state_q = state_t::WRITE_STOP;
+                }
+            } else if (state_q == state_t::WRITE_STOP) {
+                if deadline {
+                    state_q = state_t::FAILED;
+                } else {
+                    step_q  = (step_q + 1'b1);
+                    timer_q = '0;
+                    state_q = state_t::WAIT_BUS;
+                }
+            } else if (state_q == state_t::READ_TURN) {
+                if (ulpi_dir && !ulpi_nxt) {
+                    state_q = state_t::READ_DATA;
+                } else if deadline {
+                    state_q = state_t::FAILED;
+                } else {
+                    state_q = state_t::WAIT_BUS;
+                }
+            } else if (state_q == state_t::READ_DATA) {
+                if deadline {
+                    state_q = state_t::FAILED;
+                } else if (!ulpi_dir || ulpi_nxt) {
+                    state_q = state_t::WAIT_BUS;
+                } else if ((step_q != 8) && ((ulpi_data_i & 8'h7f) != register_value)) {
+                    error   = 2'd2;
+                    state_q = state_t::FAILED;
+                } else {
+                    timer_q = '0;
+                    if (step_q == 8) {
+                        initialized_q = 1'b1;
+                        vbus_valid_q  = ulpi_data_i[1];
+                        state_q       = state_t::IDLE;
+                    } else if (step_q == 10) {
+                        function_on_q = target_on_q;
+                        state_q       = state_t::IDLE;
+                    } else {
+                        step_q  = (step_q + 1'b1);
+                        state_q = state_t::WAIT_BUS;
+                    }
+                }
+            } else if (state_q == state_t::IDLE) {
+                if (!tx_busy && (function_on_q != desired_on)) {
+                    target_on_q = desired_on;
+                    step_q      = 4'd9;
+                    timer_q     = '0;
+                    state_q     = state_t::WAIT_BUS;
+                }
+            } else {}
+        }
+    }
+}

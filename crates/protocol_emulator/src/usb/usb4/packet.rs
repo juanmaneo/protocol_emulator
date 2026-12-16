@@ -69,10 +69,7 @@ impl TunneledPacket {
         }
         let mut storage = [0; MAX_PAYLOAD_BYTES];
         storage[..expected].copy_from_slice(payload);
-        Ok(Self {
-            header,
-            payload: storage,
-        })
+        Ok(Self::from_storage(header, storage))
     }
 
     /// Returns the validated transport header.
@@ -85,6 +82,14 @@ impl TunneledPacket {
     #[must_use]
     pub fn payload(&self) -> &[u8] {
         &self.payload[..usize::from(self.header.payload_length())]
+    }
+
+    // The typed header always names 1..=256 bytes, all present in fixed-size storage.
+    pub(super) const fn from_storage(
+        header: TunneledHeader,
+        payload: [u8; MAX_PAYLOAD_BYTES],
+    ) -> Self {
+        Self { header, payload }
     }
 
     pub(super) const fn rewrite_header(&mut self, header: TunneledHeader) {

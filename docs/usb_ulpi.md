@@ -526,10 +526,9 @@ No actual board or external PHY was exercised. Before physical use:
    reset crossings, and perform CDC/MTBF review. The source CDC-intent metadata
    supplies none of these physical properties; they remain explicit board
    constraints rather than implications of simulation or generic synthesis.
-3. Provide VBUS/attach/reset/suspend policy, legal PID/CRC generation/validation,
-   endpoint/transaction state, USB inter-packet timing and response deadlines,
-   retry policy, and recovery from finite RX overflow. No existing synthesizable
-   transaction controller was available to connect within this workstream.
+3. Provide VBUS/attach/reset/suspend and enumeration policy. The raw CDC link
+   still requires a transaction controller; the optional bulk backend below
+   supplies a bounded endpoint-pair path, not EP0 or a complete USB device.
 4. Implement eventual top-level integration in a separately authorized
    workstream, preserving the documented reset and CDC contracts. Generated
    digital equivalence is not board signoff. Canonical TT tops, `br_brick`, CPU
@@ -538,3 +537,374 @@ No actual board or external PHY was exercised. Before physical use:
 There is **no 480 Mbit/s, high-speed transport, USB conformance, electrical
 compliance, or physical timing-closure claim**. These additions remain opt-in
 FS/LS digital transport components.
+
+## Optional full-speed bulk endpoint backend
+
+[`usb_ulpi_fs_bulk_device`](../systemverilog/rtl/usb_ulpi_fs_bulk_device.sv)
+adds one IN/OUT **bulk endpoint number**, with legal maximum packet sizes
+**8, 16, 32, or 64** (default 64) and `ENDPOINT=1..15` (default 1).
+[`usb_ulpi_fs_bulk_engine`](../systemverilog/rtl/usb_ulpi_fs_bulk_engine.sv)
+is its single-clock transaction engine. Neither changes the legacy frontend,
+packet-buffer or `usb_ulpi_fs_cdc_link` ports, behavior, or default tests.
+
+This is a peripheral-side FS path, not a host, low-speed bulk implementation,
+EP0 control engine, enumeration stack, interrupt/isochronous endpoint, USB4,
+or high-speed transport. An external control endpoint/board controller must
+establish the device address/configuration and apply configuration after the
+appropriate control-transfer status stage. No descriptors or assigned VID/PID
+are invented here.
+
+### Why the controller is beside, not behind, the raw CDC stream
+
+The raw link's one-word mailbox round trip is unsuitable for automatic USB
+response deadlines. The new top instead reuses **the same PHY setup, raw
+frontend, and CDC mailbox primitives**, placing the controller at the PHY side
+of the crossing. IN payload is fully staged before a token; OUT data remains
+provisional until packet-end validation. Only application payload, result, and
+configuration records traverse CDC. No CPU service or system-clock edge lies
+on the immediate ACK/NAK/STALL path.
+
+The ULPI PHY supplies clock recovery, SYNC recognition, NRZI decoding/encoding,
+bit unstuffing/stuffing, and physical EOP handling. Its RxError must report
+stuffing/framing errors. The engine checks PID complement, exact token and
+handshake lengths, token CRC5, DATA0/DATA1 CRC16, and endpoint payload length.
+It sends the full PID and generated CRC16 to the frontend; the frontend emits
+the ULPI TX command. Host-side encoding is not substituted for receive checking.
+The bench injects the public PHY error indication; it does not simulate an
+analog receiver or independently prove the selected PHY's unstuffing.
+
+### Exact board/application interface
+
+All `sys_*` signals use `sys_clk`; ULPI signals and `phy_*` outputs use the
+externally running **60 MHz `phy_clk`**. `rst_n` is common, synchronous active
+low: assert across several rising edges of **both** clocks, with both running.
+Common reset discards all payload and events, disables the endpoint, clears
+toggles/faults, and restarts PHY setup. Independent-domain resets are unsupported.
+Reset during physical transmission requires coordinated external PHY reset.
+
+| Signals | Meaning |
+| --- | --- |
+| `ulpi_data_i[7:0]`, `ulpi_dir`, `ulpi_nxt` | PHY inputs, sampled on `phy_clk`. |
+| `ulpi_data_o[7:0]`, `ulpi_data_oe`, `ulpi_stp` | Split bidirectional-pad outputs. DIR immediately dominates OE/STP; do not wire data as push-pull without OE. No physical pin assignments are supplied. |
+| `sys_phy_ready`, `sys_phy_error[1:0]` | Synchronized verified FS PHY setup and the unchanged setup error codes. Readiness does not mean enumerated/configured. |
+| `sys_cfg_valid/ready`, `sys_cfg_data[10:0]` | Elastic configuration request: bits `[6:0]` device address, `[7]` endpoint enable, `[8]` OUT halt, `[9]` IN halt, `[10]` reset both DATA toggles. |
+| `sys_cfg_done_valid/ready` | Elastic **applied**, not merely enqueued, configuration acknowledgement. One per request. |
+| `sys_in_valid/ready`, `sys_in_data[7:0]`, `sys_in_last`, `sys_in_empty` | Application-to-host payload record. `last` ends a packet. Zero length is exactly one `empty=1,last=1` beat; its byte is ignored. No PID or CRC is supplied by the application. |
+| `sys_in_result_valid/ready`, `sys_in_result_error` | Ordered completion: `0` means a valid host ACK retired the saved IN payload; `1` means malformed/oversized application input was discarded. ULPI handoff alone never reports success. |
+| `sys_out_valid/ready`, `sys_out_data[7:0]`, `sys_out_last`, `sys_out_empty` | CRC-validated host-to-application payload, PID/CRC removed. Zero-length OUT is one `empty=1,last=1,data=0` beat. Stalls hold all fields stable. |
+| `sys_fault[2:0]` | Sticky-until-common-reset diagnostic: bit 0 bad receive PID/CRC/length or PHY error; bit 1 response-start budget exceeded; bit 2 rejected application IN framing/length. Not a packet counter or ordered completion record. |
+| `phy_tx_active`, `phy_rx_cmd_valid`, `phy_rx_cmd[7:0]` | Raw PHY-clock activity/RxCmd outputs, not asynchronous system pulses. |
+
+Address zero always disables this non-control endpoint, even if enable is set.
+`sys_cfg_ready` acknowledges enqueue only. Stop submitting IN records before
+requesting reconfiguration, finish any partly submitted packet, continue
+draining OUT/results, and wait for `sys_cfg_done_valid`. IN enqueue is disabled
+before initial configuration, at address zero, and while IN is halted. The top blocks new IN
+submissions while a configuration is pending and waits for both endpoint banks
+**and outstanding OUT/result CDC records** to drain before applying it. Thus
+configuration never cuts a published packet short. Address changes, disable or
+reenable, and explicit bit 10 reset both toggles to DATA0. Setting halt preserves
+toggles; clearing a halt resets only that direction, not the opposite endpoint.
+For SET_CONFIGURATION, explicitly request bit 10 even if its value is unchanged.
+A host that never ACKs a pending IN can prevent
+this barrier completing; this control API therefore requires a quiescent
+endpoint and is not an unconditional EP0 SET_FEATURE handler. **Common reset**
+is the explicit destructive escape,
+not silently dropping a queued record. There is no forced in-band flush.
+
+Each direction has one complete-packet bank (plus a pending mailbox beat). A
+new expected-toggle OUT while its bank is full gets NAK and is not published.
+A correctly framed/CRC-valid old-toggle DATA packet gets ACK but is not published
+again, even when the bank is full. Bad PID/CRC/length/PHY-error, stale or missing
+token, foreign address/endpoint, SETUP, and unrelated packets cause no data
+publication or automatic data handshake. A valid OUT to a halted endpoint gets
+STALL only after its DATA has passed validation.
+
+An IN token gets STALL if halted, NAK if no whole payload is staged, otherwise
+DATA0/DATA1 plus generated CRC16. The exact saved packet/toggle is retried until
+a valid, one-byte host ACK in the immediately following receive transaction
+retires it. Missing/bad/stale ACK, an intervening transaction, DIR preemption,
+or an aborted ULPI transfer does not advance its toggle. Common reset and explicit
+configuration reinitialization initialize both toggles. Oversized/malformed application packets
+are consumed through `last`, then rejected atomically; they never reach the PHY.
+
+### Digital response and turnaround budgets
+
+These parameters are **60 MHz cycle budgets**, not measured on-wire compliance:
+
+| Parameter | Default | Contract |
+| --- | ---: | --- |
+| `CONFIG_TIMEOUT_CYCLES` | 1024 | Unchanged bounded PHY setup sequence. |
+| `RESPONSE_DELAY_CYCLES` | 10 | Wait after validated raw `rx_end` before offering a response PID. At least ten cycles (two nominal FS bit times). |
+| `RESPONSE_START_CYCLES` | 30 | Exclusive first-command-acceptance cutoff relative to `rx_end`; must exceed delay+3 and be at most 35. |
+| `TOKEN_WAIT_CYCLES` | 96 | OUT token association expires unless the next receive packet starts within this window. At least 40. Any intervening packet cancels association. |
+| `ACK_WAIT_CYCLES` | 4096 | Conservative upper bound after ULPI transmit handoff for the next received ACK packet. Guarded against being shorter than the maximum staged FS packet serialization budget. |
+
+The frontend's mandatory command-prime and DIR-turnaround cycles remain intact.
+A new receive cancels a not-yet-launched response. If command acceptance stalls
+past the response cutoff, the fault latches: an unoffered reply is dropped; an
+already offered byte stays stable until NXT acceptance or DIR preemption, then
+the frontend terminates with its documented FS `FF+STP` abort. Deadline handling
+does not replace pending bus data or claim an unaccepted ACK was transmitted.
+A PHY stalling forever requires coordinated external reset.
+
+**ULPI `tx_done` is not wire EOP.** The conservative ACK timer includes worst-case
+payload serialization because the digital interface cannot observe the selected
+PHY's transmit FIFO/wire completion precisely. The board must qualify the PHY's
+RX-end indication, TX-command-to-wire latency, NXT stalls, actual 2–7.5-bit-time
+response timing, clock tolerance, and electrical turnaround. Do not advertise
+USB timing compliance solely from these simulation counters.
+
+### Verification and generated scope
+
+```sh
+sh scripts/check_usb_ulpi_bulk.sh          # full matrix
+sh scripts/check_usb_ulpi_bulk.sh smoke    # one short configuration
+```
+
+The full matrix covers all packet sizes 8/16/32/64 and system half-periods 3/17 versus
+PHY half-period 5, with asynchronous phase. It compiles, warning-fatally lints,
+synthesizes and ABC-maps the actual configured top, rejects latches/negative-edge
+storage, then compares all sampled public outputs using the same independent
+scoreboard in RTL and mapped simulation. All six invalid parameter categories
+must fail elaboration. Per-tool limits are 120 seconds and simulation limits
+20 seconds, sequential with a 2 GiB address-space limit. Artifacts are under
+`target/usb-ulpi-bulk/` (or an explicitly selected `USB_ULPI_BULK_OUT` under
+`target/`). No warning suppressions or canonical-top edits are introduced.
+
+Vectors use an independent MSB-first polynomial oracle anchored to USB CRC16
+`"123456789" = B4C8`, empty CRC16 `0000`, and zero-token CRC5 `02`.
+Tests cover full/short/empty payloads, NAK during partial IN loading,
+address changes, invalid tokens/PID/CRC/length and PHY error,
+foreign endpoint/address, missing/stale token, duplicate OUT, NAK without toggle
+advance, halt/clear, IN retransmission/CRC/host ACK, malformed/stale ACK, result
+backpressure, the configuration drain barrier, DIR preemption, common reset,
+and held-command late-NXT deadline abort. These are digital public-port tests,
+not a simulated physical USB PHY.
+
+New generated Veryl counterparts are deliberately **not edited in this
+workstream**. The parent owns their generation, source-completeness checking,
+and generated-equivalence gate. The two new sources retain explicit narrow
+clock/reset intent; no existing completeness gate is waived. Native/mapped
+verification is not a claim that generated-source completion has already passed.
+
+### Production CPU integration boundary
+
+The legacy live-refill waveform image is not made timing-safe on the production
+CPU by this work. The existing CPU memory request/response port stalls on service;
+`br_cpu_sram_client` returns zero/discards writes above its 32-word SRAM range.
+Do not assume an unused-looking address is a peripheral or bypasses any cache.
+No canonical CPU/brick connection or firmware timing is changed here.
+
+A future CPU adapter should expose **packet operations**, not USB bit slots:
+configuration enqueue/applied acknowledgement, payload-byte enqueue with
+last/empty, validated OUT-byte dequeue, and retained IN completion. Every request
+must be accepted exactly once and hold its response until consumed. A pin-based
+request/acknowledge adapter or explicitly decoded uncached MMIO bridge can map
+these operations onto the exact `sys_*` interface above; register addresses must
+be allocated by that integration, not guessed here. Whole-packet staging keeps
+CPU/cache/arbitration stalls off USB response timing. Underflow must never replay
+stale bytes. The concurrent raw `usb_cpu_tx` serializer work is separate; no
+serializer-to-ULPI or production-CPU equivalence is asserted here.
+
+## Autonomous enumerating full-speed device
+
+[`usb_ulpi_fs_device`](../systemverilog/rtl/usb_ulpi_fs_device.sv) is the optional
+**runtime device top**: it adds EP0, standard enumeration, host-owned configuration,
+VBUS-gated attachment and physical bus-reset detection. Use this top for a USB
+peripheral rather than having software emulate enumeration through the earlier
+manual `sys_cfg_*` interface. The raw frontend, packet buffer, configured CDC link,
+and manual bulk top above keep their existing interfaces and behavior.
+
+Its PHY-clock
+[`usb_ulpi_fs_device_engine`](../systemverilog/rtl/usb_ulpi_fs_device_engine.sv)
+contains EP0 and bulk transaction state, PID/CRC5/CRC16 validation and TX CRC
+construction. [`usb_ulpi_fs_device_phy`](../systemverilog/rtl/usb_ulpi_fs_device_phy.sv)
+owns startup/attachment registers and sustained-SE0 detection. Application records
+cross through
+[`usb_ulpi_fs_session_mailbox`](../systemverilog/rtl/usb_ulpi_fs_session_mailbox.sv),
+whose destination register and ordered local-reset barrier prevent cancellation
+from changing a byte still presented to the application.
+
+### Concrete descriptors and standard requests
+
+The descriptor topology is fixed and matches the implementation:
+
+- USB version 2.00, **full speed only**, EP0 maximum packet size **8 bytes**.
+- One configuration, value **1**, bus powered, no remote wakeup.
+- One vendor-specific interface, number **0**, alternate setting **0**.
+- Bulk OUT endpoint `ENDPOINT`, bulk IN endpoint `0x80 | ENDPOINT`, each with
+  `MAX_PACKET_BYTES` of 8, 16, 32, or 64. Defaults are endpoint 1, 64 bytes.
+- Device descriptor is 18 bytes; complete configuration/interface/endpoint
+  descriptor is 32 bytes. String indices in the device descriptor are zero.
+  String descriptor index zero supplies language ID `0409`; other strings stall.
+- `VENDOR_ID=0`, `PRODUCT_ID=0` explicitly mean **unassigned**; the board product
+  must supply legitimately allocated identifiers. The public test uses `CAFE:0001`
+  only as a simulation vector, not an assigned identity. `DEVICE_BCD=256` is 1.00.
+- `MAX_POWER_MA=100` is encoded in 2 mA units, legal 0..500 and even. It is a
+  declaration, not power regulation: the board must obey its declared current
+  and USB's preconfiguration current limit.
+
+Implemented requests: GET_DESCRIPTOR (device, configuration, language),
+GET_STATUS (device/interface/endpoint), SET_ADDRESS, GET/SET_CONFIGURATION,
+GET/SET_INTERFACE (only alternate zero), and endpoint-halt SET/CLEAR_FEATURE.
+Recipients, direction, reserved fields, lengths, endpoint/interface identity,
+and current address/configuration state are validated. Unsupported requests,
+remote wakeup, device qualifier/other-speed descriptors, class/vendor requests,
+and nonexistent descriptor indices stall. A subsequent valid SETUP clears the
+control stall. No class driver or host software protocol is required for standard
+enumeration; vendor-specific payload access still requires an appropriate host
+application/driver binding.
+
+SETUP must be DATA0 with exactly eight valid payload bytes and good CRC. A new
+accepted SETUP cancels the old control transfer. Control IN starts with DATA1,
+packetizes at eight bytes, and retains each exact packet/toggle until a valid
+immediately-following host ACK. Responses are truncated to `wLength`; a shorter
+response that ends on a packet boundary sends the required terminating ZLP.
+The status OUT is DATA1/ZLP; repeated status OUT is ACKed without repeating an
+action. No unsupported OUT data-stage request is accepted.
+
+**SET_ADDRESS, SET_CONFIGURATION, SET_INTERFACE and endpoint-halt changes commit
+only after the status IN DATA1/ZLP receives a valid host ACK.** Bad/stale ACK,
+failed ULPI transmission, or a replacement SETUP cannot commit a pending action.
+Address zero is the reset/default address and only EP0 responds there. Configuration
+zero disables bulk endpoints. Every SET_CONFIGURATION (including the same value)
+and SET_INTERFACE reinitializes the affected bulk endpoints and DATA0 toggles.
+Halt/clear-halt works with saved IN work: it never waits for that work to be ACKed.
+Setting halt preserves its toggle; clearing halt resets that direction only.
+
+### New top ports and cancellation contract
+
+`sys_clk` is independent of the external PHY's **60 MHz** `phy_clk`. Common
+synchronous active-low `rst_n` must cover multiple edges of both running clocks;
+board reset must coordinate the actual PHY when abandoning a physical transfer.
+All `sys_*` ports are system-clock synchronous. Split ULPI pads and the
+PHY-clock activity outputs have the same meanings as the earlier tops.
+
+| Port | Contract |
+| --- | --- |
+| `sys_attach` | Desired attachment level, synchronized into the PHY domain. Actual attachment additionally requires verified setup and valid VBUS. |
+| `sys_phy_ready`, `sys_phy_error[1:0]` | Verified PHY initialization; error 1 is deadline, 2 is readback mismatch. Error requires common/external PHY recovery. |
+| `sys_attached`, `sys_bus_reset` | Synchronized actual attachment qualification and sustained-SE0 reset level. |
+| `sys_configured`, `sys_address[6:0]`, `sys_halt[1:0]` | Host-committed state; halt bit 0 OUT, bit 1 IN. Status is synchronized, not an atomic software register snapshot across unrelated simultaneous transitions. |
+| `sys_online` | Configured application session is available after its reset barrier. Check ready/valid as well; this is not a throughput promise. |
+| `sys_session_reset` | One-cycle cancellation notice. Discard partially consumed OUT records and restart application submissions; outstanding IN may be cancelled without a result. |
+| `sys_in_valid/ready/data[7:0]/last/empty` | Application payload only, one packet per `last`; ZLP is exactly one `empty=1,last=1` beat. |
+| `sys_in_result_valid/ready/error` | Retained completion: error 0 means host ACK; error 1 means invalid/oversized application record. No success on ULPI handoff alone. |
+| `sys_out_valid/ready/data[7:0]/last/empty` | CRC-validated payload, no PID/CRC. Stable under backpressure until a session cancellation. ZLP is one `empty=1,last=1,data=0` beat. |
+| `sys_fault[2:0]` | Sticky within a USB attachment/reset epoch: bit 0 invalid RX/PHY error, 1 response-start expiry, 2 invalid application record. Cleared on detach/bus reset/common reset. |
+| `phy_tx_active`, `phy_rx_cmd_valid`, `phy_rx_cmd[7:0]` | PHY-clock frontend status. Not system-domain event pulses. |
+
+There is deliberately **no `sys_cfg_*` host-state override** on this top. The
+application supplies payload, never SET_ADDRESS/configuration sequencing.
+
+A USB reset, detach, SET_CONFIGURATION or SET_INTERFACE can cancel old application
+work even if a host never ACKs it or the application is holding backpressure.
+The PHY first stops application transfers and requests a flush; the system
+observes cancellation and resets its mailbox ends; only after acknowledgement
+may PHY source data/reset change. Both domains finish this four-phase barrier
+before fresh traffic resumes. EP0 continues to work independently of that
+barrier. Data accepted in the synchronization interval before the system learns
+of cancellation belongs to the old session and is cancelled too. `sys_session_reset`
+is the explicit delimiter, not a completion record or error hidden in payload.
+The application must not splice a partially submitted old packet into a new
+session. There is no independent-reset support outside this ordered barrier.
+
+### PHY startup, attachment and reset policy
+
+The new PHY owner performs these **standard ULPI 1.1 immediate-register** operations:
+
+1. Write OTG Control `0A=00` (no host pulldowns/VBUS drive).
+2. Write Function Control `04=41` (FS transceiver, normal operation, awake,
+   **TermSelect off**).
+3. Write USB interrupt rising `0D=02` and falling `10=02` to enable VbusValid
+   transitions, and read back these four control registers.
+4. Read USB interrupt status `13`, bit 1, to learn already-present VBUS.
+5. Only when `sys_attach` and VBUS are valid, write/read back Function Control
+   `04=45` to enable the FS D+ pullup. Disable it with `04=41` on detach/VBUS loss.
+
+An idle RxCmd updates VBUS from `[3:2]==11`; line state is `[1:0]`. Packet traffic
+must carry genuine PHY VBUS/line-state bits, not synthetic zeroed RxCmds.
+RxCmd idle (`RxEvent=00`) plus SE0 is timed continuously across ULPI DIR ownership
+changes; the last reported line state persists while the PHY has no new command.
+Non-SE0 or active receive breaks the interval. **USB 2.0 §7.1.7.5's 10 ms is
+the minimum host reset drive time, not a minimum device detection time.**
+The device must reset before that signaling ends; Table 7-13 gives non-HS
+`TDETRST` bounds of 2.5–10,000 µs. `RESET_SE0_CYCLES` therefore defaults to
+**60,000 clocks = 1 ms nominal**, and only **300–300,000 clocks = 5 µs–5 ms
+nominal at 60 MHz** are accepted. Old 600,000/600,060 settings are rejected.
+Qualification resets EP0 address, configuration, bulk banks/toggles and the
+application session. Reset stays asserted until SE0 ends; the pullup stays
+attached, and EP0 resumes at address zero. Short EOP/noise SE0 does not reset
+the device, and separated subthreshold intervals do not accumulate.
+
+These conservative bounds reserve timing margin; they do not establish the
+latency of an unspecified PHY. For illustration, with a ±1% 60 MHz clock the
+shortest supported interval is 4.950 µs and the longest is 5.051 ms, leaving
+about 4.949 ms before the minimum host interval ends. The default takes at most
+1.011 ms under that assumption. ±1% is an example budget, not a measured or
+USB-mandated ULPI tolerance. Board qualification must show
+`N / f_min + maximum SE0 reporting delay + controller/reset pipeline < 10 ms`
+and must ensure an SE0 lasting at most 2.5 µs cannot qualify, including clock
+and asymmetric SE0/J reporting error. The system-clock cancellation/status
+synchronizers additionally require a continuously running system clock.
+Do not choose a boundary value to consume the remaining latency budget.
+
+Register commands and accepted write data remain stable across NXT stalls,
+including deadline expiry and an acceptance on the deadline edge. They drain
+through valid STP or DIR preemption. A permanently stuck PHY cannot be forced
+off by changing an outstanding byte; common/physical reset is required. VBUS
+loss disables packet responses immediately upon its reported status and queues
+the pullup-disable register operation after any owned transaction terminates.
+
+The response/token/ACK budgets retain the earlier 60 MHz defaults and parameter
+guards. The PHY performs wire NRZI, SYNC, bit stuffing/unstuffing and EOP; the
+controller rejects PHY RxError and does not substitute a CPU bit-bang stream.
+No high-speed chirp, remote resume, PHY power-down or clock-stop operation is
+implemented: **keep the PHY awake and both clocks running**, even during USB
+suspend. Normal host-idle and resume work without losing the configured state,
+but USB suspend-current/power compliance is not asserted.
+
+### Verification and remaining hardware questions
+
+```sh
+sh scripts/check_usb_ulpi_device.sh        # all four bulk sizes, both CDC ratios
+sh scripts/check_usb_ulpi_device.sh smoke  # one device case plus PHY fault bench
+sh scripts/check_usb_ulpi_device.sh reset  # lower/default/upper reset thresholds
+```
+
+The unchanged existing ULPI gates remain separate regression requirements.
+The device gate warning-fatally compiles/lints/synthesizes and ABC-maps the
+new top; public pin/application scoreboards and RTL/mapped traces cover actual
+EP0 enumeration through reset and re-enumeration. The PHY fault bench checks
+held commands/data, exact-deadline acceptance, late NXT, DIR preemption and
+readback mismatch. Each device case tests early qualification while holding
+exactly 600,000 reported SE0 samples (the nominal minimum host reset), then
+599,994 samples (an abstract six-cycle reporting-margin model, not measured
+PHY behavior), and re-enumerates after both. Every sample after qualification
+must retain reset and cleared address/configuration, with exactly one session
+cancellation. Public tests reject 150-cycle EOP/noise and repeated interrupted
+`N-1` intervals. The `reset` matrix uses the actual supported 300/60,000/300,000
+thresholds in native and mapped full-device tests; no simulation-only production
+constant is substituted. Both leaf and public top must reject out-of-range
+thresholds including 600,000 and 600,060. Artifacts default to
+`target/usb-ulpi-device/`; `USB_ULPI_DEVICE_OUT` must also be under `target/`.
+There is no global gate exemption. The generated-source owner must regenerate
+**all four new modules** and run global completeness/generated-equivalence checks;
+this workstream does not write Veryl or the emitter.
+
+Board integration still needs concrete answers, not invented pinouts:
+
+- Which ULPI PHY and revision? Does its reset default provide the required awake
+  60 MHz SDR clock and the standard VbusValid/RxCmd behavior used here?
+- How are PHY reset, reference clock, IO voltage, VBUS sensing and bidirectional
+  data pads wired? Are the board's pullup/termination controls actually governed
+  by Function Control TermSelect, with no external override?
+- What are that PHY's RX-end and TX-command-to-wire latencies, permitted NXT
+  stalls, and required IO timing? Close pad, synchronizer, bundled-data and local
+  reset timing constraints, and measure actual FS turnaround on hardware.
+- Which allocated VID/PID, product revision and true bus-power budget belong in
+  the parameters? Does board power policy obey preconfiguration/suspend limits?
+
+No electrical/USB timing certification, CDC MTBF signoff, HS/480-Mbit/s or USB4
+support, production CPU integration, or unbounded protocol proof is claimed.

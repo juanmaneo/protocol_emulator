@@ -104,15 +104,15 @@ fn usb_fs_data_task_reports_a_missing_pid() {
 
 #[test]
 fn data_packet_command_reports_a_closed_output_pipe() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_xtask"))
+    let (reader, writer) = nix::unistd::pipe().expect("create output pipe");
+    // Close before spawning so the child cannot finish its small write first.
+    drop(reader);
+    let output = Command::new(env!("CARGO_BIN_EXE_xtask"))
         .args(["usb-fs-data", "data0"])
-        .stdout(Stdio::piped())
+        .stdout(Stdio::from(writer))
         .stderr(Stdio::piped())
-        .spawn()
-        .expect("run xtask");
-    drop(child.stdout.take());
-
-    let output = child.wait_with_output().expect("wait for xtask");
+        .output()
+        .expect("run xtask with an already closed output pipe");
 
     assert_eq!(output.status.code(), Some(1));
     assert!(

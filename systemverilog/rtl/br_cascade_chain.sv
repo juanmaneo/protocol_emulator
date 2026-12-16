@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Opt-in same-clock chain of real, default-size bricks; rank 0 is least significant.
 // The image and condition pins are broadcast. Each brick retains its own SRAM,
-// arbiter, eFPGA and eTPU. A supervisor coordinates reset and abort, not stalls.
-// Unequal memory latency can still corrupt execution before detection: this is
-// NOT a general lockstep CPU. See docs/multi_brick_edge.md before using LD/ST.
+// arbiter, eFPGA and eTPU. Local transport progresses independently, but the
+// supervisor permits architectural advancement only when every CPU is ready.
+// Pre-commit traps cancel the common edge and reset all ranks.
 // BRICKS must be >= 1. SRAM_HOST is deliberately disabled: its independent reset
 // would otherwise leave a client running after the supervisor stops the chain.
 module br_cascade_chain #(
@@ -32,10 +32,13 @@ module br_cascade_chain #(
     output logic [BRICKS-1:0]                fault_trap,
     output logic [BRICKS-1:0][5:0]           fault_pc,
     output logic [BRICKS-1:0][5:0]           fault_trap_pc,
-    output logic [BRICKS-1:0][15:0]          fault_trap_word
+    output logic [BRICKS-1:0][15:0]          fault_trap_word,
+    output logic                            cascade_advance,
+    output logic [BRICKS-1:0]                cascade_ready
 );
-  wire [BRICKS-1:0][5:0] trap_pc;
-  wire [BRICKS-1:0][15:0] trap_word;
+  wire [BRICKS-1:0] trap_pending;
+  wire [BRICKS-1:0][5:0] pending_pc;
+  wire [BRICKS-1:0][15:0] pending_word;
   wire [BRICKS-1:0][3:0] up;
   wire [BRICKS-1:0][3:0] down;
   wire _unused = &{1'b0, up[BRICKS-1], down[0]};
@@ -44,9 +47,11 @@ module br_cascade_chain #(
       .clk,
       .rst_n,
       .brick_pc(pc),
-      .brick_trap(trap),
-      .brick_trap_pc(trap_pc),
-      .brick_trap_word(trap_word),
+      .brick_trap(trap_pending),
+      .brick_trap_pc(pending_pc),
+      .brick_trap_word(pending_word),
+      .brick_ready(cascade_ready),
+      .cascade_advance,
       .brick_rst_n,
       .fault,
       .fault_desync,
@@ -102,7 +107,11 @@ module br_cascade_chain #(
         .hi_tx
     );
 
-    br_brick #(.HAS_LO(rank > 0), .HAS_HI(rank < BRICKS-1)) brick (
+    wire [5:0] unused_trap_pc_0;
+    wire [15:0] unused_trap_word_0;
+    br_brick #(
+        .HAS_LO(rank > 0), .HAS_HI(rank < BRICKS-1), .CASCADE_SYNC(1'b1)
+    ) brick (
         .clk,
         .rst_n(brick_rst_n),
         .pins_in,
@@ -112,8 +121,13 @@ module br_cascade_chain #(
         .imem_addr,
         .imem_data,
         .trap(trap[rank]),
-        .trap_pc(trap_pc[rank]),
-        .trap_word(trap_word[rank]),
+        .trap_pc(unused_trap_pc_0),
+        .trap_word(unused_trap_word_0),
+        .cascade_advance,
+        .cascade_ready(cascade_ready[rank]),
+        .cascade_trap_pending(trap_pending[rank]),
+        .cascade_trap_pc(pending_pc[rank]),
+        .cascade_trap_word(pending_word[rank]),
         .carry_lo_in(lo_in[0]),
         .carry_hi_out(hi_out[0]),
         .zero_lo_in(lo_in[1]),

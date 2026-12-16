@@ -1,5 +1,5 @@
 ; SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 ; SPDX-License-Identifier: Apache-2.0
 (tests
- (names test_transpiler test_spade test_spade_packed test_spade_connectivity test_spade_generate test_spade_process test_spade_cpu test_veryl_initial test_veryl_domains test_veryl_cdc)
+ (names test_transpiler test_spade test_spade_packed test_spade_connectivity test_spade_generate test_spade_process test_spade_cpu test_spade_brick test_veryl_initial test_veryl_domains test_veryl_cdc)
  (libraries sv_transpiler))

@@ -1,0 +1,88 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// Bundled-data mailbox for the device's ordered session-reset barrier.
+// Both domains must be quiesced/reset by that barrier before resuming traffic.
+// Unlike the legacy common-reset mailbox, destination data is registered so
+// source cancellation cannot mutate a word already held at the destination.
+module usb_ulpi_fs_session_mailbox #(
+    param WIDTH: i32 = 8,
+) (
+    src_clk  : input  'sv_domain_src_clk clock       ,
+    dst_clk  : input  'sv_domain_dst_clk clock       ,
+    src_rst_n: input  'sv_domain_src_clk logic       ,
+    dst_rst_n: input  'sv_domain_dst_clk logic       ,
+    src_valid: input  'sv_domain_src_clk logic       ,
+    src_ready: output 'sv_domain_src_clk logic       ,
+    src_data : input  'sv_domain_src_clk logic<WIDTH>,
+    dst_valid: output 'sv_domain_dst_clk logic       ,
+    dst_ready: input  'sv_domain_dst_clk logic       ,
+    dst_data : output 'sv_domain_dst_clk logic<WIDTH>,
+) {
+    var continuous_src_ready: 'sv_domain_src_clk tri logic;
+    assign src_ready = continuous_src_ready;
+    var continuous_dst_valid: 'sv_domain_dst_clk tri logic;
+    assign dst_valid = continuous_dst_valid;
+    var continuous_dst_data: 'sv_domain_dst_clk tri logic<WIDTH>;
+    assign dst_data = continuous_dst_data;
+    if (WIDTH <: 1) :g_bad_width {
+        embed (inline) sv{{{
+            $error("usb_ulpi_fs_session_mailbox WIDTH must be positive");
+        }}}
+    }
+    var data_q: 'sv_domain_src_clk logic<WIDTH>;
+    unsafe (cdc) {
+        let cdc_data_q_sv_domain_dst_clk: 'sv_domain_dst_clk tri logic<WIDTH> = data_q;
+    }
+    var destination_q               : 'sv_domain_dst_clk logic    <WIDTH>;
+    var request_q                   : 'sv_domain_src_clk logic           ;
+    unsafe (cdc) {
+        let cdc_request_q_sv_domain_dst_clk: 'sv_domain_dst_clk tri logic = request_q;
+    }
+    var acknowledge_q                  : 'sv_domain_dst_clk logic    ;
+    unsafe (cdc) {
+        let cdc_acknowledge_q_sv_domain_src_clk: 'sv_domain_src_clk tri logic          = acknowledge_q;
+    }
+    var request_sync_q                     : 'sv_domain_dst_clk logic    <(1 + 1)>;
+    var acknowledge_sync_q                 : 'sv_domain_src_clk logic    <(1 + 1)>;
+    var src_release_q                      : 'sv_domain_src_clk logic    <(1 + 1)>;
+    var dst_release_q                      : 'sv_domain_dst_clk logic    <(1 + 1)>;
+    var full_q                             : 'sv_domain_dst_clk logic             ;
+    assign continuous_src_ready = ((src_rst_n && src_release_q[1]) && (request_q == acknowledge_sync_q[1]));
+    assign continuous_dst_valid = (dst_rst_n && full_q);
+    assign continuous_dst_data  = (if dst_valid ? destination_q : '0);
+    always_ff (src_clk) {
+        if !src_rst_n {
+            src_release_q      = 2'b00;
+            acknowledge_sync_q = 2'b00;
+            request_q          = 1'b0;
+            data_q             = '0;
+        } else {
+            src_release_q      = {src_release_q[0], 1'b1};
+            acknowledge_sync_q = {acknowledge_sync_q[0], cdc_acknowledge_q_sv_domain_src_clk};
+            if (src_valid && src_ready) {
+                data_q    = src_data;
+                request_q = !request_q;
+            }
+        }
+    }
+    always_ff (dst_clk) {
+        if !dst_rst_n {
+            dst_release_q  = 2'b00;
+            request_sync_q = 2'b00;
+            acknowledge_q  = 1'b0;
+            destination_q  = '0;
+            full_q         = 1'b0;
+        } else {
+            dst_release_q  = {dst_release_q[0], 1'b1};
+            request_sync_q = {request_sync_q[0], cdc_request_q_sv_domain_dst_clk};
+            if ((dst_release_q[1] && !full_q) && (request_sync_q[1] != acknowledge_q)) {
+                destination_q = cdc_data_q_sv_domain_dst_clk;
+                full_q        = 1'b1;
+            }
+            if (dst_valid && dst_ready) {
+                acknowledge_q = request_sync_q[1];
+                full_q        = 1'b0;
+            }
+        }
+    }
+}

@@ -440,6 +440,8 @@ and parse_ports st : port list =
         | None, None -> ptype
       in
       let pname = ident st in
+      let default_value = if accept st "=" then Some (parse_expr st) else None in
+      if default_value <> None && direction <> Input then fail st "only input ports may have default values";
       let port =
         {
           port_id = fresh_id ();
@@ -448,6 +450,7 @@ and parse_ports st : port list =
           ptype = (match ptype with Some t -> t | None -> logic_type);
           pname;
           shared_sync_reset;
+          default_value;
         }
       in
       if accept st "," then port :: loop ~direction ~ptype

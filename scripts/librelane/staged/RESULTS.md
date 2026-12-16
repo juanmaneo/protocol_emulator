@@ -1,4 +1,863 @@
-# Physical audit — 2026-12-15
+# Physical audit — 2026-12-16
+
+## CO continuation — default equivalence proven; targeted timing ECO investigation
+
+Artifacts remain under `target/physical-audit/current-host-cn-20261216/`.
+The latest fully measured, native-clean physical candidate is
+`runs/co-four-wirepath/local.odb`, SHA256
+`28e804f448b0ab6ec016d0bdb5cadd493dd7ccf2aa0b9f41f413a9c6a29da396`:
+slow setup **−0.513559875828 ns / five endpoints**, with native antenna/DRC,
+three-corner electrical/hold/full-annotation and complete-history physical
+gates passing. Setup still fails; this is not an accepted signoff candidate. It derives only from CN's qualified `upsize-legal-notches`
+ODB; no unrelated sizing branch is incorporated. CO does not import the separate 25-unrouted-net experiment
+or historical BL precheck. No timing/signoff/precheck acceptance is claimed.
+
+### Default-mode source equivalence, including explicit SRAM boundary
+
+`result/co-default-equivalence-qualified.json` binds the proof scripts,
+logs, exact frozen/current source hashes and resource-limited container exits.
+Pinned **Yosys 0.70** proves **8,731 equivalence cells, zero unproven** in
+36.13 seconds, 142.90 MB peak, for the actual default
+`tt_um_protocol_emulator` configuration (eight nibbles, `SRAM_HOST=1`,
+`CASCADE_SYNC=0`). All 17 canonical physical RTL inputs are frozen read-only
+under `runs/co-default-equivalence/source/`, approximately 97 KiB total.
+At consolidation, all 17 live canonical hashes match this proof snapshot;
+the four previously reported differences versus routed CL sources are covered.
+
+`runs/co-default-equivalence/explicit-sram-cut.ys` independently elaborates
+and flattens frozen CL and frozen-current sources, maps inferred memories,
+then explicitly externalizes the unchanged `brick.data_sram.u_macro` with
+`expose -evert`. It asserts that no SRAM black-box cell remains. Identical
+unconstrained SRAM read data feeds both designs; every SRAM input pin and
+wrapper output is an equivalence obligation. `equiv_simple -seq 2` proves
+all points; `equiv_induct -seq 4; equiv_status -assert` passes. This is a
+**default-mode sequential proof**, not cascade-enabled behavior, arbitrary
+parameter combinations, physical timing, or filled signoff.
+
+The separate `negative-control.ys` inverts all eight `uo_out` bits. It exits1
+without OOM and reports exactly **eight unproven output bits**, with base-case
+divergence; the remaining 8,723 points prove. This checks harness sensitivity,
+not merely a successful proof command. Both logs are retained under
+`result/co-equivalence-{explicit-sram-cut,negative-control}.log`. No proof
+may be silently extended to later source hashes.
+
+### Exact mapped setup roots and bounded isolation mechanism
+
+Fresh CN slow `max.rpt` maps `_1281_/Q` to nibble0 `memwb_reg[1]` and
+`_1204_/D` to the core **zero flag**. The path crosses nibble5 WB forwarding
+and operand selection (`pe_nibble.sv:85–127`), ALU group generate,
+`carry_g_prefix[5]`, shared carry selection, nibble7 ALU result/zero,
+then the core zero reduction/flag control. The nibble5 ALU `_200_/Y`
+`nor2_2` drives **0.173028 pF**, taking **0.886818 ns** with **1.119196 ns**
+slew, followed by another **0.400000 ns** at `wire39`. Its actual loads
+are two antenna diodes and `wire39/A`. `result_zero = (alu_f == '0)` is
+`pe_nibble.sv:140`; arithmetic carry/result and group-generate equations
+are in `pe_alu_slice.sv:25–46`. These observations identify a concrete
+load-isolation target without assuming an RTL rewrite is necessary.
+
+The seven harness failures start at `ui_in[2]`, pass programmable eFPGA
+routing/LUT selection (`br_efpga.sv:81–107`), then the wrapper's output-view
+mux. Exact slow slacks for `uo_out[1,2,5,7,6,4,3]` are **−0.357778,
+−0.349770, −0.342102, −0.152830, −0.097728, −0.064965, −0.028727 ns**.
+Wrapper `_445_`, `_457_`, `_514_`, `_310_`, `_334_` use the library's sole
+`a221oi_1` drive strength, with output loads **0.036340–0.075761 pF** and
+gate delays **0.722003–1.082496 ns**; fabric `_1844_` and `_1820_` add
+similar targets for outputs4/3. There is no larger native `a221oi` master to
+substitute. Actual local isolation, not a fictitious upsize, is investigated.
+
+`co_sites.py` places eight prospective `buf8` helpers in their drivers'
+actual native groups while locking all old cells. Native legalization and
+placement pass; all **25,054 existing cells remain unchanged**. Exact sites,
+M1 pin polygons and retained native access vias are in
+`result/co-isolation-sites.json`. This probe saves no ODB. The earlier
+`co_isolation.py/.tcl` fixed-old-SPEF diagnostic is **not** a measurement of
+isolated routing capacitance and is not accepted evidence of timing gain.
+
+`co_route_isolation.py` tests an actual isolated carry driver using a fresh
+M1 pin-contained access via, a new short input net and two collision-aware
+M1/M2/M3 stitches. Original downstream routing and diodes stay on the helper
+output net. All unrelated ordinary wires, original cells and PG DEF entries
+remain byte-identical. Its first native check has **antenna0** but one
+**duplicate Via2 cut short at DBU (1003680,269220)**; it is rejected and no
+ODB is saved. `co_route_isolation_reuse.py` explicitly recognizes existing
+native transitions and reuses that exact Via2 instead of encoding a duplicate.
+All drivers remain target-only experiments; the unlinted CM planner is not
+promoted into the production flow. Fresh native qualification and actual
+NL/PNL-bound RCX/three-corner STA are mandatory before any timing claim.
+
+### Qualified routed carry isolation: fresh −0.513560 ns
+
+`result/co-isolate-carry-reuse.json` records **full native antenna0 / DRC0 /
+VPWR and VGND pass**, all **25,054 existing cells unchanged**, all **24,954
+unselected ordinary nets byte-identical** and unchanged PG DEF entries.
+One `buf8` helper at DBU **(1020480,275940), R0**, owned by `physical_tiny2`,
+is added. The old carry output routing/diodes stay on the helper output net;
+the original gate drives only the new local input net. There is no full
+reroute, cell deletion or original-origin reset.
+
+`co_measure_isolation.py` runs the production physical audit and independent
+complete-history audit, adding the helper's first actual origin to the carried
+history. Maximum original displacement stays **30.24/37.8 µm**. It exports
+actual native NL/PNL, checks the exported DEF is byte-identical, removes
+inherited derived views and timing metrics, then performs whole-candidate RCX
+and sequential three-corner STA. Primary receipts are
+`result/co-isolate-carry-reuse-{audit,extraction}.json`; actual reports are in
+`runs/co-isolate-carry-reuse-{views,1-OpenROAD.RCX,2-OpenROAD.STAPostPNR}/`.
+All three corners retain **slew0 / cap0 / fanout0 / hold violations0 / partial
+annotations0**. Fast/typical setup and all hold slacks remain as in CN's table.
+Slow setup improves by **167.671 ps**, to **−0.513559875828 ns**. The worst
+register path now starts at **`dly_n[1]` (`_1251_/Q`)**, crosses nibble2 operand
+selection and the carry prefix, then nibble7 arithmetic/zero and core zero-flag
+reduction. Seven harness failures are unchanged. Nine public-output integration
+tests pass in `test_co_evidence.py`, including the deliberately rejected first
+cut, exact preserved geometry, proof snapshots and same-ODB audit/RCX/STA.
+
+### Four-helper route-preserving repair and fully annotated extraction
+
+The initial four-helper and marker-blocked trials remain rejected. Their
+net29/VPWR shorts came from **retained M1 wiring through helper1's footprint**,
+not just the new stitch. Native placement legality alone did not detect this.
+`co_route_aware_site_v2.py` locks all old cells and finds a helper1 site at
+DBU **(593760,646380), R0**, with no retained-M1 intersections in its expanded
+whole-cell bbox; the previous site had nine. Only this new helper moves.
+Two collision-checked, same-net-contacting M2 union patches then repair native
+minimum-area islands without duplicate vias. These are geometric repairs,
+not marker waivers. The receipt is `result/co-isolate-four-landings.json`.
+
+That four-helper candidate passes native antenna0 / DRC0 / VPWR/VGND and
+both physical audits, but its fresh extraction has **one partially unannotated
+driver in every corner**, `_514_/Y` → `co_isolation_3/A`. Its qualification test
+correctly fails. No timing result from that partial graph is accepted.
+
+`co_input3_wirepath.py` encodes an ordinary M1 wire from DBU
+**(605360,640500) to (606320,640500)**, entirely inside the previously checked
+M1 rectangle. The metal union is unchanged; only `co_isolated_input_3`'s wire
+representation changes. All component and SPECIALNETS entries are identical.
+Native antenna, full DRC and both power-grid checks pass, exit0 / no OOM.
+This repairs RCX's connection to the rectangle-only helper-input extension;
+no SPEF is edited. The saved candidate is `runs/co-four-wirepath/local.odb`.
+
+`co_measure_wirepath_v2.py` inherits the four-helper audit history, verifies
+all four existing helper first origins and sites, and appends its new record
+without resetting origins. Production and independent complete-history
+physical audits pass. All **25,054 old cells** and **24,951 unselected ordinary
+nets** remain unchanged, with four actual `buf8` helpers added. Maximum
+original displacement stays **30.24/37.8 µm**; peak regional utilization is
+**62.61%**, below the unchanged 85% guard. Actual native NL/PNL export,
+byte-identical DEF binding, fresh RCX and three-corner STA all complete:
+
+| Corner | Setup WS (ns) | Failed setup endpoints | Hold WS (ns) | Slew / cap / fanout / hold violations | Partial annotations |
+| --- | ---: | ---: | ---: | --- | ---: |
+| fast | +3.472374042 | 0 | +0.036587900 | 0 / 0 / 0 / 0 | 0 |
+| slow | −0.513559876 | 5 | +0.426864889 | 0 / 0 / 0 / 0 | 0 |
+| typical | +2.106932022 | 0 | +0.181650145 | 0 / 0 / 0 / 0 | 0 |
+
+The five fresh slow failures are **zero-flag `_1204_/D` −0.513560 ns** and
+`ui_in[2]` → `uo_out[7,6,4,3]` at **−0.161393, −0.097751, −0.065048,
+−0.028742 ns**. The other three formerly failing wrapper outputs now pass
+on a fully annotated graph. All nine candidate evidence tests, four new M1
+repair/annotation/diagnostic tests and two zero/site tests pass. Sixteen production
+lower-metal tests also pass. The first measurement-driver revision failed
+Python syntax before native work; the failed log is retained, and v2 is
+syntax-checked and successfully executed.
+
+Receipts are `result/co-four-wirepath{,-audit,-extraction}.json`, with actual
+reports under `runs/co-four-wirepath-2-OpenROAD.STAPostPNR/<corner>/`.
+No fill, foundry DRC/LVS or fresh precheck is run while setup fails. The old
+BL precheck and separate 25-unrouted-net branch cannot qualify this candidate.
+
+### Remaining common timing roots and target-only zero proposal
+
+On the freshly extracted carry-isolated candidate, the worst register path
+still spends **0.701139 ns** at nibble7 ALU `_261_/Y` (`a221oi_1`, load
+0.031691 pF), **0.415869 ns** at `_272_` (`or2_2`), **0.601368 ns** at
+nibble7 `_0949_` (result-zero `nor4_2`), **0.415452 ns** at core `_0692_`
+(`nand4_1`) and **0.309819 ns** at `_0703_` (`nor2_2`). Native libraries have
+no larger `a221oi`, `nand4` or `o21ai` master. Late `cy[7]` arrives at
+**8.027642 ns**; nibble7 `result_zero` reaches **10.572291 ns**, and zero-flag
+D reaches **11.721119 ns** versus **11.207559 ns** required.
+
+A deliberately separate native what-if (`co_targeted_sizing.py/.tcl`,
+`runs/co-targeted-sizing-fixed-rc/diagnostic-targetedsizingpinswap.log`) upsizes
+`rebuffer6397` buf2→buf8 and `fanout595` buf4→buf8 on the high-load `dly_n[1]`
+control distribution. The worst path shifts to `_1280_/Q`, still approximately
+**−0.51 ns**. Commutative swaps at core `_0692_` B/C and `_0703_` A/B estimate
+improvement, but four total swaps plus those two resizes still leave the
+register endpoint approximately **−0.32 ns**; overall WNS is approximately
+**−0.36 ns** because wrapper paths remain. These changes are **unrouted,
+unlegalized and not in any accepted ODB**. Fixed-RC estimates do not satisfy
+physical acceptance or establish that RTL restructuring is mathematically
+necessary.
+
+A concrete parent-owned RTL candidate is to compute nibble arithmetic-zero
+for carry0/carry1 and logic-zero in parallel, then select late by actual carry
+and `fn[2]`, without changing `f`, group generate/propagate, state or latency.
+For four-bit arithmetic, carry1 zero reduces exactly to `&p`; carry0 uses
+`~|(p ^ c_zero)`. The target-only
+`runs/co-zero-precompute-v2/co_zero_miter.sv` compares this identity with the
+unchanged frozen `pe_alu_slice`. **Icarus -Wall, all 4,096 input combinations,
+Verilator -Wall, and Yosys `sat -verify -prove different 0` pass without
+warnings**. The original prototype's unused `g[3]` Verilator warning was
+rejected, retained and corrected by narrowing the actually used generate
+vector, not by suppression. `result/co-zero-proposal-v2-proof.json` binds all
+inputs, commands and logs. This is an actionable equivalence-checked **local
+zero-function proposal only**, not a canonical edit, full-core replacement
+proof, mapped timing gain or physical signoff. Parent must own any canonical
+`pe_alu_slice`/`pe_nibble` integration, then refreeze and reprove/rebuild.
+
+### Native pin-swap diagnostic rejected after round-trip check
+
+`co_local_sensitivity.py/.tcl` runs **34 bounded native what-if trials** on the
+exact four-helper ODB and its extracted RC, trying symmetric pin pairs and
+specific existing-driver sizes. It exports no physical views. Its apparent
+final setup **−0.258669538 ns is disqualified as evidence of gain**: some
+rejected swaps, when undone, do not restore the preceding STA objective.
+The unchanged routed candidate remains **−0.513559876 ns**, not the optimizer's
+more favorable number. A successful optimizer process is not timing closure.
+
+`co_swap_roundtrip_v2.py/.tcl` independently reproduces this on the original
+candidate. `_0793_` A1/A2 swap-and-restore changes apparent WNS/TNS by
+**+9.464430 ps**, `_0794_` by **+0.212275 ps**, and `_334_` B1/B2 changes
+TNS by **+7.490009 ps** despite restored connectivity. Reloading the unchanged
+original SPEF restores **exactly the baseline WNS, TNS and hold slack** in all
+three trials. `result/co-swap-roundtrip-qualified.json` binds the raw native
+log, same ODB and these numerical comparisons. This is an observed parasitic
+state side effect of the native reconnect diagnostic, not a demonstrated
+physical timing gain or a waiver. The first round-trip driver attempted the
+unsupported native `update_timing` command and failed; v2 removes that
+assumption and completes exit0 / no OOM. Both failure and correction are kept.
+
+Actual useful pin swaps require legal route-preserving terminal reconnection
+and **fresh whole-candidate RCX/STA**, not old-SPEF reconnect/rollback numbers.
+The measured next local targets remain nibble7 `_261_`'s five-load
+`a221oi_1` output, its late result-zero reduction, and wrapper `_310_`/`_334_`
+outputs. Increasing downstream `wire38`, `wire45` or `wire32` is not assumed
+beneficial: it adds input load to already weak complex gates. The parallel-zero
+proposal above is a parent-owned alternative, **not proven necessary**, and
+would require complete-core/default proof and fresh physical implementation.
+
+`result/co-closure.json` consolidates the exact preferred ODB/native views,
+full-history audits, fresh three-corner metrics, all 17 current source hashes,
+default proof, tests and every new resource-limited container exit. All live
+canonical inputs still match the proved frozen snapshot; exactly four differ
+from the original routed source. All new jobs have exited with **no OOM**.
+At consolidation only **30.555 GiB** remains free, about **0.555 GiB above
+the mandatory floor**. No further geometry export or multi-GiB fill/signoff is
+started, no evidence is deleted, and no unrelated ECO is combined.
+
+`result/co-resume-final-checks.json` records **31 passing tests** (15 target
+evidence tests plus 16 production lower-metal tests), syntax checks, and the
+expected failing parent annotation negative control (eight pass, one fails).
+The new evidence-test file also passes Ruff format/lint and strict mypy.
+Native experimental drivers still fail configured format/lint/strict types;
+these failures remain explicit and prevent any planner/production-hook
+promotion. Filled foundry DRC/LVS and fresh precheck remain **not run for this
+candidate because setup fails**. No constraint, source, origin or signoff guard
+is relaxed to obtain acceptance.
+
+### Earlier broader-isolation failures; no planner promotion
+
+The eight-helper native placement feasibility is not a routing guarantee.
+`co-isolate-eight` cannot access helper3; `co-isolate-eight-access` adds four
+collision-checked M1 extensions but cannot stitch helper4 in its bounded
+M1–M3 window. `co-isolate-eight-pinwalk` also tries actual M1 pin endpoints;
+that bounded search still fails. `co-isolate-seven` excludes helper4 and
+finds the same bounded stitch obstruction at helper5. These probes save no
+accepted ODB and are not claims that routing is impossible.
+
+The earlier smaller `co-isolate-critical-four` attempts carry0 and the three worst
+wrapper drivers `_445_`, `_457_`, `_514_`. It preserves unrelated wires/cells
+and passes full antenna0, but native DRC finds **five M1 shorts between net29
+and VPWR** and **one isolated M2 minimum-area island on
+`co_isolated_input_3`**. It is rejected with no ODB saved. An earlier bounded
+marker-driven retry blocks those exact native short locations and removes
+an unnecessary up/down endpoint transition instead of keeping a disconnected
+via island. No failed candidate or old precheck can qualify the clean carry
+candidate. Python syntax and nine output tests pass; the experimental Python
+drivers still fail configured Ruff formatting/lint and strict typing
+(including missing native API stubs). Receipts are
+`result/co-experimental-checks.json` and referenced logs. **No new planner,
+production hook or relaxed rule is promoted.**
+
+## Latest CN evidence — same-candidate RCX and electrical closure, setup open
+
+All CN artifacts are under `target/physical-audit/current-host-cn-20261216/`.
+This continues **accepted CM local detour candidate5**, never the separate
+25-unrouted-net sizing branch. **No filled signoff, fresh precheck or current
+production-source equivalence is claimed.** The fixed 1724.16 × 710.64 µm die,
+10.4 ns clock, eight-nibble U, one SRAM, 500/100 µm original-origin bounds,
+85% capacity and all ownership/row/placement/PG gates are unchanged.
+
+### Qualified SRAM-isolation candidate and extraction
+
+`runs/inline-sram-landing/local.odb`, SHA256
+`964f3ef5f4d3371c8792bec53e6d5e7b93a6298dca8682839d8e031c43a981b1`,
+passes full-chip **native antenna0 / native DRC0 / VPWR and VGND**. Production
+physical auditing and a separate independent complete-history audit pass.
+All original 25,052 cells retain their master, position and orientation; two
+`sg13cmos5l_buf_4` cells bring the total to 25,054. Carried original-origin
+maximum displacement remains **30.24/37.8 µm**, not a reset ECO reference.
+
+Actual SRAM DOUT9 and DOUT11 now drive `brick.sram_arbiter.cn_dout9` and
+`brick.sram_arbiter.cn_dout11`, at DBU (219360,64260) and (241440,64260), R0.
+Original register and diode loads move downstream together; existing downstream
+routes remain, with collision-aware native stitches and three marker-driven M2
+minimum-area landing patches. Fresh native STA closes the former **0.065650 /
+0.066211 pF > 0.064000 pF** macro-output capacitance failures.
+
+Before insertion, fresh CM5 extraction exposed a split resistor graph on
+`net6189`, despite native antenna0/DRC0. `split_bridge.py` removes only its
+redundant M4 bridge and two Via3s, retaining the checked lower-metal connection.
+Full native antenna0/DRC0/PG and preservation of every other ordinary net/cell
+pass. This is actual topology repair: no SPEF is edited. Native `orderWires`
+experiments were rejected because they either changed unrelated wiring or
+introduced extensive Metal1 DRC; their evidence is retained, not accepted.
+
+**STA must read actual ECO netlists.** The initial `result/inline-extraction.json`
+STA entry inherited CL netlists and is invalid for the connectivity-changing
+ECO (its RCX geometry is valid). Native `write_views` from the accepted ODB
+regenerates NL/PNL; the corrected `result/inline-netlist-bound-sta.json` binds
+STA to those netlists and the same ODB's fresh RCX. Every corner now reports
+**zero partially unannotated drivers**, zero slew/capacitance/fanout violations,
+and zero negative hold slack:
+
+| Corner | Setup worst slack (ns) | Hold worst slack (ns) |
+| --- | ---: | ---: |
+| Fast | +3.379890241 | +0.036587900 |
+| Slow | **−0.701177802** | +0.426864889 |
+| Typical | +1.974438002 | +0.181650145 |
+
+The eight slow setup failures comprise `_1254_/Q → _1204_/D` at −0.701178 ns
+and `ui_in[2] → uo_out[1,2,5,7,6,4,3]` at −0.357778, −0.349770, −0.342102,
+−0.152830, −0.097728, −0.064965 and −0.028727 ns. Local routing/electrical
+closure does not satisfy the unchanged setup gate.
+
+Primary evidence:
+
+- `result/split-net6189-bridge.json` and `result/split-extraction.json`.
+- `result/inline-sram-landing.json`, `result/inline-landing-stitches.json`,
+  `result/inline-min-area-landings.json`.
+- `result/inline-independent-audit.json` and
+  `runs/inline-independent-audit-bounded/{prepare,independent}.{tcl,log}`.
+- `result/inline-netlist-bound-input.json`,
+  `result/inline-netlist-bound-sta.json` and
+  `runs/inline-netlist-bound-STA/<corner>/{checks,max,violator_list}.rpt`.
+- `runs/inline-1-OpenROAD.RCX/nom/tt_um_protocol_emulator.nom.spef` and
+  `runs/inline-native-views/`.
+
+### Qualified local driver upsize: fresh −0.681231 ns, still eight setup failures
+
+The latest qualified routed ODB is `runs/upsize-legal-notches/local.odb`, SHA256
+`9e7ec62e48ee280415399e31da631ba0488f37a9b5e27bc5464a9bff5a9d6c5e`.
+`upsize_legal_notches.py` performs native `replace_cell wire6216
+sg13cmos5l_buf_8`, then one-cell native incremental legalization with all other
+cells temporarily locked and their statuses subsequently restored. Native DPL
+finds DBU **(902400,487620)**, R0. All other **25,053 cells**, **24,953 ordinary
+nets** and both PG entries remain byte-identical. Only `net573` and `net6216`
+are locally reconnected to exact native pin-access vias; no full router runs.
+
+The first sparse-track walks had two duplicate Via2 cut shorts and two same-net
+M2 spacing notches. The successful encoder reuses the actual existing Via2 at
+(918720,488880) on net573 and (919200,487200) on net6216. It fills only the
+marker-driven M2 notch rectangles, DBU **(907895,488730,908065,488985)** and
+**(921495,488135,921710,488320)**. Foreign native geometry/wide spacing and
+same-net conductor contact are checked before encoding; the complete unchanged
+native deck validates the resulting polygon union. Native **full antenna0 /
+DRC0 / VPWR0 / VGND0**, production physical auditing and a separate complete
+history/ownership/capacity/row/placement/PG audit pass. Earlier conservative
+planning rejections and native four-marker DRC evidence are retained separately.
+
+`measure_upsize.py` exports actual native NL/PNL, verifies the exported DEF is
+byte-identical to the accepted candidate, removes inherited derived-view
+references, then runs fresh whole-candidate RCX and sequential three-corner STA.
+All corners have **partial annotations0 / slew0 / cap0 / fanout0 / hold
+violations0**. Fast/typical setup and all hold slacks remain as in the table
+above. Slow setup improves only **19.947 ps**, to **−0.681231090820 ns**;
+the worst path shifts to `_1281_/Q → _1204_/D`. The same seven `ui_in[2]`
+to `uo_out[1,2,5,7,6,4,3]` failures remain unchanged. This is actual routed
+improvement, **not timing acceptance**.
+
+Evidence:
+
+- `result/upsize-legal-notches.json` and
+  `result/upsize-legal-notches-plan.json` (exact paths, patch boxes and via reuse).
+- `runs/upsize-legal-notches/{antenna.rpt,native.drc,candidate.def,local.odb}`.
+- `result/upsize-independent-audit.json` and
+  `runs/upsize-independent-audit/{prepare,independent}.log`.
+- `result/upsize-measurement-input.json`, `result/upsize-extraction.json`,
+  `runs/upsize-native-views/`, `runs/upsize-1-OpenROAD.RCX/` and
+  `runs/upsize-2-OpenROAD.STAPostPNR/<corner>/`.
+- `result/native-upsize-tests.json`: **five native-output integration tests
+  pass**, checking exact nonselected-route/cell/PG preservation, existing-via
+  reuse, ODB hash/audit/extraction binding and three-corner full annotation.
+
+A separate bounded native fixed-RC diagnostic (`timing_probe.py/.tcl`) performs
+four passes of sizing/pin swaps with buffering, buffer removal, gate cloning,
+size-down and last-gasp changes disabled. It makes **four pin swaps, zero gate
+resizes**, and estimates WNS only **−0.485 ns**, still eight failing endpoints;
+RSZ-0062 explicitly reports incomplete setup repair. The four changed instances
+are core `_0692_`, nibble5 ALU `_200_`, nibble7 `_0949_` and nibble7 ALU `_162_`.
+`result/timing-native-fixed-rc-plan.tcl-list` and
+`runs/timing-native-fixed-rc/diagnostic-fixedrcsizingpinswap.log` preserve the
+exact proposal. **These swaps are not in the qualified ODB, are not locally
+re-routed or freshly extracted, and must not be claimed as a routed result.**
+A separate **40-pass / 10-iteration maximum** diagnostic
+(`timing_probe_bounded.py/.tcl`, `runs/timing-native-bounded-fixed-rc/`) stops
+at iteration10 with **three upsizes / seven pin swaps / estimated −0.385 ns /
+eight failed endpoints**, again RSZ-0062. Its exact proposal is
+`result/timing-native-bounded-fixed-rc-plan.tcl-list`. There are no inserted,
+removed or cloned cells, but its changed pin accesses/master geometry have
+**not** been routed or freshly extracted. No diagnostic exports an accepted
+ODB. Increasing this optimizer's search budget or observing its provisional
+slack does not qualify a routed candidate.
+
+### CN stopping boundary and exact blockers
+
+`result/cn-closure.json` binds the latest accepted local ODB hash, native
+NL/PNL/DEF/SDC hashes, independent audit, fresh extraction, all-corner metrics,
+17 frozen/current canonical source hashes, resource limits and container exits.
+All 17 frozen CL source files still match the routed manifest. The current
+canonical tree differs in exactly the four files listed below; no new default
+source-equivalence claim is made. The separate old CM unrouted sizing branch,
+BL precheck and fixed-RC diagnostic proposals are explicitly excluded.
+
+**Closure remains blocked by measured setup, not antenna, electrical, power,
+disk or an asserted physical impossibility.** The qualified routed candidate
+has one −0.681231 ns register path and seven failing harness combinational
+paths (worst −0.357778 ns); finite native sizing/pin swapping does not establish
+a passing replacement. A next timing ECO must repair both classes, route its
+actual changed pin accesses/connectivity without changing unrelated routes,
+then repeat the full-history audit and fresh RCX/three-corner STA using its
+native NL/PNL. The retained ten-cell native proposal identifies concrete
+further local changes, but **even its fixed-RC estimate fails**; it is not a
+ready signoff candidate. No equivalent RTL change is requested or proven
+necessary by this experiment.
+
+Same-candidate fill, foundry Magic/KLayout DRC, LVS and fresh Tiny Tapeout
+precheck were **not run** because the unchanged setup gate is still failed.
+No waiver, guard/clock/layer change, old precheck substitution or default
+production promotion is made. All newly launched CN containers exited without
+OOM; no physical container was left active. Final available disk is
+**38.399 GiB**, above the 30 GiB floor. No files were deleted and no commit or
+push was made.
+
+### CN validation, provenance and resource limits
+
+Four canonical RTL files still differ from frozen CL routed sources:
+`protocol_emulator.sv`, `pe_cpu32.sv`, `br_brick.sv` and
+`tt_um_protocol_emulator.sv`. Native jobs reuse frozen sources/tools and record
+all current differences; default-off cascade options are not an equivalence
+proof. No production synthesis or formal default-equivalence result is
+inferred from these physical measurements.
+
+`launch.py` enforces sequential detached native execution, **1 CPU / 6 GiB
+RAM+swap / 256 pids / network disabled**, no container lifetime timeout and a
+30 GiB disk floor. Only accepted candidates are saved as ODBs; no full source
+snapshot is repeated. The pinned image and PDK are unchanged. On resumption,
+no physical job was active, disk free was 39 GiB and available RAM 32 GiB.
+
+Re-run CM planner/component/reuse tests: **14 pass**; staged lower-metal tests:
+**16 pass**. `result/native-inline-tests.json` records **five pinned-native
+tests**, including exact real SRAM wire round-trip with RECT and explicit
+point extensions. New executed drivers pass syntax checks. The target-only
+CM planner still fails Ruff formatting/lint (57 lint findings on recheck),
+although strict mypy passes both pure modules (re-run after the local timing
+ECO). **No planner or new default production hook is promoted.** Five additional
+native-upsize integration tests pass as recorded above; they do not convert
+the remaining setup failures into acceptance. `git diff --check` for the
+owned staged subtree passes.
+
+## Latest CM evidence — bounded native ECO and real M2 protection, not signoff
+
+**Local detour candidate5: antenna0 / native DRC0 / PG pass. No integrated
+timing/signoff candidate, filled signoff or new precheck.** All CM
+artifacts are under `target/physical-audit/current-host-cm-20261216/`. CM operates
+on frozen CL candidate4; it does not synthesize concurrently edited canonical
+RTL. The fixed die, clock, U/nibble/SRAM architecture, original-origin limits,
+capacity guard and power gates are unchanged. No waiver or production hook is
+introduced. There are two separate diagnostic branches; their favorable results
+must not be combined into a signoff claim.
+
+### Small native sizing and SRAM-output isolation
+
+`eco.py` / `eco.tcl` load candidate4's real extracted timing. Native
+`replace_cell` changes `wire6216` from `buf_1` to `buf_8` and `fanout571` from
+`buf_4` to `buf_8`. Their measured worst-path delays were 0.539046 ns at
+0.102527 pF and 0.472565 ns at 0.076925 pF. A controlled same-original-SPEF
+what-if changes displayed WNS only from −0.70 to −0.68 ns and shifts the worst
+path: these upsizes alone are insufficient and this is not fresh extraction.
+
+Native `insert_buffer` isolates SRAM DOUT9 and DOUT11 with two actual `buf_4`
+cells. Each original output has exactly one functional register load plus an
+existing diode; both actual loads move downstream together. DOUT9 loads are
+`ANTENNA_87/A` and `brick.sram_arbiter._849_/D`; DOUT11 loads are `ANTENNA_82/A`
+and `brick.sram_arbiter._851_/D`. The new cells are `cm_sram96651` and
+`cm_sram116652`, legally placed at DBU (218400,158760) and (241440,158760).
+
+The native run exits0/no-OOM with **25,054 cells**. Both original-origin
+legalizers and a separate independent full-history/ownership/capacity/row/
+placement/VPWR/VGND audit pass. Maximum carried original-origin displacement
+is **30.24/37.8 µm**, against unchanged 500/100 µm limits. Only incident wiring
+of changed or moved cells is invalidated: **25 dirty nets**, 23 existing wires
+removed, **24,930 nonselected ordinary nets unchanged**, both PG entries
+byte-identical. This is an **incompletely routed ECO**, not an electrical or
+timing closure claim; stale SPEF/SDF/LIB views are removed from the emitted
+state references, not deleted from disk.
+
+Evidence: `result/small-eco-state.json`, `result/independent-small-eco.json`,
+`runs/independent-small-eco/audit.log`, `result/dirty-nets.json` and
+**`result/route-preservation-v2.json`**. The older `route-preservation.json` is
+**invalid**: its parser ignored indented DEF entries. The corrected standalone
+`route-proof.py` enforces section-header counts, >20,000 ordinary nets and an
+exact VPWR/VGND census; v2 explicitly supersedes the invalid receipt. The old
+route-proof portion of `audit.py` must not be reused; the separately logged
+native physical audit is unaffected.
+
+### Append-only native M2 bridge: protection proved; rejected by native DRC
+
+`local-bridge.py` starts independently from the fully routed candidate4 ODB,
+not from the incomplete sizing ECO. Native `odb.dbWireEncoder` appends two M2
+segments to `net648`, parallel to existing M3 bridges, without removing any
+wire: (437760,283920)–(444480,283920) and
+(440640,328860)–(444960,328860), DBU=1000. These join the victim's M2 component
+to existing driver diffusion before M3 fabrication; no LEF, diode, rule, gate
+area or threshold is altered.
+
+Fresh selected-net verbose native antenna checks prove bank4 `_391_/A`
+changes from **M2 ratio 227.64 / 200 (violated)** to **292.21 / 14136**, with
+**zero selected-net/pin violations**. This is actual earlier-layer diffusion
+protection, not inference from guides. All **25,052 cells** (masters, locations,
+orientations), **24,952 other ordinary nets**, and both PG DEF entries remain
+unchanged. See `result/local-bridge-preservation.json`,
+`runs/local-bridge/{before,after}-antenna.rpt` and
+`runs/local-bridge/patched.odb`.
+
+**The bridge is rejected: four real Metal2 shorts.** The two initial pure native
+`drt::check_drc` attempts exit137 / OOMKilled at the former hard 2 GiB limit during
+initialization after importing 535,073 guides; neither emits a DRC report.
+The first retains Python/DEF maps; the second is a fresh Tcl-only process.
+These were environmental failures, not evidence of invalid or valid geometry.
+Their logs and launch receipts remain unchanged.
+
+A subsequent explicitly authorized **one-shot 6 GiB / 1 CPU** detached native
+check reloads the identical saved ODB and executes the same Tcl-only checker.
+It completes **exit0/no-OOM**, from **07:19:21.083875397Z** to
+**07:20:24.984535430Z** on 2026-12-16. Tool exit0 means checker completion, not
+DRC acceptance: `runs/local-bridge/fresh-tcl-native.drc` is **548 bytes**, with
+these four native `Short` markers (coordinates in µm):
+
+| Other net crossing `net648` | M2 marker bounds |
+| --- | --- |
+| `clknet_leaf_30_clk_regs` | (441.0200,283.8200)–(441.2200,284.0200) |
+| `net6079` | (441.9800,328.7600)–(442.1800,328.9600) |
+| `brick.cpu.mem_rsp_data[5]` | (443.9000,328.7600)–(444.1000,328.9600) |
+| `brick.cpu.u_core.u_imem.bank_data[73]` | (444.3800,328.7600)–(444.5800,328.9600) |
+
+Evidence: `result/local-bridge-drc-6g.log`,
+`result/local-bridge-drc-6g-launch.json`, and
+`result/local-bridge-drc-6g-result.json`. No ODB/DEF/source copy or full reroute is
+made. The seven native `DRT-0349` unsupported enclosure warnings are retained,
+not waived. The antenna-protection mechanism is real, but direct M2 duplication
+of the two existing M3 spans is not a legal repair: local M2-or-earlier detours
+must avoid these four other-net crossings before the mechanism can be extended.
+The direct spans are not integrated with the 25-dirty-net ECO or promoted.
+The subsequent legal-detour branch below supersedes this failed geometry.
+
+### Collision-aware, append-only lower-metal detours
+
+The retained target-only `detour_search.py` indexes native signal and PG
+rectangles, positioned cell pins/OBS, foundry via enclosures and cut spacing.
+`detour_components.py` binds each actual failing gate to existing diffusion
+through its real lower-layer connected components. No gate-area, antenna-rule,
+diode model, routing ceiling or wire of another net is changed.
+
+**Local candidate2 passes fresh native DRC0, selected `net648` antenna0 and
+VPWR/VGND connectivity.** Full-chip antenna improves from 14 to **13 nets**.
+The two 9.24/13.56 µm walks use M1 underpasses with four exact `Via1_XY`
+transitions, avoiding the four direct-span shorts. All 25,052 cell entries,
+24,952 other ordinary nets and both PG entries are unchanged. The accepted
+local ODB/DEF are `runs/detour-candidate-2/accepted-local.{odb,def}`; native
+reports and `result/detour-check-2{,-preservation}.json` retain the proof.
+This is a qualified local diagnostic, **not timing or integrated signoff**.
+
+The first detour trial is rejected with 15 native markers. It exposed an
+encoder-layer-state error: points after `addTechVia` inherited an unintended
+layer. Candidate2 explicitly starts every metal/via path on its native layer
+and requires exact native decoder events to equal original events plus the
+planned layer/point/via events before running any checker. Failed trial
+artifacts remain; no rejected ODB/DEF is exported.
+
+The topology-driven batch plan covers all 14 original offending nets.
+A full obstacle-edge Cartesian grid exhausted its 300,000-state bound near
+`bank_data[18]`; this was not proof of physical impossibility. The subsequent
+`detour-tap-plan.py` uses a sparse pin-access grid (194 x 232 coordinates),
+reserves the other 13 planned routes and finds a 49.99 µm lower-metal path
+within a 24 µm halo. `result/detour-plan-all-tap.json` has no unresolved
+connections. It preserves the already qualified `net648` walks. Every added
+edge still undergoes native-geometry collision/spacing checks; the plan alone
+is not native DRC acceptance.
+
+**Multi-net candidate3: antenna0, rejected with eight native DRC markers.**
+The markers expose disjoint same-net metal spacing, overlapping/duplicate
+same-net cuts and the native wide-metal/parallel-run spacing requirement to
+VPWR. The corrected model checks same-net spacing unless conductors physically
+merge, forbids shifted cut overlaps and reuses existing native via transitions
+instead of encoding duplicate cuts. `detour-rule-probe.py` exports actual
+`findV55Spacing` upper bounds and confirms all three early metals have native
+`isRightWayOnGridOnly=False`; manufacturing-grid coordinates remain mandatory.
+No rule is changed. Tests cover native cut reuse, shifted-cut rejection and
+wide-PG spacing.
+
+**Multi-net candidate4: antenna0, one remaining native M2 spacing marker.**
+Replanning only the four affected nets removes the cut and VPWR markers.
+For `bank_data[18]`, a 115 nm pin-access adjustment reuses the existing native
+Via1 at (448320,628320); all added M1 metal is proven contained in the original
+driver-diffusion pin. The remaining matrix-net marker is a 175 nm notch between
+a 210 nm-wide foundry Via2 M2 enclosure and its adjacent 200 nm-wide stem/bend,
+not a short to another net. Candidate3/4 are rejected; neither exports an
+accepted ODB/DEF. Their complete reports and JSON receipts remain in
+`runs/detour-candidate-{3,4}/` and `result/detour-check-{3,4}.json`.
+
+The fifth and final allowed local candidate uses two ordinary M2 stitches,
+centers x1439515/x1439525 from y215880 to216300, to form a continuous 210 nm
+landing and fill that exact notch. Native signal/PG/OBS geometry and all other
+planned nets are checked before this marker-driven proposal is emitted in
+`result/detour-plan-all-landing.json`. It adds no via, changes no original wire
+and preserves the other thirteen selected-net plans.
+
+**Candidate5 passes the actual final native gate: full-chip antenna0,
+all fourteen selected-net verbose antenna reports0, native DRC0 (empty report)
+and fresh VPWR/VGND connectivity.** It exits0 without OOM at the authorized
+6 GiB / 1 CPU limit. Accepted artifacts are
+`runs/detour-candidate-5/accepted-local.{odb,def}`;
+`runs/detour-candidate-5/{native.drc,full-antenna.rpt}` and
+`result/detour-check-5{,-launch,-preservation}.json` retain the measurements,
+resource caps, exact input/accepted hashes and source drift. The independent
+DEF proof requires all **25,052 cell entries**, **24,939 other ordinary nets**,
+all functional pin connections, both PG entries and **every DEF section
+outside ordinary NETS byte-identical**. Exactly the fourteen selected nets
+change; native decoder preflight proves every original wire event is retained.
+Only accepted local candidates2/5 export ODB/DEF; failed trials are not frozen.
+
+A subsequent **fresh independent native audit passes** on the saved candidate5
+ODB, using the complete unchanged original-origin chain and original plan.
+It verifies ownership, rows/sites/blockages, the 85% regional capacity guard,
+one fixed SRAM, both PG nets, and the clock-leaf eight-load/diode invariant.
+Maximum original-origin displacement remains **30.24/37.8 µm**, against the
+unchanged **500/100 µm** limits. Its log is
+`result/detour-5-independent-audit.log`; the exact adapted Tcl is
+`runs/detour-candidate-5/independent-audit.tcl`. It exits0/no-OOM in a separate
+**2 GiB / 1 CPU** container after the native DRC container exits. The final
+consolidated receipt is **`result/detour-closure.json`**. No physical job remains
+active; final free disk is **48.73 GiB**, above the unchanged 30 GiB floor.
+Accepted ODB SHA256:
+`3ceaec94a8f0b9d410eb4434f48e0d16cff1ac44e18b279a1bb4dcabda0952fc`.
+All 17 canonical source hashes are rechecked after the audit: the four recorded
+source differences remain stable during the run; no equivalence is inferred.
+
+This qualifies the **target-only route-preserving lower-metal protection
+mechanism** on the frozen candidate4, not a default production hook. The
+separate 25-unrouted-net sizing ECO is not included. Candidate5 has no fresh
+extracted timing/electrical, fill, foundry Magic/KLayout DRC, LVS or precheck;
+original candidate4's −0.701167144 ns/eight setup paths and two SRAM-capacitance
+violations remain historical measurements, not candidate5 results. A current
+production default-equivalence proof or fresh synthesis is also still absent.
+
+### Resources, source boundaries and verification
+
+`launch.py` enforces one physical job at a time, disk free ≥30 GiB, detached
+**1 CPU / 2 GiB RAM / 2 GiB memory+swap / 256 pids**, network disabled and no
+lifetime timeout. Explicitly authorized native DRC checks use **1 CPU / 6 GiB
+RAM and memory+swap**, with the same disk floor, pids, network and mount
+constraints. The local-detour assignment is limited to five candidate checks;
+lightweight planning probes do not run DRC. The pinned image is unchanged. Existing frozen
+sources are reused; no new full-tree snapshots are made. Launch receipts record
+driver hashes and current-source differences. Four canonical RTL files differ from the
+routed sources: `protocol_emulator.sv`, `pe_cpu32.sv`, `br_brick.sv` and
+`tt_um_protocol_emulator.sv`. Default-off opt-ins do **not** establish equivalent
+production sources; formal/default equivalence or fresh production synthesis
+is still required before any production signoff claim. Inspection of the exact
+current core at the 6 GiB launch finds that `CASCADE_SYNC=0` reduces `arch_run`
+and `retire_run` to `!trap`, restores the original `mem_done`, `mem_rsp_w`,
+`mem_req_valid` and `q_sel` behavior, and retains the original memory-inflight
+acceptance/clear conditions in a separate sequential block. The deadlock fix
+therefore appears default-equivalent by inspection; **this is not a formal
+proof**, and no current-production synthesis or signoff is claimed. The launch
+receipt records all 17 current and routed source hashes rather than silently
+assuming equivalence. The final comparison detects that canonical
+`protocol_emulator.sv` changed again during this check (latest recorded SHA256
+`5241122a267a8a44c82740f4052634be7309a293887429ee56b3426a37c15904`). The
+physical input ODB hash is unchanged, so the DRC measurement remains valid for
+that frozen candidate only; no source-equivalence assessment is silently carried
+forward to a later canonical revision. Both launch-time and after-check hashes
+are retained in `result/local-bridge-drc-6g-result.json`.
+
+The earlier saved-bridge retry ended with 55 GiB free; the subsequent detour
+work started with 49 GiB free. These historical measurements supersede the
+older 58 GiB/no-DRC-output receipt below without overwriting any evidence.
+
+All 14 target-only planner/component/reuse tests and the 16 source lower-metal
+tests were rerun successfully. Latest logs are
+`result/detour-tests-typed-final.log` and
+`result/lower-metal-tests-detour-final.log`; earlier test logs remain intact.
+The two pure planner modules pass strict mypy after adding an explicit native
+component-set annotation. **Production qualification is not clean:** Ruff
+format-check rejects both modules and lint reports 57 findings. Exact commands,
+exit codes and logs are in `result/detour-python-qualification.json`; these are
+not suppressed or waived. The experimental native drivers are syntax-checked
+and actually executed with real tools but are not fully strict-qualified.
+No target-only code is promoted into the production flow. The previously retained CL checks below
+remain the source-helper validation; no production implementation is expanded
+for an unqualified bridge. `result/cm-bounded-evidence.json` records final job
+states/limits, authoritative candidate4 metrics, input/proof hashes and the fresh
+canonical-source comparison. At that receipt no physical job remains active;
+disk free is 58 GiB, above the 30 GiB floor.
+
+## Latest CL evidence — routed sizing and lower-metal mesh, not signoff
+
+**No accepted integrated route/fill/signoff/precheck yet.** All CL artifacts are
+under `target/physical-audit/current-host-cl-20261216/`. The frozen baseline is
+`4f64569f39407131074784c1d924364e00cccf73`; the routed inputs remain CA's immutable
+config and its manifest, not concurrently edited canonical RTL. The fixed
+1724.16 × 710.64 µm die, 10.4 ns clock, eight-nibble U, one SRAM, 500/100 µm
+first-origin limits, 85% capacity limit and fresh PG gates remain unchanged.
+No waiver, tool-pin change or production-default change is made.
+
+### Actual routed/extracted progression
+
+Each row is a distinct, fully routed **unfilled diagnostic**, not a combination
+of favorable measurements from different candidates. The antenna column uses
+the fresh native report, not inherited state counters.
+
+| Candidate | Native DRC | Antenna | Slow setup WNS / paths | Electrical / hold |
+| --- | ---: | ---: | --- | --- |
+| `sized-route` (CK sizing finally routed) | 0 | 16 | −0.789322 ns / 7 | slew0, cap0, fanout0, hold0 |
+| `eco-native-route` (candidate2) | 0 | 14 | −0.704627 ns / 10 | slew1, cap0, fanout0, hold0 |
+| `eco-mesh-route` (candidate3) | 0 | 9 | −0.551423 ns / 7 | slew3, cap1, fanout0, hold0 |
+| `eco-dense-route` (candidate4) | 0 | 14 nets / 16 layers | −0.701167 ns / 8 | slew0, cap2, fanout0, hold0 |
+
+All four pass separate independent first-origin/history, ownership, capacity,
+rows, native placement and fresh VPWR/VGND checks. The original clock leaf37
+has at most eight loads and retains `ANTENNA_34`; the clock correction is not
+implemented by removing its diode. The mesh route has fast worst hold
+**+0.041888 ns**. These audits are not timing, antenna or integrated signoff.
+
+Candidate2 performs native setup repair (seven timing buffers, 13 upsizes,
+30 pin swaps) and 16 real victim-net splits. The clock victim gets a clock-typed
+`buf_8` branch. It has 25,038 cells. Fresh extraction still finds SRAM
+`A_ADDR[2]` slew **0.610975 > 0.595200 ns**. Blind splitting leaves violations
+on upstream buffer inputs, so it is not repeated unchanged.
+
+Candidate3 starts from that exact extraction, performs native electrical/setup
+repair (18 upsizes, 26 pin swaps), explicitly upsizes the measured critical
+buffer chain and SRAM address driver, and splits only the remaining M2 and
+SRAM-connected victims. It has 25,040 cells. `RSZ-0062` and provisional
+`EST-0026` warnings are retained; estimated slack is never used as closure.
+
+### Real lower-metal implementation and mesh result
+
+`lower_metal.tcl` now supports explicit `global` input without accepting any
+retained ordinary wire. Exact OpenDB array names are translated to STA names
+and checked against the selected native objects before mutation. Both native
+calculation-layer ranges are temporarily M2–M3, because GRT otherwise uses the
+combined clock/data maximum. Non-selected guides and all cell coordinates must
+remain unchanged; final runtime configuration remains M4.
+
+Remapping the native 6.3 µm M3 grid to the original 7.2 µm grid requires more
+than rounded rectangles: M1 access uses individual original GCells, M2/M3
+corridors use single-GCell-width strips, and orthogonal guide connections join
+strips split by remapping. The retained `candidate-global-v5/` implementation
+passes native DRT connectivity and full routing. Earlier disconnected-guide
+attempts and their `DRT-0218` failures remain in the evidence tree.
+
+The mesh preparation selects **24,458 internal signals / 24,936 total guides**.
+Harness- and SRAM-connected nets retain their required M4 pin access; they are
+not exempted from antenna checking. Full DRT ends at zero native DRC. The
+fresh report `runs/eco-mesh-route/antenna.rpt` still contains these violations:
+
+| Net | Victim | Layer | Ratio / limit |
+| --- | --- | --- | ---: |
+| matrix `_3315_` | matrix `_7340_/A2` | M3 | 203.77 / 200 |
+| CPU `pc[5]` | `hold4156/A` | M2 | 201.13 / 200 |
+| `net92` | CPU `_1076_/A` | M3 | 257.33 / 200 |
+| `net4509` | `wire402/A` | M3 | 224.21 / 200 |
+| `net6000` | `wire14/A` | M3 | 257.66 / 200 |
+| `net6086` | `wire6085/A` | M3 | 654.52 / 200 |
+| `net6163` | `wire6162/A` | M3 | 571.25 / 200 |
+| `net6169` | nibble2 `_0606_/B` | M3 | 231.94 / 200 |
+| `net6245` | `wire431/A` | M3 | 202.12 / 200 |
+
+The original candidate2 offenders are absent from this fresh violation list,
+but lower guides are not hard detailed-routing constraints: new M4 detours
+can still prevent earlier diffusion protection. No antenna acceptance is
+inferred from the guides. Actual mesh extraction also finds three accelerator
+port slew violations (worst **2.514966 > 2.507400 ns**) and SRAM DOUT11
+capacitance **0.065853 > 0.064000 pF**. The seven setup paths are one
+`dly_n[4]` to flag-register path, reset to accelerator-port data, and five
+`ui_in[2]` to output paths. Exact reports are in
+`runs/mesh-2-OpenROAD.STAPostPNR/nom_slow_1p08V_125C/`.
+
+### Focused candidate4 continuation
+
+`repair-mesh.py` applies fresh extracted native electrical/setup repair, five
+real antenna-victim buffer upsizes and four real victim splits. Unlike a blind
+repeat, the upstream split buffers are `buf_16`; five existing buffer inputs
+become `buf_8`. The foundry LEF input gate areas are 0.1807, 0.2132, 0.3146,
+0.7254 and 1.4508 µm² for `buf_1/2/4/8/16`, respectively. No LEF area or antenna
+rule is edited. The native repair finishes with **25,052 cells**, preserving
+the full first-origin chain and all physical/PG guards. Eight of its 12 new
+buffers come from native timing repair; four are explicit victim splits.
+
+`dense-sequence` completed preparation, native detailed routing, extraction and
+the independent audit: exit0/no-OOM. The authoritative final entry of
+`result/eco-dense-route-extraction.json` is `OpenROAD.STAPostPNR`, not the earlier
+RCX entry with inherited timing. Native DRC is zero; fresh `antenna.rpt` finds
+14 offending nets/pins with 16 layer violations (four M2, twelve M3). The
+inherited state antenna count of 17 is stale and is not used for acceptance.
+
+Fresh slow setup is **−0.701167144 ns / eight paths**, TNS **−1.980207165 ns**.
+All three corners have zero slew/fanout/hold violations, but two SRAM output
+capacitance failures remain: DOUT11 **0.066202 > 0.064000 pF** and DOUT9
+**0.065650 > 0.064000 pF**. Fast worst hold is **+0.036587734 ns**.
+The worst setup path is CPU `_1254_/Q` to `_1204_/D`; the other seven are
+`ui_in[2]` to `uo_out[2,5,1,7,6,4,3]`. These are actual unfilled extracted
+results, not closure. Candidate4 does not pass the gates for fill or precheck.
+
+### Reproducibility, source differences and checks
+
+`source/` freezes the incoming source; `candidate-global-v5/` freezes the exact
+helper and tests used by the mesh/dense preparation. The pinned image remains
+`ghcr.io/librelane/librelane@sha256:84a34324e875d3ded7d0009a0e60b81fc50cf1bfa471b37aee256f47fac530aa`.
+All CL native containers run sequentially, detached, network-disabled, with
+**2 CPU / 6 GiB RAM / 6 GiB memory+swap / 512 pids**, without a lifetime timeout.
+Only target outputs are writable. Old results and failed attempts are retained.
+
+`result/mesh-measured-evidence.json` freezes the current canonical comparison
+and records the completed mesh container exit0/no-OOM plus actual metrics.
+Four canonical files differ from the routed snapshot: `protocol_emulator.sv`,
+`pe_cpu32.sv`, `br_brick.sv` and `tt_um_protocol_emulator.sv`. Their opt-in cascade
+changes are **not automatically considered equivalent** merely because the
+new default is off. The physical candidate stays isolated; no current-production
+signoff claim is made.
+
+`final-validation-v3/commands.json` records all seven scoped checks passing:
+Python compilation, **171 staged tests (13 optional skips)**, **62 physical-config
+tests**, Ruff format/lint, strict mypy and scoped whitespace checking. The
+16 lower-metal tests cover global-input rejection, exact names, unchanged
+non-selected guides, original-grid access/strips/connections and restoration.
+The helper hash is
+`2655e6d0655a4f8201b331a8b498cd291b26168168b70b6e3bb7bc4a2088a3f2`;
+the test hash is
+`ed4da9ac4e0dae7177058aae20a979915aea100a2a541b886ced0b8dfaccb3fb`.
+
+`signoff-dense.py` is prepared but not yet executed. It gates fresh antenna,
+DRC, independent physical checks and all-corner setup/hold/slew/cap/fanout,
+records current-source differences, refreshes the native antenna counters and
+then resumes the unchanged native signoff flow. `precheck.py` and
+`launch-precheck.py` are also prepared, not claimed as validated native results:
+they require successful filled signoff, use that candidate's **`pnl`** netlist,
+frozen `info.yaml`, fresh terminal export, full DEF/GDS invariance and the real
+pinned precheck. BL's old 10/10 result cannot qualify any CL candidate.
 
 ## Latest CK evidence — actual lower-metal protection, not integrated signoff
 

@@ -57,10 +57,16 @@ module tb_br_stage #(
     wire [3:0][7:0] ref_ext;
     wire [3:0] ref_busy, ref_done;
     wire [7:0] ref_link;
+    wire unused_cascade_ready_0;
+    wire unused_cascade_trap_pending_0;
+    wire [5:0] unused_cascade_trap_pc_0;
+    wire [15:0] unused_cascade_trap_word_0;
     br_brick reference (
         .clk, .rst_n, .pins_in, .pins_out(ref_pins), .pc(ref_pc),
         .imem_we, .imem_addr, .imem_data,
         .trap(ref_trap), .trap_pc(ref_trap_pc), .trap_word(ref_trap_word),
+        .cascade_advance(1'b1), .cascade_ready(unused_cascade_ready_0), .cascade_trap_pending(unused_cascade_trap_pending_0),
+        .cascade_trap_pc(unused_cascade_trap_pc_0), .cascade_trap_word(unused_cascade_trap_word_0),
         .carry_lo_in(1'b0), .carry_hi_out(ref_link[0]),
         .zero_lo_in(1'b1), .zero_hi_out(ref_link[1]),
         .shl_lo_in_f(1'b0), .shl_lo_in_q(1'b0),

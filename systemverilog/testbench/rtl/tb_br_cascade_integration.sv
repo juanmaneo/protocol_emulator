@@ -44,6 +44,10 @@ module tb_br_cascade_integration;
 
   for (genvar topology = 0; topology < 2; topology++) begin : g_topology
     for (genvar rank = 0; rank < 2; rank++) begin : g_rank
+      wire unused_cascade_ready_0;
+      wire unused_cascade_trap_pending_0;
+      wire [5:0] unused_cascade_trap_pc_0;
+      wire [15:0] unused_cascade_trap_word_0;
       br_brick #(
           .HAS_LO(rank == 1),
           .HAS_HI(rank == 0)
@@ -59,6 +63,11 @@ module tb_br_cascade_integration;
           .trap          (trap[topology][rank]),
           .trap_pc       (trap_pc[topology][rank]),
           .trap_word     (trap_word[topology][rank]),
+          .cascade_advance(1'b1),
+          .cascade_ready(unused_cascade_ready_0),
+          .cascade_trap_pending(unused_cascade_trap_pending_0),
+          .cascade_trap_pc(unused_cascade_trap_pc_0),
+          .cascade_trap_word(unused_cascade_trap_word_0),
           .carry_lo_in   (brick_lo_in[topology][rank][0]),
           .carry_hi_out  (brick_up[topology][rank][0]),
           .zero_lo_in    (brick_lo_in[topology][rank][1]),

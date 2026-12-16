@@ -22,6 +22,8 @@ let binop_text (operator : Ir.binop) : string =
   | Ir.Shift_right -> ">>"
   | Ir.Add -> "+"
   | Ir.Subtract -> "-"
+  | Ir.Multiply -> "*"
+  | Ir.Shift_left -> "<<"
   | Ir.Less -> "<"
   | Ir.Less_equal -> "<="
   | Ir.Greater -> ">"

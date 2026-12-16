@@ -26,6 +26,8 @@
 # their dedicated suite runs the production TT top and PDK SRAM.
 # USB_STREAM_TX_PROGRAMS require the uncached Rust Brick and live SRAM
 # refills at fixed memory timing; their suite claims no RTL coverage.
+# USB_CPU_TX_PROGRAMS need an external serializer and SRAM producer;
+# their dedicated suite includes the production TT/PDK pin-only test.
 # The CLI and dedicated tests build with locked Cargo dependencies.
 
 import os
@@ -115,6 +117,7 @@ class Prerequisite(Enum):
     LIVE_FEEDER = "live SRAM mailbox refills and request handshake"
     USB_CAPTURE = "timed USB input and serial-host capture readback"
     USB_STREAM_TX = "uncached Rust Brick, live refill and fixed memory timing"
+    USB_CPU_TX = "external serializer and live SRAM producer"
 
 
 QDF_PROGRAMS = {
@@ -128,6 +131,9 @@ USB_CAPTURE_PROGRAMS = {
 }
 USB_STREAM_TX_PROGRAMS = {
     "usb_fs_stream_tx.hex": Prerequisite.USB_STREAM_TX,
+}
+USB_CPU_TX_PROGRAMS = {
+    "usb_cpu_tx.hex": Prerequisite.USB_CPU_TX,
 }
 
 
@@ -205,6 +211,7 @@ def memory_programs() -> dict[str, Path]:
         set(QDF_PROGRAMS),
         set(USB_CAPTURE_PROGRAMS),
         set(USB_STREAM_TX_PROGRAMS),
+        set(USB_CPU_TX_PROGRAMS),
     ]
     for index, category in enumerate(categories):
         for other in categories[index + 1 :]:
@@ -213,7 +220,10 @@ def memory_programs() -> dict[str, Path]:
                 "must be disjoint"
             )
     prerequisites = (
-        QDF_PROGRAMS | USB_CAPTURE_PROGRAMS | USB_STREAM_TX_PROGRAMS
+        QDF_PROGRAMS
+        | USB_CAPTURE_PROGRAMS
+        | USB_STREAM_TX_PROGRAMS
+        | USB_CPU_TX_PROGRAMS
     )
     expected = MEMORY_PROGRAMS.keys() | prerequisites.keys()
     assert memory.keys() == expected, (
@@ -322,6 +332,36 @@ def check_usb_stream_tx_programs() -> str:
     )
     assert run.returncode == 0, (
         f"USB stream TX prerequisite tests failed:\n{run.stdout}\n{run.stderr}"
+    )
+    return run.stdout
+
+
+def check_usb_cpu_tx_programs() -> str:
+    """Require the serializer and production TT/PDK pin test."""
+    cargo = shutil.which("cargo")
+    if cargo is None:
+        raise FileNotFoundError("cargo")
+    # The ignored test runs check_usb_cpu_tx.sh with real vectors.
+    run = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true]
+        [
+            cargo,
+            "test",
+            "--locked",
+            "--quiet",
+            "-p",
+            "protocol_emulator",
+            "--test",
+            "usb_firmware_peripheral_tx",
+            "--",
+            "--include-ignored",
+        ],
+        cwd=ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert run.returncode == 0, (
+        f"USB CPU TX prerequisite tests failed:\n{run.stdout}\n{run.stderr}"
     )
     return run.stdout
 
@@ -583,3 +623,9 @@ async def prerequisite_programs_match_dedicated_tests(
             f"({prerequisite.value}; not cached RTL coverage)"
         )
     cocotb.log.info(check_usb_stream_tx_programs())
+    for name, prerequisite in USB_CPU_TX_PROGRAMS.items():
+        cocotb.log.info(
+            f"{memory[name]}: dedicated USB CPU TX tests "
+            f"({prerequisite.value}; production TT/PDK pins)"
+        )
+    cocotb.log.info(check_usb_cpu_tx_programs())

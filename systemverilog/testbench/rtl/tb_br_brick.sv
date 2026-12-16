@@ -40,6 +40,10 @@ module tb_br_brick;
 
   always #5 clk = ~clk;
 
+  wire unused_cascade_ready_0;
+  wire unused_cascade_trap_pending_0;
+  wire [5:0] unused_cascade_trap_pc_0;
+  wire [15:0] unused_cascade_trap_word_0;
   br_brick dut (
       .clk,
       .rst_n,
@@ -52,6 +56,11 @@ module tb_br_brick;
       .trap,
       .trap_pc,
       .trap_word,
+      .cascade_advance(1'b1),
+      .cascade_ready(unused_cascade_ready_0),
+      .cascade_trap_pending(unused_cascade_trap_pending_0),
+      .cascade_trap_pc(unused_cascade_trap_pc_0),
+      .cascade_trap_word(unused_cascade_trap_word_0),
       .carry_lo_in(1'b0),
       .carry_hi_out,
       .zero_lo_in(1'b1),

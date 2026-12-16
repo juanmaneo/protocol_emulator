@@ -7,8 +7,12 @@
 //! and [`compile_full_speed_transmitter`] sends a host-prepared [`FullSpeedTxBuffer`].
 //! [`compile_full_speed_stream_transmitter`] adds live refill on the uncached Rust Brick under
 //! an exact SRAM service-time contract; it is not a contention-tolerant replacement.
+//! [`compile_usb_cpu_transmitter`] instead feeds an optional external deterministic serializer
+//! using [`UsbCpuTxPacket`] records. That path tolerates variable memory latency by reporting
+//! underrun rather than altering USB timing; it is not CPU pin bitbanging.
 
 mod capture;
+mod peripheral_tx;
 mod staged_tx;
 mod stream_tx;
 
@@ -30,6 +34,12 @@ pub use stream_tx::{
     FULL_SPEED_STREAM_TX_REFILL_ADDRESS, FULL_SPEED_STREAM_TX_SLOTS_PER_CHUNK,
     FULL_SPEED_STREAM_TX_START_PIN, FULL_SPEED_STREAM_TX_STATUS_ADDRESS, FullSpeedTxStream,
     FullSpeedTxStreamError, compile_full_speed_stream_transmitter,
+};
+
+pub use peripheral_tx::{
+    InvalidUsbCpuTxStatus, USB_CPU_TX_ASSEMBLY, USB_CPU_TX_DATA_ADDRESSES,
+    USB_CPU_TX_OUTCOME_ADDRESS, USB_CPU_TX_REQUEST_PIN, USB_CPU_TX_SEQUENCE_ADDRESS,
+    UsbCpuTxOutcome, UsbCpuTxPacket, compile_usb_cpu_transmitter,
 };
 
 use thiserror::Error;

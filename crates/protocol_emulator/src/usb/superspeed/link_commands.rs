@@ -37,6 +37,10 @@ impl Gen1HeaderSequenceNumber {
         }
     }
 
+    pub(super) const fn from_link_counter(value: u8) -> Self {
+        Self(value & 7)
+    }
+
     /// Returns the three-bit sequence number.
     #[must_use]
     pub const fn get(self) -> u8 {
@@ -434,7 +438,7 @@ const fn data_byte(symbol: Symbol, index: usize) -> Result<u8, Gen1LinkError> {
     }
 }
 
-fn with_crc5(information: u16) -> u16 {
+pub(super) fn with_crc5(information: u16) -> u16 {
     let mut remainder = 0x1f_u16;
     for offset in 0..11 {
         let feedback = (remainder >> 4) ^ (information >> offset);
@@ -447,7 +451,7 @@ fn with_crc5(information: u16) -> u16 {
     information | ((!remainder & 0x1f).reverse_bits())
 }
 
-fn validate_crc5(word: u16) -> Result<(), Gen1LinkError> {
+pub(super) fn validate_crc5(word: u16) -> Result<(), Gen1LinkError> {
     let expected = with_crc5(word & INFORMATION_MASK);
     if word == expected {
         Ok(())

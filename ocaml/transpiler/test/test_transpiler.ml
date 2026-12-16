@@ -778,14 +778,21 @@ endmodule
     (has_line prefix_array "    var prefix: tri logic<(3 + 1)>[(N + 1)];"
     && has_line prefix_array "        assign prefix[i] = (d ^ ((i) as cast_signed_4));"
     && has_line prefix_array "    assign continuous_y = prefix[index];");
+  let ascending_array = unit_text_of {|module ascending_array #(parameter int N = 3)
+      (input logic [1:0] index, output logic [3:0] y);
+      logic [3:0] cells [0:N];
+      assign y = cells[index];
+    endmodule|} in
+  check "ascending zero-based ranges retain numeric element indices"
+    (has_line ascending_array "    var cells: logic<(3 + 1)>[(N + 1)];"
+    && has_line ascending_array "    assign continuous_y = cells[index];");
   List.iter
     (fun declaration ->
-      check_equal "ascending and nonzero-based ranges remain rejected"
-        "module prefix_array: only zero-based descending unpacked ranges are supported"
+      check_equal "nonzero-based unpacked ranges remain rejected"
+        "module prefix_array: only zero-based unpacked ranges are supported"
         (error_of [("prefix_array", "module prefix_array(output logic y); "
           ^ declaration ^ " assign y = 1'b0; endmodule")]))
-    [ "wire [3:0] prefix [0:3];";
-      "wire [3:0] prefix [1:3];";
+    [ "wire [3:0] prefix [1:3];";
       "wire [3:0] prefix [3:1];" ];
   List.iter
     (fun use ->
@@ -824,6 +831,51 @@ endmodule
     (has_line drivers "    var mixed: logic<(1 + 1)>;");
   check "two-state bit declarations are not widened to four-state nets"
     (has_line drivers "    var two_state: bit<(1 + 1)>;");
+  let constant_controls_source = {|module constant_controls #(parameter int W = 8,
+      parameter int REGISTERED = 0) (input logic clk, input logic [W-1:0] d,
+      output logic ready, output logic [W-1:0] q);
+      logic signed [W-1:0] signed_q;
+      if (REGISTERED) begin : g_register
+        always_ff @(posedge clk) begin ready <= d[0]; q <= d; signed_q <= d; end
+      end else begin : g_constant
+        assign ready = 1'b0;
+        assign q = '0;
+        assign signed_q = -2;
+      end
+    endmodule|} in
+  let constant_controls = unit_text_of constant_controls_source in
+  check "mixed generate drivers retain variable declarations"
+    (has_line constant_controls "    q: output logic<W>,"
+    && has_line constant_controls "    var signed_q: signed logic<W>;");
+  check "constant scalar drivers use a branch-local continuous source"
+    (contains constant_controls ": tri logic = 1'b0;"
+    && has_line_starting constant_controls "        assign ready = continuous_assign_");
+  check "constant fill drivers retain the parameterized target width"
+    (contains constant_controls ": tri logic<W> = '0;"
+    && has_line_starting constant_controls "        assign q = continuous_assign_");
+  check "constant signed drivers retain their target signedness"
+    (contains constant_controls ": tri signed logic<W> = -2;"
+    && has_line_starting constant_controls "        assign signed_q = continuous_assign_");
+  check_equal "assignment-local net names are deterministic" constant_controls
+    (unit_text_of constant_controls_source);
+  let constant_cdc = unit_text_of {|module constant_cdc #(parameter int REGISTERED = 0)
+      (input logic a_clk, b_clk, d, continuous_assign_0, output logic [7:0] q);
+      localparam int W = 8;
+      logic [W-1:0] source_q;
+      always_ff @(posedge a_clk) source_q <= W'(d);
+      if (REGISTERED) begin : g_register
+        always_ff @(posedge b_clk) begin
+          (* veryl_cdc = "a_clk -> b_clk : source_q" *) q <= source_q;
+        end
+      end else begin : g_constant
+        assign q = W'(continuous_assign_0);
+      end
+    endmodule|} in
+  check "assignment-local bridges survive CDC discovery and avoid authored names"
+    (has_line constant_cdc "        let continuous_assign_0_: 'sv_domain_b_clk tri logic<(7 + 1)> = ((continuous_assign_0) as cast_W);"
+    && has_line constant_cdc "        assign q = continuous_assign_0_;"
+    && has_line constant_cdc "    const W: i32 = 8;"
+    && has_line constant_cdc "    type cast_W = logic<W>;");
   check "instance connections keep variable semantics for Veryl input-var ports"
     (has_line (unit_text_of {|module connected(input logic a, output logic y);
       wire [1:0] link;
@@ -897,12 +949,12 @@ endmodule
 endmodule
 |},
         "module e4_m: system task $warning in a module body is not supported" );
-      ( "an unpacked range is an error",
+      ( "a nonzero-based unpacked range is an error",
         {|module e5_m;
-  logic a [0:3];
+  logic a [1:3];
 endmodule
 |},
-        "module e5_m: only zero-based descending unpacked ranges are supported" );
+        "module e5_m: only zero-based unpacked ranges are supported" );
       ( "a nonblocking assignment in always_comb is an error",
         {|module e6_m (input logic a, output logic y);
   always_comb y <= a;

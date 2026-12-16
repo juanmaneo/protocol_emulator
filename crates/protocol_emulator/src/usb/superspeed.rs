@@ -1,28 +1,52 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! USB 3.2 Gen 1 coding, training handshakes, framing and link-command codecs.
-//! Gen 2 and USB4 Gen 4 coding primitives are provided in submodules. A bounded downstream
-//! Polling model is available, but the complete LTSSM, SKP scheduling and PHY remain external.
+//! USB 3.2 Gen 1 coding, training, packet CRCs and integrated U0 link operation.
+//! [`port::Gen1Port`] takes a completed downstream [`polling`] handshake, schedules
+//! contiguous DPH/DPP transfers, services header credits and the 10us/5ms link timers,
+//! and preserves buffers/sequences across externally completed physical Recovery.
+//! [`endpoint`] provides non-stream bulk sender/receiver bursts with endpoint ACK/retry
+//! retention independent of link sequence numbers. [`power`] and the port implement
+//! downstream U1/U2/U3 handshakes, presence and exit/supervision deadlines. PHY adapters
+//! must report actual command/header/transfer, LFPS and Recovery completions in order.
+//! Gen 2 and USB4 Gen 4 coding primitives are provided in submodules, not integrated ports.
+//! Idle/SKP batches share the port's continuing coding state; their cadence/insertion
+//! policy and physical transmission remain external. Rx.Detect/Polling acquisition,
+//! electrical LFPS, Recovery/Hot Reset/Loopback training, upstream-port policy,
+//! enumeration/LMP negotiation, control/interrupt/isochronous endpoints, bulk streams,
+//! endpoint transaction timers and halt/reset policy also remain external.
+//! Wire rules follow [USB 3.2 Revision 1.1](https://www.usb.org/document-library/usb-32-revision-11-june-2022).
 
 #[path = "superspeed_tables.rs"]
 mod tables;
 
 /// Gen 1x1 bidirectional Polling.Configuration handshake accounting, without LTSSM policy.
 pub mod configuration;
+/// Non-stream bulk endpoint sequencing, retained retries and bounded burst processing.
+pub mod endpoint;
 /// Gen 1x1 packet and link-command framing ordered sets.
 pub mod framing;
 /// USB 3.2 Gen 2 128b/132b data-block and scrambler primitives.
 pub mod gen2;
 /// USB4 Gen 4 binary/ternary symbol and RS-FEC primitives.
 pub mod gen4;
+/// Gen1 header buffering, cyclic credits, acknowledgements and Recovery replay.
+pub mod header_link;
 /// Gen 1x1 Polling.Idle handshake accounting with explicit coding and framing inputs.
 pub mod idle;
 /// Gen 1x1 link-command layouts, CRC-5 validation and bounded receive coding.
 pub mod link_commands;
 /// Gen 1 ordered-set layouts and single-lane receive-side training handshake detection.
 pub mod ordered_sets;
+/// Gen1 header and data-payload framing and CRC validation at the decoded-symbol boundary.
+pub mod packet;
 /// Bounded downstream SuperSpeed Gen 1x1 Polling transitions, handshakes and timeouts.
 pub mod polling;
+/// Integrated Gen1 U0 scheduler, timed header credits and explicit PHY completion callbacks.
+pub mod port;
+/// Downstream Gen1 power entry, LFPS exit deadlines and low-power supervision policy.
+pub mod power;
+/// Contiguous DPH/DPP association for Gen1 link transfers.
+pub mod transfer;
 
 /// Names the running disparity before the next 8b/10b symbol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -152,6 +176,7 @@ pub enum CodecError {
 }
 
 /// Encodes 8-bit data and defined control symbols while maintaining running disparity.
+#[derive(Debug)]
 pub struct Encoder {
     disparity: RunningDisparity,
 }

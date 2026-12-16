@@ -44,7 +44,11 @@ let to_veryl (sources : (string * string) list) : ((string * string) list, strin
 
 (* Each source file that defines modules becomes one "<file>.spade" file, with its modules in
    source order. Packages hold constants only, so they produce no Spade of their own. *)
-let to_spade (sources : (string * string) list) : ((string * string) list, string) result =
+let to_spade ?(ihp_sram = false) (sources : (string * string) list) : ((string * string) list, string) result =
+  let rec binding_name index =
+    let name = "ihp_sram_binding" ^ (if index = 0 then "" else "_" ^ string_of_int index) in
+    if List.mem_assoc name sources then binding_name (index + 1) else name in
+  let sources = if ihp_sram then sources @ [binding_name 0, Spade_sram.source] else sources in
   match parse_files sources with
   | Error message -> Error message
   | Ok files -> (
@@ -54,7 +58,7 @@ let to_spade (sources : (string * string) list) : ((string * string) list, strin
           if Ast.module_has_cdc definition then
             raise (Elab.Error ("module " ^ definition.Ast.mname ^ ": explicit CDC intent is not supported by Spade")))
           (modules_of units);
-        let context = Elab.context units in
+        let context = Elab.context ~constant_inputs:(if ihp_sram then Spade_sram.requirements else []) units in
         let outputs = List.filter_map
           (fun (file, units) -> match modules_of units with
             | [] -> None

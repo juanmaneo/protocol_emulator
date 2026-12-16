@@ -38,6 +38,10 @@ module tb_br_cascade_standalone;
   end
 
   for (genvar index = 0; index < 2; index++) begin : g_cpu
+    wire unused_cascade_ready_0;
+    wire unused_cascade_trap_pending_0;
+    wire [5:0] unused_cascade_trap_pc_0;
+    wire [15:0] unused_cascade_trap_word_0;
     pe_cpu32 cpu (
         .clk,
         .rst_n,
@@ -50,6 +54,11 @@ module tb_br_cascade_standalone;
         .trap          (trap[index]),
         .trap_pc       (trap_pc[index]),
         .trap_word     (trap_word[index]),
+        .cascade_advance(1'b1),
+        .cascade_ready(unused_cascade_ready_0),
+        .cascade_trap_pending(unused_cascade_trap_pending_0),
+        .cascade_trap_pc(unused_cascade_trap_pc_0),
+        .cascade_trap_word(unused_cascade_trap_word_0),
         .mem_req_valid (mem_req_valid[index]),
         .mem_req_write (mem_req_write[index]),
         .mem_req_addr  (mem_req_addr[index]),

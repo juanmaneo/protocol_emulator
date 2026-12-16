@@ -24,6 +24,8 @@ type binop =
   | Shift_right
   | Add
   | Subtract
+  | Multiply
+  | Shift_left
   | Less
   | Less_equal
   | Greater

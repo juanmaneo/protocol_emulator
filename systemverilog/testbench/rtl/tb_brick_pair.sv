@@ -94,6 +94,10 @@ module tb_brick_pair;
 
   // Bottom brick: bits 31:0. Its carry in, zero in and shift in are tied to the single-CPU values,
   // as the bottom brick of the link requires.
+  wire unused_cascade_ready_0;
+  wire unused_cascade_trap_pending_0;
+  wire [5:0] unused_cascade_trap_pc_0;
+  wire [15:0] unused_cascade_trap_word_0;
   br_brick #(
       .HAS_LO(1'b0),
       .HAS_HI(1'b1)
@@ -109,6 +113,11 @@ module tb_brick_pair;
       .trap        (lo_trap),
       .trap_pc     (lo_trap_pc),
       .trap_word   (lo_trap_word),
+      .cascade_advance(1'b1),
+      .cascade_ready(unused_cascade_ready_0),
+      .cascade_trap_pending(unused_cascade_trap_pending_0),
+      .cascade_trap_pc(unused_cascade_trap_pc_0),
+      .cascade_trap_word(unused_cascade_trap_word_0),
       .carry_lo_in (1'b0),
       .carry_hi_out(link_carry),
       .zero_lo_in  (1'b1),
@@ -136,6 +145,10 @@ module tb_brick_pair;
 
   // Top brick: bits 63:32. Its shift in from above and its flags from above are tied to zero, as
   // the top brick of the link requires. Its own carry and zero are the chain's C and Z.
+  wire unused_cascade_ready_1;
+  wire unused_cascade_trap_pending_1;
+  wire [5:0] unused_cascade_trap_pc_1;
+  wire [15:0] unused_cascade_trap_word_1;
   br_brick #(
       .HAS_LO(1'b1),
       .HAS_HI(1'b0)
@@ -151,6 +164,11 @@ module tb_brick_pair;
       .trap        (hi_trap),
       .trap_pc     (hi_trap_pc),
       .trap_word   (hi_trap_word),
+      .cascade_advance(1'b1),
+      .cascade_ready(unused_cascade_ready_1),
+      .cascade_trap_pending(unused_cascade_trap_pending_1),
+      .cascade_trap_pc(unused_cascade_trap_pc_1),
+      .cascade_trap_word(unused_cascade_trap_word_1),
       .carry_lo_in (link_carry),
       .carry_hi_out(nc_hi_carry),
       .zero_lo_in  (link_zero),

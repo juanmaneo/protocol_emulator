@@ -236,3 +236,85 @@ a behavioral 64 × 16 memory, in place of the ASIC SRAM macro.
 - The host loader was tested through a pseudo-terminal, not a real USB-UART. The full-board bench
   uses 16 clocks per UART bit rather than the production 868, and shortened OLED startup waits.
   It retains the production OLED SPI rate. Board defaults are in `fpga/arty_a7_top.sv`.
+
+## Dedicated QDF host image
+
+`fpga/arty_a7_qdf_top.sv` is a **separate image** from the internal-Brick/OLED demo above. It controls an **external TT device** through its real synchronous loader/SRAM-host pins. It has no internal Brick and no QDF packet FIFO. The Linux host keeps the packet and all books in host RAM; the Arty holds only a 64-word IMEM staging image and bounded control frames. The TT device still has exactly one 128-byte SRAM. See [QDF service, error policy and evidence](qdf.md#external-storage-contract-and-remaining-board-requirements).
+
+### Wiring and clocks
+
+The assignments in `fpga/arty_a7_qdf.xdc` reuse verified Arty connector/package assignments, not guessed TT-carrier connectors. **No specific TT carrier/cable pinout has been identified.** Wire these logical signals only after verifying the carrier's voltage, mux/enable selection, pin access and level shifting. Share ground. Never assume TT I/O is 3.3 V just because Arty Pmods are.
+
+| Arty port | Pmod pins / package | External TT signal |
+| --- | --- | --- |
+| `ja[7:0]` | JA 1–4, 7–10; G13/B11/A11/D12/D13/B18/A18/K16 in index order | `ui[7:0]`, loader bytes then runtime request in bit 7 |
+| `jb[0]` | JB 1 / E15 | `uio[0]` load |
+| `jb[2]`, `[3]`, `[4]` | JB 3, 4, 7 / D15, C15, J17 | `uio[2:4]` SELECT, STEP, MOSI; tri-stated until host enable |
+| `jb[5]`, `[6]` | JB 8, 9 / J18, K15 | `uio[5:6]` DONE, MISO inputs |
+| `jb[1]`, `[7]` | JB 2, 10 / E16, J15 | Tri-stated, unused TT debug outputs |
+| `jc[0]`, `[1]` | JC 1, 2 / U12, V12 | common TT clock, active-low TT reset |
+| A9 / D10 | on-board USB-UART | Host→FPGA / FPGA→host, **1 Mbaud 8N1**, no flow control |
+| BTN0 / D9 | on-board button | Adapter reset; releases shared host drivers and resets TT |
+
+Connect external TT `uo[0:2]` directly to the QDF receiver as DATA/SCK/CS with shared ground; this image does not route them through Arty. Assert the TT carrier's required design enable separately. Unused Pmod/OLED signals from the original demo are **not** driven by this image; disconnect peripherals which conflict with the new wiring.
+
+The source clock remains E3 at 100 MHz. A registered divider forwards **10 MHz**, not an asynchronously generated SPI clock. Host controls change 40 ns before the forwarded rising edge; DONE/MISO are sampled 60 ns after it. The XDC declares this related generated clock, with actual divider phase. Those numbers are ideal controller timing, **not a measured off-board margin**: account for FPGA clock-to-out, cable/level-shifter propagation, ASIC setup/hold/clock-to-out, clock skew and PVT.
+
+`QDF_TT_INPUT_MIN_NS`, `QDF_TT_INPUT_MAX_NS`, `QDF_TT_OUTPUT_MIN_NS` and `QDF_TT_OUTPUT_MAX_NS` are mandatory numeric environment variables for the XDC. Input budgets describe TT→Arty DONE/MISO; output budgets describe Arty→TT controls. There are intentionally no invented defaults. The XDC only cuts asynchronous UART/button paths to their first synchronizer stage and the asynchronous UART TX output; it does not false-path the synchronous TT interface. Placement/timing reports must confirm that the synchronizer names matched and all meaningful paths were constrained.
+
+### Local control protocol
+
+This is an adapter control protocol, **not a QDF acknowledgement/retransmission extension**. Both directions use ten-byte frames:
+
+| Bytes | Request | Response |
+| --- | --- | --- |
+| 0 | `A5` | `5A` |
+| 1 | opcode | echoed opcode |
+| 2–3 | little-endian wrapping command ID | echoed ID |
+| 4–7 | little-endian data | result in bits 15:0, zero in 23:16, status in 31:24 |
+| 8–9 | little-endian CCITT-FALSE CRC over bytes 0–7 | same CRC rule |
+
+One request may be outstanding. No command is executed before its complete frame passes CRC. An incomplete request is discarded after a 100 ms inter-byte gap. Status 0 means completion, 1 means bad request CRC, 2 means unsupported opcode/argument/state, and 3 means the physical DONE timeout stopped the CPU and deselected the transaction. No duplicate suppression is provided: the echoed ID detects stale responses at the driver, not replayed requests. Never retry an ambiguous request.
+
+| Opcode | Data and action |
+| --- | --- |
+| `01` | Stage IMEM word: index in bits 21:16, word in 15:0, other bits zero. Accepted only before boot. |
+| `02` | Data zero. Require all 64 staged words; reset, load all 128 bytes synchronously, select output view 0, enable SRAM host with `30`, wait for safe pin turnaround. CPU remains held by load. |
+| `03` | A 23-bit existing TT SRAM command `{write, addr[5:0], data[15:0]}`; remaining bits zero. Reply contains the complete 16-bit response. |
+| `04` | Data zero. Start CPU with request low. Rust sends this only after initializing physical status cells 8 and 9 to zero. |
+| `05` | Data 0 or 1. Set runtime request low/high. Available only while CPU is running. |
+
+`TtHost` pads/loads the serializer, performs status polling and checks every write echo. Complete packet bytes stay in `HostPublisher` until the last ACCEPTED/request-low/READY sequence. A transport or deadline error retains bytes as evidence, stops sequence consumption and requires explicit operator recovery; restarting the process without resetting the adapter is not supported.
+
+### Running and validation
+
+After acquiring a real board and validating its electrical/timing budgets:
+
+1. Build the dedicated image with `fpga/build_qdf.tcl` in Vivado from the repository root. Set the four qualified timing-budget variables first. Keep journal/log/temp files under `target/fpga/`. The script uses one Vivado thread, emits routed timing/CDC/DRC/I/O/utilization reports under `target/fpga/qdf-vivado/`, and checks both setup and hold. It requires explicit `QDF_REVIEWED_REPORTS=yes` **after** reviewing unconstrained paths, CDC and DRC before bitstream generation. No old bitstream is deleted or silently reused.
+2. Program only the explicitly selected target/device with `fpga/program_qdf.tcl -tclargs EXACT_TARGET EXACT_DEVICE`. It does not choose the first attached device. These scripts have not run under Vivado here; they are not signoff evidence.
+3. Reset the adapter with BTN0. Take an exclusive lock on the chosen stable serial-device path and run the Linux example (replace `DEVICE` with the discovered path):
+
+   ```sh
+   CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR="$PWD/target/qdf-board-rust" cargo build -p protocol_emulator --example qdf_board
+   CARGO_BUILD_JOBS=1 CARGO_TARGET_DIR="$PWD/target/qdf-board-rust" flock -n /dev/serial/by-id/DEVICE cargo run -p protocol_emulator --example qdf_board -- /dev/serial/by-id/DEVICE 10
+   ```
+
+   The existing project target/toolchain settings still apply. Configure `CARGO_TARGET_DIR` for both commands if overriding the build destination. The example uses `stty`, a real read/write serial `File`, a monotonic event loop and two full-depth host books. On uncertainty it saves the retained packet under `target/qdf-board/` and exits without replay. The 500 ms OS read timeout and two-second transfer budget are explicit error policy, not hard real-time guarantees.
+
+Reproduce the pin proof independently of physical hardware:
+
+```sh
+shellcheck fpga/check_qdf_host.sh
+bash -n fpga/check_qdf_host.sh
+bash fpga/check_qdf_host.sh
+```
+
+The runner requires Bash for its address-space/core-dump limits; do not invoke it with `sh`. It uses one build job and a 1 GiB per-process address-space ceiling. All generated netlists, models, source hashes, logs and simulator artifacts are under `target/fpga/qdf-host/`. It lints the production image, performs mapped Xilinx synthesis, then drives the production TT manifest sources and real IHP SRAM through UART and external pins. The only vendor-model lint exceptions concern unused IOBUF electrical parameters and unsupported specify blocks; none relax production RTL checks. The synthesis flow uses combinational ABC mapping between existing registers rather than asking sequential `scorr` to optimize a combinational partition.
+
+The final simulation uses the **production 100 clocks/bit UART and registered 10 MHz TT clock**, not the accelerated 16-clocks/bit configuration. It passed a 512-byte, 57-refill packet: 176.1748 ms total (including checks and injected pause), 173.2033 ms CS-low, minimum observed 5.2 µs phase, exact data/CRC bytes, unchanged distant SRAM sentinel, and bounded timeout stop. The source-hash check includes the latest cascade-aware TT sources with cascade disabled. These are digital functional/cycle results only; no Arty/TT serial or JTAG interface was visible for testing.
+
+No `vivado`, `hw_server` or `xsdb` executable was found in PATH or the accessible parts of `/opt`, `/usr/local` and `/tools/Xilinx` (`/opt/containerd` denied access); the visible Xilinx directory contains auxiliary files, not a working Vivado installation. No Arty/FTDI USB device or `/dev/ttyUSB*`, `/dev/ttyACM*`, `/dev/serial/by-id` port was present. **No bitstream, physical timing closure or board result is claimed.**
+
+### Optional ULPI remains unbound to a board
+
+The inspected `usb_ulpi_fs_cdc_link` exposes separate `sys_clk`/`phy_clk`, sys TX valid/ready/data/last, completion status, sys RX valid/ready/data/last/error/overflow, and PHY data/DIR/NXT/STP plus allow/abort controls. No actual ULPI PHY part, pin map, VBUS/power/reset plan or clock specification was available. This dedicated QDF image does not instantiate ULPI or invent wire semantics, PHY frequency, I/O delays, or CDC false paths. Parent coordination with the ULPI controller owner (`86375c70`) remains required before physical integration.

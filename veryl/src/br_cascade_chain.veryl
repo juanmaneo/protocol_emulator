@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: Apache-2.0
 // Opt-in same-clock chain of real, default-size bricks; rank 0 is least significant.
 // The image and condition pins are broadcast. Each brick retains its own SRAM,
-// arbiter, eFPGA and eTPU. A supervisor coordinates reset and abort, not stalls.
-// Unequal memory latency can still corrupt execution before detection: this is
-// NOT a general lockstep CPU. See docs/multi_brick_edge.md before using LD/ST.
+// arbiter, eFPGA and eTPU. Local transport progresses independently, but the
+// supervisor permits architectural advancement only when every CPU is ready.
+// Pre-commit traps cancel the common edge and reset all ranks.
 // BRICKS must be >= 1. SRAM_HOST is deliberately disabled: its independent reset
 // would otherwise leave a client running after the supervisor stops the chain.
 module br_cascade_chain #(
@@ -33,21 +33,26 @@ module br_cascade_chain #(
     fault_pc       : output logic<BRICKS, (5 + 1)>         ,
     fault_trap_pc  : output logic<BRICKS, (5 + 1)>         ,
     fault_trap_word: output logic<BRICKS, (15 + 1)>        ,
+    cascade_advance: output logic                          ,
+    cascade_ready  : output logic<BRICKS>                  ,
 ) {
-    var trap_pc  : logic    <BRICKS, (5 + 1)> ;
-    var trap_word: logic    <BRICKS, (15 + 1)>;
-    var up       : tri logic<BRICKS, (3 + 1)> ;
-    var down     : tri logic<BRICKS, (3 + 1)> ;
-    let _unused  : tri logic                   = &{1'b0, up[(BRICKS - 1)], down[0]};
+    var trap_pending: logic    <BRICKS>          ;
+    var pending_pc  : logic    <BRICKS, (5 + 1)> ;
+    var pending_word: logic    <BRICKS, (15 + 1)>;
+    var up          : tri logic<BRICKS, (3 + 1)> ;
+    var down        : tri logic<BRICKS, (3 + 1)> ;
+    let _unused     : tri logic                   = &{1'b0, up[(BRICKS - 1)], down[0]};
     inst supervisor: br_cascade_supervisor #(
         BRICKS: BRICKS,
     ) (
         clk            : clk            ,
         rst_n          : rst_n          ,
         brick_pc       : pc             ,
-        brick_trap     : trap           ,
-        brick_trap_pc  : trap_pc        ,
-        brick_trap_word: trap_word      ,
+        brick_trap     : trap_pending   ,
+        brick_trap_pc  : pending_pc     ,
+        brick_trap_word: pending_word   ,
+        brick_ready    : cascade_ready  ,
+        cascade_advance: cascade_advance,
         brick_rst_n    : brick_rst_n    ,
         fault          : fault          ,
         fault_desync   : fault_desync   ,
@@ -106,44 +111,52 @@ module br_cascade_chain #(
             hi_rx        : hi_rx    ,
             hi_tx        : hi_tx    ,
         );
+        var unused_trap_pc_0  : logic<(5 + 1)> ;
+        var unused_trap_word_0: logic<(15 + 1)>;
         inst brick: br_brick #(
-            HAS_LO: (rank >: 0)           ,
-            HAS_HI: (rank <: (BRICKS - 1)),
+            HAS_LO      : (rank >: 0)           ,
+            HAS_HI      : (rank <: (BRICKS - 1)),
+            CASCADE_SYNC: 1'b1                  ,
         ) (
-            clk          : clk             ,
-            rst_n        : brick_rst_n     ,
-            pins_in      : pins_in         ,
-            pins_out     : pins_out[rank]  ,
-            pc           : pc[rank]        ,
-            imem_we      : imem_we         ,
-            imem_addr    : imem_addr       ,
-            imem_data    : imem_data       ,
-            trap         : trap[rank]      ,
-            trap_pc      : trap_pc[rank]   ,
-            trap_word    : trap_word[rank] ,
-            carry_lo_in  : lo_in[0]        ,
-            carry_hi_out : hi_out[0]       ,
-            zero_lo_in   : lo_in[1]        ,
-            zero_hi_out  : hi_out[1]       ,
-            shl_lo_in_f  : lo_in[2]        ,
-            shl_lo_in_q  : lo_in[3]        ,
-            shl_hi_out_f : hi_out[2]       ,
-            shl_hi_out_q : hi_out[3]       ,
-            shr_hi_in_f  : hi_in[0]        ,
-            shr_hi_in_q  : hi_in[1]        ,
-            shr_lo_out_f : lo_out[0]       ,
-            shr_lo_out_q : lo_out[1]       ,
-            flag_c_hi_in : hi_in[2]        ,
-            flag_z_hi_in : hi_in[3]        ,
-            flag_c_lo_out: lo_out[2]       ,
-            flag_z_lo_out: lo_out[3]       ,
-            ext_in       : ext_in[rank]    ,
-            ext_out      : ext_out[rank]   ,
-            cfg_shift    : cfg_shift[rank] ,
-            cfg_in       : cfg_in[rank]    ,
-            cfg_update   : cfg_update[rank],
-            etpu_busy    : etpu_busy[rank] ,
-            etpu_done    : etpu_done[rank] ,
+            clk                 : clk                ,
+            rst_n               : brick_rst_n        ,
+            pins_in             : pins_in            ,
+            pins_out            : pins_out[rank]     ,
+            pc                  : pc[rank]           ,
+            imem_we             : imem_we            ,
+            imem_addr           : imem_addr          ,
+            imem_data           : imem_data          ,
+            trap                : trap[rank]         ,
+            trap_pc             : unused_trap_pc_0   ,
+            trap_word           : unused_trap_word_0 ,
+            cascade_advance     : cascade_advance    ,
+            cascade_ready       : cascade_ready[rank],
+            cascade_trap_pending: trap_pending[rank] ,
+            cascade_trap_pc     : pending_pc[rank]   ,
+            cascade_trap_word   : pending_word[rank] ,
+            carry_lo_in         : lo_in[0]           ,
+            carry_hi_out        : hi_out[0]          ,
+            zero_lo_in          : lo_in[1]           ,
+            zero_hi_out         : hi_out[1]          ,
+            shl_lo_in_f         : lo_in[2]           ,
+            shl_lo_in_q         : lo_in[3]           ,
+            shl_hi_out_f        : hi_out[2]          ,
+            shl_hi_out_q        : hi_out[3]          ,
+            shr_hi_in_f         : hi_in[0]           ,
+            shr_hi_in_q         : hi_in[1]           ,
+            shr_lo_out_f        : lo_out[0]          ,
+            shr_lo_out_q        : lo_out[1]          ,
+            flag_c_hi_in        : hi_in[2]           ,
+            flag_z_hi_in        : hi_in[3]           ,
+            flag_c_lo_out       : lo_out[2]          ,
+            flag_z_lo_out       : lo_out[3]          ,
+            ext_in              : ext_in[rank]       ,
+            ext_out             : ext_out[rank]      ,
+            cfg_shift           : cfg_shift[rank]    ,
+            cfg_in              : cfg_in[rank]       ,
+            cfg_update          : cfg_update[rank]   ,
+            etpu_busy           : etpu_busy[rank]    ,
+            etpu_done           : etpu_done[rank]    ,
         );
     }
 }

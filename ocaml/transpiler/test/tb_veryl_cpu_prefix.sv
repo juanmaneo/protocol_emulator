@@ -33,7 +33,9 @@ module tb_veryl_cpu_prefix #(
       .carry_lo_in(1'b0), .carry_hi_out(), .zero_lo_in(1'b1), .zero_hi_out(),
       .shl_lo_in_f(1'b0), .shl_lo_in_q(1'b0), .shl_hi_out_f(), .shl_hi_out_q(),
       .shr_hi_in_f(1'b0), .shr_hi_in_q(1'b0), .shr_lo_out_f(), .shr_lo_out_q(),
-      .flag_c_hi_in(1'b0), .flag_z_hi_in(1'b0), .flag_c_lo_out(), .flag_z_lo_out()
+      .flag_c_hi_in(1'b0), .flag_z_hi_in(1'b0), .flag_c_lo_out(), .flag_z_lo_out(),
+      .cascade_advance(1'b1), .cascade_ready(), .cascade_trap_pending(),
+      .cascade_trap_pc(), .cascade_trap_word()
   );
 
   // A serial bit recurrence is independent of the production grouped prefix tree and

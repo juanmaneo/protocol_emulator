@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-// Opt-in fail-stop supervision, NOT a global pipeline hold. All inputs must be
-// synchronous to clk. A trap or unequal public fetch PCs resets every attached
-// brick on the next edge and saves the first fault until external reset.
-// PC equality cannot prove pipeline equality; already committed writes remain.
+// Common architectural advancement and pre-commit trap/reset coordination.
+// Readiness must not depend on advancement or reset; local memory service keeps
+// running while readiness differs. A pending trap vetoes the next commit edge.
+// Reset cancels uncommitted pipeline work, not already committed SRAM writes.
 // Flat vectors use rank 0 in the least-significant field. BRICKS must be >= 1.
 module br_cascade_supervisor #(
     parameter int BRICKS = 2
@@ -14,6 +14,8 @@ module br_cascade_supervisor #(
     input  logic [BRICKS-1:0]      brick_trap,
     input  logic [BRICKS*6-1:0]    brick_trap_pc,
     input  logic [BRICKS*16-1:0]   brick_trap_word,
+    input  logic [BRICKS-1:0]      brick_ready = '1,
+    output logic                  cascade_advance,
     output logic                  brick_rst_n,
     output logic                  fault,
     output logic                  fault_desync,
@@ -35,6 +37,7 @@ module br_cascade_supervisor #(
   assign trip = desync | (|brick_trap);
   // Reset is synchronous at the consumers. No clock gating or extra edge flops.
   assign brick_rst_n = rst_n && !fault && !trip;
+  assign cascade_advance = brick_rst_n && (&brick_ready);
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin

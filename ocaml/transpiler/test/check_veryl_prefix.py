@@ -54,13 +54,21 @@ def check(transpiler: Path, *, work: Path, root: Path) -> None:
         shutil.copyfile(root / "veryl" / name, project / name)
     fixture = tests / "veryl_prefix.sv"
     leaf = tests / "veryl_prefix_leaf.sv"
+    storage = tests / "veryl_storage.sv"
     run(
-        [str(transpiler), "veryl", str(sources), str(fixture), str(leaf)],
+        [
+            str(transpiler),
+            "veryl",
+            str(sources),
+            str(fixture),
+            str(leaf),
+            str(storage),
+            str(tests / "veryl_constant_controls.sv"),
+        ],
         cwd=root,
     )
     build_project(project)
-    generated = project / "sv/veryl_prefix.sv"
-    text = generated.read_text()
+    text = (project / "sv/veryl_prefix.sv").read_text()
     if not re.search(r"\bassign\s+prefix\[", text):
         message = "Partial prefix drivers must remain continuous"
         raise RuntimeError(message)
@@ -92,7 +100,7 @@ def check(transpiler: Path, *, work: Path, root: Path) -> None:
             str(binary),
             str(reference),
             str(reference_leaf),
-            str(generated),
+            str(project / "sv/veryl_prefix.sv"),
             str(project / "sv/veryl_prefix_leaf.sv"),
             str(tests / "tb_veryl_prefix.sv"),
         ],
@@ -102,6 +110,79 @@ def check(transpiler: Path, *, work: Path, root: Path) -> None:
     if "PASS" not in output.splitlines():
         message = "Prefix regression did not reach its PASS marker"
         raise RuntimeError(message)
+
+    reference_storage = work / "reference_storage.sv"
+    reference_storage.write_text(
+        storage.read_text().replace(
+            "module veryl_storage", "module reference_storage", 1
+        )
+    )
+    storage_binary = work / "storage.vvp"
+    run(
+        [
+            "iverilog",
+            "-g2012",
+            "-Wall",
+            "-c",
+            "systemverilog/tools/timescale.f",
+            "-s",
+            "tb_veryl_storage",
+            "-o",
+            str(storage_binary),
+            str(reference_storage),
+            str(project / "sv/veryl_storage.sv"),
+            str(tests / "tb_veryl_storage.sv"),
+        ],
+        cwd=root,
+    )
+    storage_output = run(["vvp", "-N", str(storage_binary)], cwd=root)
+    if "PASS" not in storage_output.splitlines():
+        message = "Storage regression did not reach its PASS marker"
+        raise RuntimeError(message)
+
+    check_constant_controls(work=work, root=root, project=project)
+
+
+def check_constant_controls(*, work: Path, root: Path, project: Path) -> None:
+    """Compile and simulate constant/registered generate branches."""
+    tests = root / "ocaml/transpiler/test"
+    controls = tests / "veryl_constant_controls.sv"
+    reference_controls = work / "reference_constant_controls.sv"
+    reference_controls.write_text(
+        controls.read_text()
+        .replace(
+            "module veryl_constant_controls",
+            "module reference_constant_controls",
+            1,
+        )
+        .replace("veryl_prefix_leaf", "reference_prefix_leaf")
+    )
+    for width in (3, 8, 17):
+        controls_binary = work / f"constant-controls-{width}.vvp"
+        run(
+            [
+                "iverilog",
+                "-g2012",
+                "-Wall",
+                "-c",
+                "systemverilog/tools/timescale.f",
+                "-s",
+                "tb_veryl_constant_controls",
+                f"-Ptb_veryl_constant_controls.W={width}",
+                "-o",
+                str(controls_binary),
+                str(reference_controls),
+                str(work / "reference_prefix_leaf.sv"),
+                str(project / "sv/veryl_constant_controls.sv"),
+                str(project / "sv/veryl_prefix_leaf.sv"),
+                str(tests / "tb_veryl_constant_controls.sv"),
+            ],
+            cwd=root,
+        )
+        controls_output = run(["vvp", "-N", str(controls_binary)], cwd=root)
+        if "PASS" not in controls_output.splitlines():
+            message = f"Constant-control regression W={width} missed PASS"
+            raise RuntimeError(message)
 
 
 def check_production(transpiler: Path, *, work: Path, root: Path) -> None:

@@ -3,7 +3,7 @@
 // Single-eTPU place-and-route probe: one hardened etpu_dual macro at the top-left
 // corner of the fixed die, with all unused ports tied off. Diagnostic only, not
 // production RTL and not part of the brick hierarchy.
-module br_etpu1 (
+module br_etpu_corner (
     input  logic        clk,
     input  logic        rst_n,
     input  logic        start,

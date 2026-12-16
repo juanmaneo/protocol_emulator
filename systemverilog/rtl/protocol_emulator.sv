@@ -44,7 +44,9 @@ module protocol_emulator #(
     // A brick sits below this one (its carry, zero and shift link are used).
     parameter bit HAS_LO = 1'b0,
     // A brick sits above this one (the flags come from it, and its shr link is used).
-    parameter bit HAS_HI = 1'b0
+    parameter bit HAS_HI = 1'b0,
+    // Opt-in EX advancement barrier. Older retirement and memory service continue while EX holds.
+    parameter bit CASCADE_SYNC = 1'b0
 ) (
     input  logic        clk,
     input  logic        rst_n,
@@ -84,7 +86,13 @@ module protocol_emulator #(
     input  logic        flag_c_hi_in,
     input  logic        flag_z_hi_in,
     output logic        flag_c_lo_out,
-    output logic        flag_z_lo_out
+    output logic        flag_z_lo_out,
+    // Optional common EX advancement. Default mode ignores it. Readiness never depends on it.
+    input  logic        cascade_advance = 1'b1,
+    output logic        cascade_ready,
+    output logic        cascade_trap_pending,
+    output logic [5:0]  cascade_trap_pc,
+    output logic [15:0] cascade_trap_word
 );
   localparam int W = 4 * SLICES;
   localparam int PREFIX_LEVELS = $clog2(SLICES);
@@ -105,6 +113,10 @@ module protocol_emulator #(
   logic                               dly_busy;
   logic [11:0]                        dly_left;
   logic                               mem_inflight;
+  logic                               mem_response_held;
+  logic [W-1:0]                       mem_response_data;
+  logic                               arch_run;
+  logic                               retire_run;
 
   // Pipeline latches.
   logic                               ifid_v;
@@ -192,6 +204,7 @@ module protocol_emulator #(
   logic [W-1:0]             mem_rsp_w;
   logic [2:0]               wb_sel;
   logic [1:0]               q_sel;
+  logic [1:0]               nib_q_sel;
 
   // OUT drives 8 pins from bits 7:0 of its register, however wide the datapath is.
   wire [7:0] op_c = {nib_opc[1], nib_opc[0]};
@@ -201,7 +214,7 @@ module protocol_emulator #(
 
   // The IN and LDI value, zero-extended, and the load data, both split across the nibbles.
   assign imm_w     = (sub == pe_pkg::CTL_IN) ? W'(pins_in) : W'(ldi_imm);
-  assign mem_rsp_w = mem_rsp_data[W-1:0];
+  assign mem_rsp_w = CASCADE_SYNC ? mem_response_data : mem_rsp_data[W-1:0];
   if (W < 32) begin : g_rsp_unused
     wire _unused = &{1'b0, mem_rsp_data[31:W]};
   end
@@ -210,11 +223,40 @@ module protocol_emulator #(
   logic         mem_op;
   logic         mem_done;
   assign mem_op        = idex_v && is_ctrl && sub == pe_pkg::CTL_MEM && !illegal;
-  assign mem_req_valid = mem_op && !mem_inflight;
+  assign mem_req_valid = mem_op && !mem_inflight && (!CASCADE_SYNC || (rst_n && !trap));
   assign mem_req_write = mem_op && mem_st;
   assign mem_req_addr  = mem_op ? idex_word[6:0] : '0;
   assign mem_req_wdata = mem_op ? 32'(op_m) : '0;
-  assign mem_done      = mem_inflight && mem_rsp_valid;
+  assign mem_done      = CASCADE_SYNC ? mem_response_held : (mem_inflight && mem_rsp_valid);
+
+  // Acceptance is transport state, not architectural advancement. Keep it set
+  // after a response so a held EX instruction cannot issue a second store.
+  always_ff @(posedge clk) begin
+    if (!rst_n) mem_inflight <= 1'b0;
+    else if (!trap) begin
+      if (mem_req_valid && mem_req_ready) mem_inflight <= 1'b1;
+      else if (CASCADE_SYNC ? (arch_run && mem_op) : mem_done) mem_inflight <= 1'b0;
+    end
+  end
+
+  if (CASCADE_SYNC) begin : g_cascade_response
+    // The memory port has no response backpressure. Retain its pulse and data
+    // until every rank can commit; never sample a later unrelated bus value.
+    always_ff @(posedge clk) begin
+      if (!rst_n) begin
+        mem_response_held <= 1'b0;
+        mem_response_data <= '0;
+      end else if (arch_run && mem_op) begin
+        mem_response_held <= 1'b0;
+      end else if (!trap && mem_inflight && mem_rsp_valid && !mem_response_held) begin
+        mem_response_held <= 1'b1;
+        mem_response_data <= mem_rsp_data[W-1:0];
+      end
+    end
+  end else begin : g_direct_response
+    assign mem_response_held = 1'b0;
+    assign mem_response_data = '0;
+  end
 
   // Carry crosses nibble boundaries through a parallel-prefix tree. This keeps the
   // architectural link values unchanged without putting all SLICES nibble groups in one path.
@@ -275,7 +317,7 @@ module protocol_emulator #(
     ) u_nib (
         .clk,
         .rst_n,
-        .run       (!trap),
+        .run       (retire_run),
         .fn,
         .src,
         .reg_a,
@@ -287,7 +329,7 @@ module protocol_emulator #(
         .memwb_v,
         .memwb_reg,
         .wb_sel,
-        .q_sel,
+        .q_sel     (nib_q_sel),
         .imm       (imm_w[4*k+:4]),
         .mem_rsp   (mem_rsp_w[4*k+:4]),
         .carry_in       (cy[k]),
@@ -335,6 +377,17 @@ module protocol_emulator #(
   logic [11:0]     dly_cur;
 
   assign trap_now = idex_v && illegal;
+  // Do not qualify these with rst_n: the coordinator uses the pending trap to
+  // assert common reset before the edge, without a combinational feedback loop.
+  assign cascade_ready = !trap && !stall && !trap_now;
+  assign cascade_trap_pending = CASCADE_SYNC && !trap && trap_now;
+  assign cascade_trap_pc = idex_pc;
+  assign cascade_trap_word = idex_word;
+  assign arch_run = !trap && (!CASCADE_SYNC || (cascade_advance && cascade_ready));
+  // A waiting EX must not block an older OUT that supplies its WAIT condition.
+  // Common reset vetoes retirement on every rank when any pending trap is seen.
+  assign retire_run = !trap && (!CASCADE_SYNC || (rst_n && !trap_now));
+  assign nib_q_sel = (CASCADE_SYNC && !arch_run) ? pe_pkg::Q_HOLD : q_sel;
   assign target   = idex_word[5:0];
   assign dly_cur  = dly_busy ? dly_left : dly_n;
 
@@ -441,49 +494,52 @@ module protocol_emulator #(
       cf          <= 1'b0;
       dly_busy    <= 1'b0;
       dly_left    <= '0;
-      mem_inflight <= 1'b0;
-    end else if (!trap) begin
-
-      // MEM: drive the output pins.
+    end else if (retire_run) begin
+      // Drain older entries once even while EX waits. The nibble's WB data
+      // advances with these valid bits; its Q update remains gated by arch_run.
       if (exmem_out_v) pins_out <= exmem_out;
       memwb_v   <= exmem_wb_v;
       memwb_reg <= exmem_wb_reg;
-      // EX state updates. These happen only when EX completes.
-      zf       <= zf_n;
-      cf       <= cf_n;
-      dly_busy <= dly_busy_n;
-      dly_left <= dly_left_n;
-      // A request is accepted once, and the flag clears when its response returns.
-      if (mem_req_valid && mem_req_ready) mem_inflight <= 1'b1;
-      else if (mem_done) mem_inflight <= 1'b0;
+      exmem_wb_v  <= 1'b0;
+      exmem_out_v <= 1'b0;
 
-      if (trap_now) begin
-        trap        <= 1'b1;
-        trap_pc     <= idex_pc;
-        trap_word   <= idex_word;
-        exmem_wb_v  <= 1'b0;
-        exmem_out_v <= 1'b0;
-      end else if (stall) begin
-        exmem_wb_v  <= 1'b0;
-        exmem_out_v <= 1'b0;
-      end else if (taken) begin
-        exmem_wb_v  <= 1'b0;
-        exmem_out_v <= 1'b0;
-        idex_v      <= 1'b0;
-        ifid_v      <= 1'b0;
-        pc          <= target;
-      end else begin
-        exmem_wb_v   <= wb_v;
-        exmem_wb_reg <= wb_reg;
-        exmem_out_v  <= out_v;
-        exmem_out    <= op_c;
-        idex_v       <= ifid_v;
-        idex_pc      <= ifid_pc;
-        idex_word    <= ifid_word;
-        ifid_v       <= 1'b1;
-        ifid_pc      <= pc;
-        ifid_word    <= instruction_word;
-        pc           <= pc + 6'd1;
+      if (arch_run) begin
+        // EX state updates. These happen only when EX completes.
+        zf       <= zf_n;
+        cf       <= cf_n;
+        dly_busy <= dly_busy_n;
+        dly_left <= dly_left_n;
+
+        if (trap_now) begin
+          trap        <= 1'b1;
+          trap_pc     <= idex_pc;
+          trap_word   <= idex_word;
+        end else if (stall) begin
+          exmem_wb_v  <= 1'b0;
+          exmem_out_v <= 1'b0;
+        end else if (taken) begin
+          idex_v <= 1'b0;
+          ifid_v <= 1'b0;
+          pc     <= target;
+        end else begin
+          exmem_wb_v   <= wb_v;
+          exmem_wb_reg <= wb_reg;
+          exmem_out_v  <= out_v;
+          exmem_out    <= op_c;
+          idex_v       <= ifid_v;
+          idex_pc      <= ifid_pc;
+          idex_word    <= ifid_word;
+          ifid_v       <= 1'b1;
+          ifid_pc      <= pc;
+          ifid_word    <= instruction_word;
+          pc           <= pc + 6'd1;
+        end
+      end else if (CASCADE_SYNC && !trap && idex_v && !illegal &&
+                   is_ctrl && sub == pe_pkg::CTL_DLY) begin
+        // DLY measures clock cycles while EX is held. Keep the zero countdown
+        // armed until common advancement so an early rank cannot restart it.
+        dly_busy <= 1'b1;
+        dly_left <= (dly_cur != 12'd0) ? dly_cur - 12'd1 : 12'd0;
       end
     end
   end

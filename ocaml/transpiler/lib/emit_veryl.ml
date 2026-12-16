@@ -111,6 +111,7 @@ type scope = {
   ranged_arrays : (string, int) Hashtbl.t;  (** Arrays whose direction may only change for element access. *)
   continuous_drivers : (string, unit) Hashtbl.t;
   continuous_bridges : (string, string) Hashtbl.t;
+  assignment_bridges : (int, string) Hashtbl.t;
   procedural_drivers : (string, unit) Hashtbl.t;
   connected_signals : (string, unit) Hashtbl.t;
   signal_types : (string, data_type option * dim list) Hashtbl.t;
@@ -467,9 +468,12 @@ let unpacked_text scope (dims : dim list) =
                match dim with
                | Count count -> expression scope count
                | Range (high, low) ->
-                   if low <> Number "0" || ascending high low then
-                     fail "only zero-based descending unpacked ranges are supported";
-                   packed_width scope dim)
+                   if low = Number "0" then packed_width scope dim
+                   else if high = Number "0" then
+                     (match minus_one_operand low with
+                     | Some count -> expression scope count
+                     | None -> "(" ^ expression scope low ^ " + 1)")
+                   else fail "only zero-based unpacked ranges are supported")
              dims)
       ^ "]"
 
@@ -736,10 +740,42 @@ and item_lines scope level (item : item) : string list =
   let pad = indentation level in
   match item with
   | Decl_item decl -> decl_lines scope level decl @ cdc_lines scope level decl.name
-  | Assign_item { comments; lhs; rhs; cdc; _ } ->
+  | Assign_item { id; comments; lhs; rhs; cdc } ->
       let local = scope_for_target scope lhs in
-      comment_lines level comments @ [ pad ^ "assign " ^ continuous_destination local lhs ^ " = "
-        ^ expression (crossing_scope local cdc) rhs ^ ";" ]
+      let destination = continuous_destination local lhs in
+      let source = expression (crossing_scope local cdc) rhs in
+      let assignment = match lhs with
+        | Name name when Hashtbl.mem local.procedural_drivers name
+            && not (Hashtbl.mem local.clocks name) -> (
+            match Hashtbl.find_opt local.signal_types name with
+            | Some ((None | Some { base = Logic | Implicit; _ }) as dtype, []) ->
+                (* Alternative generate branches can drive the same variable either
+                   procedurally or continuously. Keep the net in this branch: a
+                   module-wide bridge would add an active driver to the FF branch.
+                   Its destination type also preserves fill sizing and signedness. *)
+                let bridge = match Hashtbl.find_opt local.assignment_bridges id with
+                  | Some existing -> existing
+                  | None ->
+                      let rec fresh suffix =
+                        let candidate = Printf.sprintf "continuous_assign_%d%s"
+                          (Hashtbl.length local.assignment_bridges) suffix in
+                        if Hashtbl.mem local.symbols candidate then fresh (suffix ^ "_") else candidate
+                      in
+                      let bridge_name = fresh "" in
+                      Hashtbl.add local.assignment_bridges id bridge_name;
+                      Hashtbl.add local.symbols bridge_name (Hashtbl.find local.symbols name);
+                      bridge_name
+                in
+                [ pad ^ "let " ^ bridge ^ ": " ^ domain_prefix local name ^ "tri "
+                  ^ type_text local dtype ^ " = " ^ source ^ ";";
+                  pad ^ "assign " ^ destination ^ " = " ^ bridge ^ ";" ]
+            | Some (_, _ :: _) | Some (Some { base = Bit | Integer | Named _ | Enum _; _ }, []) | None ->
+                [ pad ^ "assign " ^ destination ^ " = " ^ source ^ ";" ])
+        | Name _ | Index _ | Part _ | Indexed _ | Concat _ | Number _ | String_lit _
+        | Unary _ | Binary _ | Conditional _ | Replicate _ | Cast _ | Call _ ->
+            [ pad ^ "assign " ^ destination ^ " = " ^ source ^ ";" ]
+      in
+      comment_lines level comments @ assignment
   | Always_ff_item { comments; clock; body; _ } ->
       let scope = { scope with active_domain = Hashtbl.find_opt scope.domains clock } in
       List.concat
@@ -1002,8 +1038,11 @@ let port_lines scope (port : port) =
   let type_name =
     if Hashtbl.mem scope.clocks port.pname then "clock" else data_type_text scope port.ptype
   in
+  let default = match port.default_value with
+    | None -> ""
+    | Some value -> " = " ^ expression scope value in
   comment_lines 1 port.port_comments
-  @ [ indentation 1 ^ rename port.pname ^ ": " ^ direction ^ " " ^ domain_prefix scope port.pname ^ type_name ^ "," ]
+  @ [ indentation 1 ^ rename port.pname ^ ": " ^ direction ^ " " ^ domain_prefix scope port.pname ^ type_name ^ default ^ "," ]
 
 (* The items keep their order, since a constant may use a typedef of the body. Each cast alias is
    printed just before the first item that uses it, so Veryl and SystemVerilog see every name after its
@@ -1022,6 +1061,7 @@ let module_lines project (m : module_def) : string list =
       domains = Hashtbl.find project.module_domains m.mname;
       casts = Hashtbl.create 8; ranged_arrays = Hashtbl.create 8;
       continuous_drivers = Hashtbl.create 8; continuous_bridges = Hashtbl.create 8;
+      assignment_bridges = Hashtbl.create 8;
       procedural_drivers = Hashtbl.create 8; connected_signals = Hashtbl.create 8;
       signal_types = Hashtbl.create 16; shared_resets = Hashtbl.create 4; cdc_bridges = Hashtbl.create 4;
       active_domain = None; replacements = [] }
@@ -1084,6 +1124,7 @@ let package_lines project (p : package_def) : string list =
       domains = Hashtbl.create 1;
       casts = Hashtbl.create 8; ranged_arrays = Hashtbl.create 8;
       continuous_drivers = Hashtbl.create 8; continuous_bridges = Hashtbl.create 8;
+      assignment_bridges = Hashtbl.create 8;
       procedural_drivers = Hashtbl.create 8; connected_signals = Hashtbl.create 8;
       signal_types = Hashtbl.create 1; shared_resets = Hashtbl.create 1; cdc_bridges = Hashtbl.create 1;
       active_domain = None; replacements = [] }
@@ -1188,7 +1229,7 @@ let project (units : unit_def list) : project =
             { project = projected; symbols; clocks = Hashtbl.create 1; domains = Hashtbl.create 1;
               casts = Hashtbl.create 1;
               ranged_arrays = Hashtbl.create 1; continuous_drivers = Hashtbl.create 1;
-                            continuous_bridges = Hashtbl.create 1;
+              continuous_bridges = Hashtbl.create 1; assignment_bridges = Hashtbl.create 1;
               procedural_drivers = Hashtbl.create 1; connected_signals = Hashtbl.create 1;
               signal_types = Hashtbl.create 1; shared_resets = Hashtbl.create 1; cdc_bridges = Hashtbl.create 1;
               active_domain = None; replacements = [] }

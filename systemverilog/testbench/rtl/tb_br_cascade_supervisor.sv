@@ -9,6 +9,8 @@ module tb_br_cascade_supervisor #(
   logic [BRICKS-1:0] brick_trap;
   logic [BRICKS*6-1:0] brick_trap_pc;
   logic [BRICKS*16-1:0] brick_trap_word;
+  logic [BRICKS-1:0] brick_ready;
+  wire cascade_advance;
   wire brick_rst_n;
   wire fault;
   wire fault_desync;
@@ -25,6 +27,7 @@ module tb_br_cascade_supervisor #(
   br_cascade_supervisor #(.BRICKS(BRICKS)) dut (
 `endif
       .clk, .rst_n, .brick_pc, .brick_trap, .brick_trap_pc, .brick_trap_word,
+      .brick_ready, .cascade_advance,
       .brick_rst_n, .fault, .fault_desync, .fault_trap, .fault_pc,
       .fault_trap_pc, .fault_trap_word
   );
@@ -57,7 +60,16 @@ module tb_br_cascade_supervisor #(
     brick_trap = '0;
     brick_trap_pc = '0;
     brick_trap_word = '0;
+    brick_ready = '1;
     reset();
+    for (int mask = 0; mask < (1 << BRICKS); mask++) begin
+      @(negedge clk);
+      brick_ready = BRICKS'(mask);
+      tick();
+      if (cascade_advance !== (&brick_ready) || fault !== 1'b0 || brick_rst_n !== 1'b1)
+        $fatal(1, "FAIL: only unanimous readiness may advance; a stall is not a fault");
+    end
+    brick_ready = '1;
     for (int cycle = 0; cycle < 64; cycle++) begin
       @(negedge clk);
       for (int rank = 0; rank < BRICKS; rank++) brick_pc[rank*6+:6] = 6'(cycle);
@@ -73,6 +85,9 @@ module tb_br_cascade_supervisor #(
       brick_trap[rank] = 1'b1;
       brick_trap_pc[rank*6+:6] = 6'd17;
       brick_trap_word[rank*16+:16] = 16'hF080;
+      #1;
+      if (cascade_advance !== 1'b0 || brick_rst_n !== 1'b0)
+        $fatal(1, "FAIL: pending trap must veto advancement before the next edge");
       tick();
       if (fault !== 1'b1 || fault_desync !== 1'b0 || fault_trap !== brick_trap ||
           fault_pc !== brick_pc || fault_trap_pc !== brick_trap_pc ||
