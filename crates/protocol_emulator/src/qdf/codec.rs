@@ -219,11 +219,11 @@ impl Quaternion {
 /// A validated replacement of one positional book level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BookLevel {
-    instrument_id: u16,
-    time_offset: u32,
-    last: bool,
-    level: u8,
-    quaternion: Quaternion,
+    pub(super) instrument_id: u16,
+    pub(super) time_offset: u32,
+    pub(super) last: bool,
+    pub(super) level: u8,
+    pub(super) quaternion: Quaternion,
 }
 
 impl BookLevel {
@@ -386,6 +386,31 @@ pub struct Packet {
 }
 
 impl Packet {
+    // The publisher drains complete messages only. Even minimum-size messages hit the
+    // byte bound before MsgCount can overflow; every message fits an empty packet.
+    pub(super) fn take_messages(
+        header: Header,
+        pending: &mut std::collections::VecDeque<Message>,
+    ) -> Self {
+        let mut packet = Self {
+            header,
+            messages: Vec::new(),
+            count: 0,
+            length: 18,
+        };
+        while let Some(message) = pending.pop_front() {
+            let length = u16::from(message.encoded_len());
+            if usize::from(packet.length + length) > MAX_PACKET_LEN {
+                pending.push_front(message);
+                break;
+            }
+            packet.length += length;
+            packet.count += 1;
+            packet.messages.push(message);
+        }
+        packet
+    }
+
     /// Constructs a bounded packet. An empty message list is a heartbeat.
     ///
     /// # Errors

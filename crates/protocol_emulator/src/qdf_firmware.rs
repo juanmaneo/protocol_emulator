@@ -118,6 +118,26 @@ impl QdfTxChunk {
     pub const fn words(&self) -> &[u32; 4] {
         &self.words
     }
+
+    /// Encodes the eight physical halfword writes for the existing TT serial SRAM host.
+    /// Each u32 contains exactly 23 command bits `{write=1, address[5:0], data[15:0]}`;
+    /// shift bits 22 down to 0, MSB first, with SELECT asserted. Physical cells 0..=7
+    /// are written in order, low half before high half of each CPU word.
+    ///
+    /// This is not a new memory interface or packet buffer. Enable the TT host first,
+    /// poll CPU word 4 (physical cells 8 and 9) for READY with request input 7 low,
+    /// then send all eight commands. For each command, wait for DONE with STEP low,
+    /// sample the 16-bit echo before each response STEP, and deselect for a clock
+    /// before the next command. Only then raise request and wait for ACCEPTED.
+    /// Neither a CPU word nor this batch is atomic without the mailbox handshake.
+    pub fn host_write_commands(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
+        (0_u8..8).map(|address| {
+            let bytes = self.words[usize::from(address / 2)].to_le_bytes();
+            let offset = usize::from(address % 2) * 2;
+            let halfword = u16::from_le_bytes([bytes[offset], bytes[offset + 1]]);
+            (1 << 22) | (u32::from(address) << 16) | u32::from(halfword)
+        })
+    }
 }
 
 /// Assembles the reusable 43-instruction transmitter through the public assembler.

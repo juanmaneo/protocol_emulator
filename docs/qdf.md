@@ -1,6 +1,6 @@
 # QDF/1: implemented examples and host models
 
-The [QDF/1 draft specification](quaternion_depth_feed_spec.md) defines the wire format. The examples below bit-bang the existing 32-bit Brick: **DATA = output 0, SCK = output 1, CS = output 2**, with outputs 3–7 low. They require no CPU, [ISA](isa.md), or [nested U-shaped topology](architecture.md#u-shaped-placement) change. The [Tiny Tapeout serial SRAM host](info.md#serial-sram-host-port) provides a real pin-accessible preload and live-refill path, verified through the production TT top and synchronous SRAM model. These are host-fed packet replay/serialization examples, not an autonomous market-data publisher or hardware receiver.
+The [QDF/1 draft specification](quaternion_depth_feed_spec.md) defines the wire format. The examples below bit-bang the existing 32-bit Brick: **DATA = output 0, SCK = output 1, CS = output 2**, with outputs 3–7 low. They require no CPU, [ISA](isa.md), or [nested U-shaped topology](architecture.md#u-shaped-placement) change. The [Tiny Tapeout serial SRAM host](info.md#serial-sram-host-port) provides a real pin-accessible preload and live-refill path, verified through the production TT top and synchronous SRAM model. The existing assembly examples remain host-fed serializers, not autonomous on-chip publishers or hardware receivers. The public Rust `Publisher` described below now provides host-side monotonic heartbeat/refresh scheduling and full-depth multi-instrument storage; it uses the unchanged serializer/refill contract.
 
 ## Preloaded, one-shot examples
 
@@ -51,7 +51,7 @@ cargo run --quiet -p protocol_emulator --example qdf_runner -- --assemble
 
 Explicitly initialize status word 4 to BUSY (`0`, physical cells 8 and 9) and input pin 7 low; **hardware SRAM is not cleared by reset**. Wait for READY, fill words 0–3, raise input 7, and hold the words unchanged until ACCEPTED. Lower input 7 and wait for READY before refilling. The CPU sets BUSY while consuming a submission. Never interleave or reorder chunks. Only the final chunk releases CS; abandoning an incomplete packet requires reset. Input 7 is a **local producer handshake**, not an extra QDF receiver signal. A 512-byte packet needs 57 submissions.
 
-[`QdfTxPacket::new`](../crates/protocol_emulator/src/qdf_firmware.rs) checks only size, PacketLen, and CRC; it intentionally permits malformed message content for serializer tests. It is not a substitute for the runners' strict `Packet::decode` validation. Packet construction, CRC, and byte transformation remain host responsibilities.
+[`QdfTxPacket::new`](../crates/protocol_emulator/src/qdf_firmware.rs) checks only size, PacketLen, and CRC; it intentionally permits malformed message content for serializer tests. It is not a substitute for the runners' strict `Packet::decode` validation. Packet construction, CRC, and byte transformation remain host responsibilities. `QdfTxChunk::host_write_commands()` additionally encodes the eight existing TT serial-host writes as 23-bit integers: `{1, physical_addr[5:0], halfword[15:0]}`, in physical-cell order 0..7, low half before high half. Shift each command MSB first, wait for DONE, consume its 16 response bits and deselect for a clock before sending the next. This prepares real port commands; it does not drive board pins or make the batch atomic.
 
 ## Raw `.mem` versus serializer SRAM
 
@@ -65,9 +65,47 @@ The preloaded programs use four-word batches at fixed `LD` addresses, with trail
 
 The [physical-layer rule](quaternion_depth_feed_spec.md#2-physical-layer) requires at least 500 ns for each SCK phase and CS setup, hold, and interpacket idle. At 96 MHz this is 48 clocks; `DLY 49` occupies 50 clocks. Actual Brick RTL traces have **52-clock SCK high phases and a minimum 59-clock low phase**: about 541.7 ns and 614.6 ns. The preloaded RTL runs have 139-clock CS setup, 64-clock hold, and 52-clock initial idle. Their table durations include setup, bit transfer, dispatch/load overhead, and hold while CS is low.
 
-SRAM accesses and dispatch stretch low phases; streaming host pauses can stretch them arbitrarily. **There is no fixed 1 MHz rate, maximum packet duration, or throughput/deadline guarantee.** The 4.096 ms for 512 bytes at exactly 1 MHz is only a bit-transfer budget, not an implementation upper bound. Neither runner implements the [one-second heartbeat or five-second refresh scheduler](quaternion_depth_feed_spec.md#8-publisher-rules). The vectors' one-second timestamp increments do not cause wall-clock waits.
+SRAM accesses and dispatch stretch low phases; streaming host pauses can stretch them arbitrarily. **There is no fixed 1 MHz rate, maximum packet duration, or throughput/deadline guarantee.** The 4.096 ms for 512 bytes at exactly 1 MHz is only a bit-transfer budget, not an implementation upper bound. Neither replay runner implements the [one-second heartbeat or five-second refresh scheduler](quaternion_depth_feed_spec.md#8-publisher-rules). Use the host `Publisher` below for scheduling; the replay vectors' one-second timestamp increments do not cause wall-clock waits.
 
 Rust Brick and RTL memory latency differ; do not equate their exact cycle counts. The numbers above are RTL simulation at an **assumed** 96 MHz, not evidence of board operation or [physical timing closure](STATUS.md#physical). Reset drives the output bus to zero; captures arm after firmware first establishes CS-high idle.
+
+## Host publisher and monotonic scheduling
+
+[`Publisher`](../crates/protocol_emulator/src/qdf/publisher.rs) is a public **HOST software** API, not a program running in Brick IMEM. One instance owns one channel, its wrapping `u32` sequence, all registered instrument definitions and ten-level books, and a pending refresh snapshot. Separate instances have independent channel deadlines and sequences. No CPU/ISA/RTL/SRAM changes are required.
+
+- Construct with `Publisher::new(channel, first_sequence, monotonic_now)`. Use elapsed `Duration` from a single `std::time::Instant` epoch for every call, not UTC. Construction starts the idle interval.
+- `set_book(definition, [Quaternion; 10])` atomically inserts or replaces a complete book. Non-empty bid prices must decrease and ask prices increase, including across empty positions. Invalid ordering changes nothing. Identical updates are no-ops; changed definitions or levels become immediately due.
+- Call `poll(monotonic_now, utc_nanoseconds_since_midnight)` at `next_deadline()`. `poll` autonomously chooses traffic: dirty or five-second-due instruments first, otherwise a zero-message heartbeat after one idle second. UTC can roll back at midnight without moving deadlines. Regressing monotonic time returns a typed error without consuming sequence, queued messages, or deadlines.
+- Drain `Some(packet)` results **in order**, sending each before polling for the next. An idle call returns `None` and consumes no sequence. A returned packet is committed: retain/retry that exact packet on backpressure, rather than dropping it or allocating an unbounded transmit queue. There is no transport acknowledgement or retransmission in QDF itself.
+- Each refresh emits `I`, `C`, then the non-empty levels in positional order, with only the last `L` marked. An empty book emits a zero `L0(last)` after `I,C`. Messages never split across packets; complete events may span packets. Every packet is at most 512 bytes, with exact MsgCount/PacketLen, canonical varints, wrapping `+1`, and CCITT-FALSE CRC through the existing codec.
+- The five-second interval starts when the packet containing that instrument's `I` is returned, **not** when its final `L` is returned or when the refresh is queued. A later continuation cannot postpone the next `I`. Updates while a refresh is draining do not mutate that captured event: the new book follows in a separate `I,C,L...` event. Each instrument keeps its own deadline; other instruments' traffic cannot postpone it.
+- The API owns deadline decisions but **does not spawn a thread**. The production event loop sleeps for `next_deadline().saturating_sub(epoch.elapsed())`, calls `poll(epoch.elapsed(), utc_ns)`, and services the serializer. A real `Instant`/sleep integration test runs this loop through a periodic refresh without caller-generated heartbeat/refresh messages. The deterministic tests use the same public API, not a clock injection hook.
+- Late service coalesces to one current refresh/heartbeat, never replays a backlog of obsolete timer ticks. A pending snapshot is always completed before the next refresh, even if a transport stall has already made the next `I` overdue; drain it and then emit one current refresh immediately, without resetting the deadline at the old final `L`. Scheduler and transport latency, host pauses, too many instruments for available throughput, or a stalled refill can unavoidably miss real wire deadlines. Packet timestamps describe host packet generation; this does not establish board-level delivery deadlines. At `Duration::MAX`, deadline arithmetic saturates safely; a saturated deadline cannot represent further time progress.
+
+### Scheduler / serializer / receiver proof
+
+[`qdf_publisher` public integration tests](../crates/protocol_emulator/tests/qdf_publisher.rs) retain two complete ten-level books on the host, with large five-byte varints and distinct quantities. Their first refresh packs into **exactly 512 + 48 bytes**; a heartbeat is **18 bytes**; the five-second refresh repeats **512 + 48 bytes**. Sequence starts at `u32::MAX` and wraps to zero. CRC is checked with an independent bit-wise implementation before transmission.
+
+A delayed-drain regression emits both full books' `I` messages in the 512-byte packet at t=0 and the continuation at t=2, then requires both next `I` messages at t=5 (not t=7). A third instrument, queued initially but whose `I` is emitted at t=2, is due at t=7. Regressing time changes neither anchor; dirty replacements still follow the captured event. A separate long-stall case completes the old tail at t=20, retains the overdue t=5 deadline, and emits one current refresh rather than historical timer bursts.
+
+Each packet goes through `QdfTxPacket` and its real nine-byte mailbox chunks, the unchanged assembled transmitter, the Rust Brick's SRAM/CPU cycle model, `WireCapture`, and `BookReceiver`. The 512-byte packet needs **57 submissions**. Tests decode the physical host-write commands back into halfwords, reconstruct the four mailbox words, and check the captured packet against every original byte. SRAM words 5..31 remain sentinels: no packet or book has been hidden in extra model SRAM. The receiver publishes the exact two ten-level snapshots; packet loss, bad CRC, pending-event isolation, and refresh recovery remain transactional.
+
+This is a **Rust host/model proof**, not a pin-driven RTL or board test of the new scheduler. The existing pin-only TT bench separately covers the same fixed serializer/host contract. No new scheduler-specific RTL/physical signoff is claimed.
+
+Workstream verification used one Cargo job and a 2 GiB process address-space limit. GNU BFD was used for host linking because LLD's virtual address reservation exceeded that limit. `cargo check -p protocol_emulator`, focused QDF `cargo clippy --lib --test ... -- -D warnings`, and formatting checks for the changed Rust files passed. All **54 QDF tests passed**, including the pre-existing optional preloaded RTL test (`--include-ignored`); none were skipped in the final run. The subsequent combined workspace gate also passes; see [verification](verification.md#rust-model) for its scope and evidence.
+
+The fresh unfiltered LLVM JSON report is `target/qdf-workstream/coverage-i-anchor.json`, and the strict QDF scope audit is `target/qdf-workstream/coverage-i-anchor-proof.txt`. Every executable QDF source (`codec`, `publisher`, `receiver`, `wire`, and `qdf_firmware`) is present: **701/701 lines, 711/711 regions, 72/72 functions**. The `qdf.rs` facade contains only module declarations/re-exports. No coverage exclusions, production test hooks, or lowered thresholds were introduced. The report also contains unrelated crate sources; their coverage is not claimed by this QDF-only test run.
+
+To regenerate the unfiltered report without deleting prior artifacts (the optional RTL test requires `iverilog`/`vvp`):
+
+```sh
+CARGO_BUILD_JOBS=1 cargo llvm-cov --locked --no-clean -p protocol_emulator \
+  --test qdf_publisher --test qdf_codec --test qdf_receiver \
+  --test qdf_firmware --test qdf_preloaded \
+  --json --output-path target/qdf-coverage.json -- --include-ignored --test-threads=1
+```
+
+Audit all `src/qdf/*.rs` files plus `src/qdf_firmware.rs` in the JSON `data[].files[]`: require each file to be present and `summary.{lines,regions,functions}.covered == count`, with no filename exclusions. The totals above describe this implementation revision; regenerate them after edits.
 
 ## Host codec and receiver semantics
 
@@ -133,7 +171,7 @@ Both resets retain committed SRAM contents; neither undoes an accepted halfword 
 
 ### Storage and physical-build limits
 
-The real SRAM is **128 B** (32 CPU words), not the ISA's full encoded address range. A complete 512-byte packet cannot reside there. One uncompressed ten-level quaternion book already needs 160 B before definitions/metadata; separate published and pending copies need 320 B. Autonomous many-instrument publishing or transactional receiving therefore needs more/external memory or a reduced/compressed scope, plus scheduling and processing work. The sample solution leaves that state on the host; it does not require changing the CPU, ISA, or nested topology to replay these vectors.
+The real SRAM is **128 B** (32 CPU words), not the ISA's full encoded address range. A complete 512-byte packet cannot reside there. One uncompressed ten-level quaternion book already needs 160 B before definitions/metadata; separate published and pending copies need 320 B. Autonomous **on-chip** many-instrument publishing or transactional receiving therefore still needs more/external memory or a reduced/compressed scope, plus scheduling and processing hardware/firmware. The implemented Rust publisher and receiver keep that state on the **HOST**; they do not enlarge CPU SRAM or change the CPU, ISA, or nested topology.
 
 The new host RTL is functionally verified, **not physically signed off**. Root `info.yaml` points
 to the canonical `tiny_tapeout/info.yaml`, now fixed to list the 17 current one-brick dependencies,
@@ -150,6 +188,18 @@ manifest-driven RTL elaboration prove implemented placement/power connectivity, 
 area or timing closure. The host-enabled RTL is a new revision, not physically qualified by
 earlier accepted-stage results or diagnostics. See [build limits](info.md#build-and-verification-limits).
 
+### External storage contract and remaining board requirements
+
+Inspection of the actual production path (`tt_um_protocol_emulator.sv` → `br_brick.sv` → `br_efpga_client.sv` / `br_sram_arbiter` → `br_sram_macro`) confirms that “external” means an **external producer accessing the same internal 64 × 16 SRAM**, not external packet RAM, a DMA ring, or an on-chip 512-byte FIFO. The serial client has a 23-bit command and 16-bit response shift register; these do not add addressable book/packet storage. There is no implemented external DRAM/SRAM/flash controller for QDF state. The concrete adapter added here is `host_write_commands`, for the already implemented 23-bit port—not an invented new buffer interface.
+
+A board implementation still needs:
+
+1. An external host/MCU/FPGA with its own RAM for books, pending refreshes and the retained current packet (at least 512 packet bytes plus 160 bytes per ten-level quaternion book, **before** metadata, allocator/queue overhead and receiver snapshots). The current software allocations are host allocations, never ASIC storage.
+2. A real synchronous pin driver for host enable/disable turnaround, SELECT/STEP/MOSI, DONE/MISO response sampling, and independent `ui[7]` request. It must use the common clock or provide a separately engineered CDC solution; arbitrary asynchronous SPI is not the current contract. Serial status polling uses physical cells 8/9 for CPU word 4. Write echoes, ownership, bounded timeouts and abort/reinitialization must be handled. `host_write_commands` only supplies the eight write payloads.
+3. IMEM loading/padding and explicit mailbox-status initialization; reset retains hardware SRAM. Keep competing SRAM writers away from the mailbox. Respect request-low → READY → all eight halfword writes → request-high → ACCEPTED; do not raise load during live refill. An abandoned partial packet needs CPU restart and receiver resynchronization.
+4. A real monotonic scheduler and UTC source, a measured sustainable refill rate for the chosen instrument count, and a policy for stalls/deadline violations. Neither a 500 ns minimum phase nor functional simulation proves one-/five-second delivery deadlines.
+5. Board clock/voltage compatibility, the three QDF output signals and shared ground, measured mode-0 timing, and physical implementation signoff (placement, power, DRC/LVS, area and timing). No board run, new external-memory controller, or new physical closure is delivered by this host-only workstream.
+
 ### Verification entry points
 
 ```sh
@@ -162,7 +212,7 @@ sh tiny_tapeout/test/run_qdf.sh
 cargo xtask sv-check
 
 # Separate host/model/codec/receiver checks:
-cargo test -p protocol_emulator --test qdf_preloaded --test qdf_firmware --test qdf_codec --test qdf_receiver
+CARGO_BUILD_JOBS=1 cargo test -p protocol_emulator --test qdf_publisher --test qdf_preloaded --test qdf_firmware --test qdf_codec --test qdf_receiver -- --test-threads=1
 
 # Older full-Brick harness, NOT evidence of a pin-accessible hardware preload:
 cargo test -p protocol_emulator --test qdf_preloaded rtl_preloaded -- --ignored --nocapture
@@ -203,5 +253,5 @@ bytes, CRCs, semantic values and wire edges. Their optional full-Brick harness *
 startup SRAM data hierarchically and retains artifacts under `target/qdf_preloaded/rtl/`; that
 harness is unchanged and is not the basis for the hardware-host claim above. The Rust runners
 still use model memory setters. [Streaming model tests](../crates/protocol_emulator/tests/qdf_firmware.rs)
-and host codec/receiver tests remain distinct from pin-level RTL and do not establish autonomous
+and host publisher/codec/receiver tests remain distinct from pin-level RTL and do not establish autonomous
 hardware operation.

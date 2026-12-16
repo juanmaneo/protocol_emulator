@@ -1,6 +1,6 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! QDF/1 packet codec, transactional depth-book receiver, and mode-0 wire capture.
+//! QDF/1 host publisher, packet codec, transactional receiver, and mode-0 wire capture.
 //!
 //! This is a host-side model of `docs/quaternion_depth_feed_spec.md`, independent
 //! of instruction-set firmware. [`Packet::decode`] is strict; [`BookReceiver`]
@@ -42,6 +42,7 @@
 //! This module does not model firmware timing, analog signals, or hardware RX.
 
 mod codec;
+mod publisher;
 mod receiver;
 mod wire;
 
@@ -49,6 +50,7 @@ pub use codec::{
     BookLevel, CodecError, Header, InstrumentDefinition, LevelError, MAX_PACKET_LEN,
     MIN_PACKET_LEN, Message, Packet, Quaternion, UnknownMessage, crc16_ccitt_false,
 };
+pub use publisher::{HEARTBEAT_INTERVAL, Publisher, PublisherError, REFRESH_INTERVAL};
 pub use receiver::{
     Book, BookEvent, BookKey, BookReceiver, BookSnapshot, BookStatus, LevelRejection,
     ReceiveReport, SequenceGap,
