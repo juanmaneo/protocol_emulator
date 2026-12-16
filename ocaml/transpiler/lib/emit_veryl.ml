@@ -97,6 +97,8 @@ type alias = {
 type project = {
   modules : (string, module_def) Hashtbl.t;  (** Authored port directions; any other module is external. *)
   module_clocks : (string, (string, unit) Hashtbl.t) Hashtbl.t;  (** Per module, the names that are clocks. *)
+  module_domains : (string, (string, string) Hashtbl.t) Hashtbl.t;
+
   packages : (string, (string, symbol) Hashtbl.t) Hashtbl.t;  (** Per package, its names. *)
 }
 
@@ -104,12 +106,18 @@ type scope = {
   project : project;
   symbols : (string, symbol) Hashtbl.t;  (** The names of the unit being printed. *)
   clocks : (string, unit) Hashtbl.t;  (** Names of this module that are typed as clocks. *)
+  domains : (string, string) Hashtbl.t;  (** Proven independent domains; empty for single-clock units. *)
   casts : (string, alias) Hashtbl.t;  (** Cast alias to the width and sign it stands for. *)
   ranged_arrays : (string, int) Hashtbl.t;  (** Arrays whose direction may only change for element access. *)
   continuous_drivers : (string, unit) Hashtbl.t;
   continuous_bridges : (string, string) Hashtbl.t;
   procedural_drivers : (string, unit) Hashtbl.t;
   connected_signals : (string, unit) Hashtbl.t;
+  signal_types : (string, data_type option * dim list) Hashtbl.t;
+  shared_resets : (string, unit) Hashtbl.t;
+  cdc_bridges : (string * string, string) Hashtbl.t;
+  active_domain : string option;
+  replacements : (string * string) list;
 }
 
 type context =
@@ -155,7 +163,22 @@ let resolve scope name : symbol option =
 
 (* Veryl does not import enum members, so a member is written with its enum: Enum::MEMBER, or
    pkg::Enum::MEMBER when the member is in a package. *)
+let cdc_bridge scope source domain =
+  match Hashtbl.find_opt scope.cdc_bridges (source, domain) with
+  | Some name -> name
+  | None ->
+      let rec fresh candidate =
+        if Hashtbl.mem scope.symbols candidate then fresh (candidate ^ "_") else candidate in
+      let name = fresh ("cdc_" ^ rename source ^ "_" ^ domain) in
+      Hashtbl.add scope.symbols name (Hashtbl.find scope.symbols source);
+      Hashtbl.add scope.cdc_bridges (source, domain) name;
+      name
+
 let name_text scope name =
+  match List.assoc_opt name scope.replacements, scope.active_domain with
+  | Some replacement, _ -> replacement
+  | None, Some domain when Hashtbl.mem scope.shared_resets name -> cdc_bridge scope name domain
+  | None, (None | Some _) ->
   match resolve scope name with
   | Some (Known { enum_of = Some enum; _ }) -> (
       match split_qualified name with
@@ -423,9 +446,15 @@ let continuous_destination scope lhs =
   ignore (expression scope lhs);
   expression scope (redirect lhs)
 
+let domain_prefix scope name =
+  match Hashtbl.find_opt scope.domains name with
+  | None -> ""
+  | Some domain -> "'" ^ domain ^ " "
+
 let decl_type scope (decl : decl) =
-  if Hashtbl.mem scope.clocks decl.name then "clock"
-  else continuous_type scope decl.name decl.dtype
+  domain_prefix scope decl.name
+  ^ (if Hashtbl.mem scope.clocks decl.name then "clock"
+     else continuous_type scope decl.name decl.dtype)
 
 let unpacked_text scope (dims : dim list) =
   match dims with
@@ -531,17 +560,58 @@ let initial_fatal_call (arguments : expr list) : string =
       "initial $fatal(" ^ severity_text ^ ", " ^ message_text ^ ");"
   | [] | [ _ ] | _ :: _ :: _ :: _ -> invalid ()
 
+let scope_for_names scope names =
+  let domains = List.filter_map (Hashtbl.find_opt scope.domains) names |> List.sort_uniq String.compare in
+  match domains with
+  | [] -> scope
+  | [domain] -> { scope with active_domain = Some domain }
+  | _ -> fail "an expression combines distinct clock domains without explicit CDC intent"
+
+let scope_for_target scope lhs = scope_for_names scope (Veryl_domains.references lhs)
+
+let crossing_scope scope = function
+  | None -> scope
+  | Some intent ->
+      let domain = Hashtbl.find scope.domains intent.to_clock in
+      { scope with active_domain = Some domain;
+        replacements = List.map (fun source -> source, cdc_bridge scope source domain) intent.signals }
+
+let rec statement_targets = function
+  | Assign { lhs; _ } -> Veryl_domains.references lhs
+  | If (_, yes, no) -> List.concat_map statement_targets (yes @ no)
+  | Case (_, arms) -> List.concat_map (fun (_, body) -> List.concat_map statement_targets body) arms
+  | Block { body; _ } | For { body; _ } -> List.concat_map statement_targets body
+  | System_stmt _ | Null_stmt | Comment_stmt _ -> []
+
+let cdc_lines scope level source =
+  Hashtbl.fold (fun (signal, domain) bridge entries ->
+    if signal = source then (domain, bridge) :: entries else entries) scope.cdc_bridges []
+  |> List.sort compare
+  |> List.concat_map (fun (domain, bridge) ->
+    let dtype, unpacked = Hashtbl.find scope.signal_types source in
+    if unpacked <> [] then fail "CDC crossing of unpacked array %s is not supported" source;
+    (* Veryl requires tri even on a let to emit a continuous identity net rather
+       than an always_comb copy, which can race reset at a sampling edge. *)
+    [ indentation level ^ "unsafe (cdc) {";
+      indentation (level + 1) ^ "let " ^ bridge ^ ": '" ^ domain ^ " tri " ^ type_text scope dtype
+        ^ " = " ^ rename source ^ ";";
+      indentation level ^ "}" ])
+
 let rec stmt_lines scope context level (s : stmt) : string list =
   let pad = indentation level in
   match s with
   | Comment_stmt comments -> comment_lines level comments
-  | Assign { lhs; rhs; nonblocking } ->
+  | Assign { lhs; rhs; nonblocking; cdc } ->
       (match (context, nonblocking) with
       | Sequential, true | Combinational, false -> ()
       | Sequential, false -> fail "a blocking assignment inside always_ff"
       | Combinational, true -> fail "a nonblocking assignment inside always_comb");
-      [ pad ^ expression scope lhs ^ " = " ^ expression scope rhs ^ ";" ]
+      let local = scope_for_target scope lhs in
+      [ pad ^ expression local lhs ^ " = " ^ expression (crossing_scope local cdc) rhs ^ ";" ]
   | If (condition, then_body, else_body) ->
+      if scope.active_domain = None && List.exists (Hashtbl.mem scope.shared_resets)
+          (Veryl_domains.references condition) then
+        fail "shared reset predicate requires a unique process clock domain";
       let branches = if_branches (condition, then_body, else_body) in
       List.concat
         (List.mapi
@@ -593,6 +663,7 @@ and else_branches (body : stmt list) =
   | _ :: _ -> [ (None, body) ]
 
 and decl_lines scope level (decl : decl) : string list =
+  let scope = scope_for_target scope (Name decl.name) in
   let pad = indentation level in
   let comments = comment_lines level decl.comments in
   let name = rename decl.name in
@@ -618,7 +689,7 @@ and decl_lines scope level (decl : decl) : string list =
           | Some bridge ->
               comments
               @ [ pad ^ "var " ^ name ^ ": " ^ wire_type ^ ";";
-                  pad ^ "let " ^ bridge ^ ": tri " ^ type_text scope decl.dtype
+                  pad ^ "let " ^ bridge ^ ": " ^ domain_prefix scope decl.name ^ "tri " ^ type_text scope decl.dtype
                   ^ unpacked_text scope decl.unpacked ^ " = " ^ expression scope init ^ ";";
                   pad ^ "assign " ^ name ^ " = " ^ bridge ^ ";" ]))
   | Param | Local_param -> (
@@ -636,7 +707,7 @@ and variable_lines scope level (decl : decl) =
   | None -> [ declaration ]
   | Some bridge ->
       [ declaration;
-        pad ^ "var " ^ bridge ^ ": tri " ^ type_text scope decl.dtype ^ unpacked_text scope decl.unpacked ^ ";";
+        pad ^ "var " ^ bridge ^ ": " ^ domain_prefix scope decl.name ^ "tri " ^ type_text scope decl.dtype ^ unpacked_text scope decl.unpacked ^ ";";
         pad ^ "assign " ^ rename decl.name ^ " = " ^ bridge ^ ";" ]
 
 and typedef_lines scope level (decl : decl) =
@@ -664,10 +735,13 @@ and typedef_lines scope level (decl : decl) =
 and item_lines scope level (item : item) : string list =
   let pad = indentation level in
   match item with
-  | Decl_item decl -> decl_lines scope level decl
-  | Assign_item { comments; lhs; rhs; _ } ->
-      comment_lines level comments @ [ pad ^ "assign " ^ continuous_destination scope lhs ^ " = " ^ expression scope rhs ^ ";" ]
+  | Decl_item decl -> decl_lines scope level decl @ cdc_lines scope level decl.name
+  | Assign_item { comments; lhs; rhs; cdc; _ } ->
+      let local = scope_for_target scope lhs in
+      comment_lines level comments @ [ pad ^ "assign " ^ continuous_destination local lhs ^ " = "
+        ^ expression (crossing_scope local cdc) rhs ^ ";" ]
   | Always_ff_item { comments; clock; body; _ } ->
+      let scope = { scope with active_domain = Hashtbl.find_opt scope.domains clock } in
       List.concat
         [
           comment_lines level comments;
@@ -676,6 +750,9 @@ and item_lines scope level (item : item) : string list =
           [ pad ^ "}" ];
         ]
   | Always_comb_item { comments; body; _ } ->
+      let domains = List.concat_map statement_targets body
+        |> List.filter_map (Hashtbl.find_opt scope.domains) |> List.sort_uniq String.compare in
+      let scope = match domains with [domain] -> { scope with active_domain = Some domain } | [] | _ :: _ -> scope in
       List.concat
         [
           comment_lines level comments;
@@ -713,10 +790,25 @@ and item_lines scope level (item : item) : string list =
               List.exists (fun (child_port : port) ->
                 child_port.pname = port && child_port.direction = Output) child.mports
         in
+        let local = match Hashtbl.find_opt scope.project.modules module_name with
+          | None -> scope
+          | Some _ ->
+              let domains = Hashtbl.find scope.project.module_domains module_name in
+              let target = Hashtbl.find_opt domains port in
+              let names = List.concat_map (fun (formal, actual) ->
+                if Hashtbl.find_opt domains formal = target then
+                  Option.fold ~none:[] ~some:Veryl_domains.references actual else []) connections in
+              { (scope_for_names scope names) with replacements = [] } in
         rename port ^ ": " ^ (match value with
           | None -> "_"
           | Some connection ->
-              if output then continuous_destination scope connection else expression scope connection)
+              if output then continuous_destination local connection
+              else match plain_name connection, local.active_domain with
+              | Some name, Some _ when Hashtbl.mem scope.shared_resets name ->
+                  (* This unsigned scalar identity keeps X/Z and prevents Icarus
+                     collapsing a tri reset net into a child's variable input. *)
+                  expression local (Cast (Cast_unsigned, connection))
+              | _ -> expression local connection)
       in
       comment_lines level comments
       @ [
@@ -821,6 +913,7 @@ let decl_symbol scope (decl : decl) : symbol =
   | (Param | Local_param | Wire | Var | Typedef), dtype -> symbol_of_type scope dtype dims
 
 let collect_decl scope (decl : decl) =
+  Hashtbl.replace scope.signal_types decl.name (decl.dtype, decl.unpacked);
   add_symbol scope.symbols decl.name (decl_symbol scope decl);
   if decl.kind = Wire && decl.init <> None then Hashtbl.replace scope.continuous_drivers decl.name ();
   if List.exists (function Range _ -> true | Count _ -> false) decl.unpacked then
@@ -837,6 +930,8 @@ let collect_decl scope (decl : decl) =
   | Some { base = Enum _ | Logic | Bit | Integer | Named _ | Implicit; _ } | None -> ()
 
 let collect_port scope (port : port) =
+  Hashtbl.replace scope.signal_types port.pname (Some port.ptype, []);
+  if port.shared_sync_reset then Hashtbl.add scope.shared_resets port.pname ();
   add_symbol scope.symbols port.pname (symbol_of_type scope (Some port.ptype) 0)
 
 let rec destination_names (e : expr) =
@@ -865,7 +960,8 @@ let rec collect_item scope (item : item) =
   | Decl_item decl -> collect_decl scope decl
   | Assign_item { lhs; _ } ->
       List.iter (fun name -> Hashtbl.replace scope.continuous_drivers name ()) (destination_names lhs)
-  | Instance_item { connections; _ } ->
+  | Instance_item { instance_name; connections; _ } ->
+      add_symbol scope.symbols instance_name Unknown;
       List.iter
         (fun (_, connection) ->
           Option.iter
@@ -874,13 +970,19 @@ let rec collect_item scope (item : item) =
         connections
   | System_item _ -> ()
   | Always_ff_item { body; _ } | Always_comb_item { body; _ } -> List.iter (collect_stmt scope) body
-  | Generate_for_item { genvar; body; _ } ->
+  | Generate_for_item { genvar; label; body; _ } ->
+      Option.iter (fun name -> add_symbol scope.symbols name Unknown) label;
       add_symbol scope.symbols genvar loop_symbol;
       List.iter (collect_item scope) body
   | Generate_if_item { then_branch; else_branch; _ } ->
-      List.iter (collect_item scope) then_branch.branch_body;
-      Option.iter (fun (branch : branch) -> List.iter (collect_item scope) branch.branch_body) else_branch
-  | Generate_block_item { body; _ } -> List.iter (collect_item scope) body
+      let collect_branch branch =
+        Option.iter (fun name -> add_symbol scope.symbols name Unknown) branch.branch_label;
+        List.iter (collect_item scope) branch.branch_body in
+      collect_branch then_branch;
+      Option.iter collect_branch else_branch
+  | Generate_block_item { label; body; _ } ->
+      Option.iter (fun name -> add_symbol scope.symbols name Unknown) label;
+      List.iter (collect_item scope) body
 
 let rec register_item_bridges scope (item : item) =
   match item with
@@ -901,7 +1003,7 @@ let port_lines scope (port : port) =
     if Hashtbl.mem scope.clocks port.pname then "clock" else data_type_text scope port.ptype
   in
   comment_lines 1 port.port_comments
-  @ [ indentation 1 ^ rename port.pname ^ ": " ^ direction ^ " " ^ type_name ^ "," ]
+  @ [ indentation 1 ^ rename port.pname ^ ": " ^ direction ^ " " ^ domain_prefix scope port.pname ^ type_name ^ "," ]
 
 (* The items keep their order, since a constant may use a typedef of the body. Each cast alias is
    printed just before the first item that uses it, so Veryl and SystemVerilog see every name after its
@@ -917,10 +1019,12 @@ let body_lines scope (items : item list) : string list =
 let module_lines project (m : module_def) : string list =
   let scope =
     { project; symbols = Hashtbl.create 64; clocks = Hashtbl.find project.module_clocks m.mname;
+      domains = Hashtbl.find project.module_domains m.mname;
       casts = Hashtbl.create 8; ranged_arrays = Hashtbl.create 8;
       continuous_drivers = Hashtbl.create 8; continuous_bridges = Hashtbl.create 8;
-      procedural_drivers = Hashtbl.create 8;
-      connected_signals = Hashtbl.create 8 }
+      procedural_drivers = Hashtbl.create 8; connected_signals = Hashtbl.create 8;
+      signal_types = Hashtbl.create 16; shared_resets = Hashtbl.create 4; cdc_bridges = Hashtbl.create 4;
+      active_domain = None; replacements = [] }
   in
   List.iter (collect_decl scope) m.mparams;
   List.iter (collect_port scope) m.mports;
@@ -947,10 +1051,18 @@ let module_lines project (m : module_def) : string list =
       match Hashtbl.find_opt scope.continuous_bridges port.pname with
       | None -> []
       | Some bridge ->
-          [ indentation 1 ^ "var " ^ bridge ^ ": tri " ^ data_type_text scope port.ptype ^ ";";
+          [ indentation 1 ^ "var " ^ bridge ^ ": " ^ domain_prefix scope port.pname ^ "tri " ^ data_type_text scope port.ptype ^ ";";
             indentation 1 ^ "assign " ^ rename port.pname ^ " = " ^ bridge ^ ";" ]) m.mports
   in
-  let body = port_bridges @ body_lines scope m.mitems in
+  let first_pass = body_lines scope m.mitems in
+  (* Retain discovered bridges, but rediscover cast aliases in source order: the
+     discarded render must not hoist aliases before their localparam dependencies. *)
+  let contents = if Hashtbl.length scope.cdc_bridges = 0 then first_pass else begin
+    Hashtbl.clear scope.casts;
+    body_lines scope m.mitems
+  end in
+  let port_cdc = List.concat_map (fun port -> cdc_lines scope 1 port.pname) m.mports in
+  let body = port_bridges @ port_cdc @ contents in
   let header =
     match parameter_lines with
     | [] -> [ "module " ^ m.mname ^ " (" ]
@@ -969,10 +1081,12 @@ let module_lines project (m : module_def) : string list =
 let package_lines project (p : package_def) : string list =
   let scope =
     { project; symbols = Hashtbl.find project.packages p.pname_; clocks = Hashtbl.create 1;
+      domains = Hashtbl.create 1;
       casts = Hashtbl.create 8; ranged_arrays = Hashtbl.create 8;
       continuous_drivers = Hashtbl.create 8; continuous_bridges = Hashtbl.create 8;
-      procedural_drivers = Hashtbl.create 8;
-      connected_signals = Hashtbl.create 8 }
+      procedural_drivers = Hashtbl.create 8; connected_signals = Hashtbl.create 8;
+      signal_types = Hashtbl.create 1; shared_resets = Hashtbl.create 1; cdc_bridges = Hashtbl.create 1;
+      active_domain = None; replacements = [] }
   in
   let body = body_lines scope p.pitems in
   List.concat [ comment_lines 0 p.pcomments; [ "package " ^ p.pname_ ^ " {" ]; body; [ "}" ] ]
@@ -983,7 +1097,7 @@ let package_lines project (p : package_def) : string list =
 let infer_clocks (modules : module_def list) : (string, (string, unit) Hashtbl.t) Hashtbl.t =
   let table = Hashtbl.create 32 in
   List.iter (fun (m : module_def) -> Hashtbl.replace table m.mname (Hashtbl.create 4)) modules;
-  let rec visit add items =
+  let rec visit known add items =
     List.iter
       (fun item ->
         match item with
@@ -1002,11 +1116,23 @@ let infer_clocks (modules : module_def list) : (string, (string, unit) Hashtbl.t
                           | Some net -> add net
                           | None -> fail "clock port %s of %s must be connected to a plain name" port module_name))
                   connections)
-        | Generate_for_item { body; _ } | Generate_block_item { body; _ } -> visit add body
+        | Generate_for_item { body; _ } | Generate_block_item { body; _ } -> visit known add body
         | Generate_if_item { then_branch; else_branch; _ } ->
-            visit add then_branch.branch_body;
-            Option.iter (fun (branch : branch) -> visit add branch.branch_body) else_branch
-        | Decl_item _ | Assign_item _ | Always_comb_item _ | System_item _ -> ())
+            visit known add then_branch.branch_body;
+            Option.iter (fun (branch : branch) -> visit known add branch.branch_body) else_branch
+        | Assign_item { lhs; rhs; cdc; _ } -> (
+            match (if Option.is_none cdc then plain_name lhs else None), plain_name rhs with
+            | Some left, Some right ->
+                if Hashtbl.mem known left then add right;
+                if Hashtbl.mem known right then add left
+            | Some _, None | None, Some _ | None, None -> ())
+        | Decl_item decl -> (
+            match decl.kind, Option.bind decl.init plain_name with
+            | Wire, Some right ->
+                if Hashtbl.mem known decl.name then add right;
+                if Hashtbl.mem known right then add decl.name
+            | Wire, None | (Var | Param | Local_param | Genvar | Typedef), _ -> ())
+        | Always_comb_item _ | System_item _ -> ())
       items
   in
   let changed = ref true in
@@ -1021,7 +1147,7 @@ let infer_clocks (modules : module_def list) : (string, (string, unit) Hashtbl.t
             changed := true
           end
         in
-        visit add m.mitems)
+        visit clocks add m.mitems)
       modules
   done;
   table
@@ -1046,7 +1172,11 @@ let project (units : unit_def list) : project =
   let modules = Hashtbl.create 32 in
   List.iter (fun (m : module_def) -> Hashtbl.replace modules m.mname m) module_defs;
   let packages = Hashtbl.create 8 in
-  let projected = { modules; module_clocks = infer_clocks module_defs; packages } in
+  let module_clocks = infer_clocks module_defs in
+  let module_domains =
+    try Veryl_domains.infer ~rename ~unit_names:(List.map unit_name units) module_defs module_clocks
+    with Veryl_domains.Error message -> fail "%s" message in
+  let projected = { modules; module_clocks; module_domains; packages } in
   List.iter
     (fun (definition : unit_def) ->
       match definition with
@@ -1055,10 +1185,13 @@ let project (units : unit_def list) : project =
           let symbols = Hashtbl.create 16 in
           Hashtbl.replace packages p.pname_ symbols;
           let scope =
-            { project = projected; symbols; clocks = Hashtbl.create 1; casts = Hashtbl.create 1;
+            { project = projected; symbols; clocks = Hashtbl.create 1; domains = Hashtbl.create 1;
+              casts = Hashtbl.create 1;
               ranged_arrays = Hashtbl.create 1; continuous_drivers = Hashtbl.create 1;
                             continuous_bridges = Hashtbl.create 1;
-              procedural_drivers = Hashtbl.create 1; connected_signals = Hashtbl.create 1 }
+              procedural_drivers = Hashtbl.create 1; connected_signals = Hashtbl.create 1;
+              signal_types = Hashtbl.create 1; shared_resets = Hashtbl.create 1; cdc_bridges = Hashtbl.create 1;
+              active_domain = None; replacements = [] }
           in
           List.iter (collect_item scope) p.pitems)
     units;

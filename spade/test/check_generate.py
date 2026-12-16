@@ -155,13 +155,11 @@ def check_targets(transpiler: Path, *, root: Path, work: Path) -> None:
         dependencies = [target, *leaves]
         if name == "pe_cpu32":
             dependencies.append(rtl / "protocol_emulator.sv")
-        require_rejection(
-            transpiler,
+        output = work / name
+        output.mkdir()
+        check_packed_views.run(
+            [str(transpiler), "spade", str(output), *map(str, dependencies)],
             root=root,
-            output=work / name,
-            sources=dependencies,
-            diagnostic="module protocol_emulator: "
-            "the binary operator > is not supported yet",
         )
     target = rtl / "br_brick.sv"
     require_rejection(
@@ -173,7 +171,7 @@ def check_targets(transpiler: Path, *, root: Path, work: Path) -> None:
         "RM_IHPSG13_1P_64x16_c2 is not in the sources",
     )
     sys.stdout.write(
-        "PASS: two canonical translations and three remaining blockers\n"
+        "PASS: four canonical translations and one remaining brick blocker\n"
     )
 
 

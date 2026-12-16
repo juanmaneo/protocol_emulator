@@ -20,6 +20,12 @@ let binop_text (operator : Ir.binop) : string =
   | Ir.Logic_and -> "&&"
   | Ir.Logic_or -> "||"
   | Ir.Shift_right -> ">>"
+  | Ir.Add -> "+"
+  | Ir.Subtract -> "-"
+  | Ir.Less -> "<"
+  | Ir.Less_equal -> "<="
+  | Ir.Greater -> ">"
+  | Ir.Greater_equal -> ">="
   | Ir.Equal -> "=="
   | Ir.Not_equal -> "!="
 
@@ -147,9 +153,13 @@ let module_text (m : Ir.modul) : string =
     List.filter_map (function Ir.Reg def -> Some def | Ir.Let _ | Ir.Let_inst _ -> None) m.Ir.mod_body
   in
   let clocks = m.Ir.mod_clocks in
-  let declarations =
-    List.map (fun def -> Printf.sprintf "%sdecl %s;" indent def.Ir.reg_name) registers
-  in
+  let names = List.map (fun def -> def.Ir.reg_name) registers in
+  let names = if not m.Ir.mod_forward then names else
+    names @ List.concat_map (function
+      | Ir.Reg _ -> []
+      | Ir.Let def -> [def.Ir.let_name]
+      | Ir.Let_inst def -> List.filter_map fst def.Ir.inst_results) m.Ir.mod_body in
+  let declarations = List.map (fun name -> Printf.sprintf "%sdecl %s;" indent name) names in
   let lines =
     comment_block "" m.Ir.mod_comments
     @ [ Printf.sprintf "entity %s(" m.Ir.mod_name ]

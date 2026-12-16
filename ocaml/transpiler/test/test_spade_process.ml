@@ -105,10 +105,10 @@ let () =
       ("read before write", "always_comb y=y & a;", "reads y before definite assignment");
       ("join loses assignment", "logic t; always_comb begin if(a) t=b; y=t; end", "reads t before definite assignment");
       ("nonblocking process", "always_comb y<=a;", "nonblocking assignments");
-      ("partial process target", "always_comb y[0]=a;", "whole scalar values");
+      ("partial scalar target", "always_comb y[0]=a;", "no remaining dimension");
       ("process array", "logic t[2]; always_comb t[0]=a; assign y=a;", "whole scalar values");
       ("local process declaration", "always_comb begin logic t; t=a; y=t; end", "local declarations");
-      ("procedural loop", "always_comb for(int k=0;k<2;k++) y=a;", "procedural loops");
+      ("runtime procedural loop", "always_comb for(int k=0;k<sel;k++) y=a;", "sel is not a constant");
       ("task", "always_comb $display(\"bad\"); assign y=a;", "system tasks");
       ("wire process", "wire t; always_comb t=a; assign y=t;", "cannot drive wire");
       ("multiple process drivers", "always_comb y=a; always_comb y=b;", "two drivers");

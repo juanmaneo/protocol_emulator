@@ -71,7 +71,8 @@ def check_netlist(verilog: Path, *, root: Path, top: str) -> None:
             f"synth -flatten -top {top}; check -assert; clean -purge; "
             # Disabled parameters leave unused public inputs. Drop them
             # only from the lint netlist, not raw co-simulation HDL.
-            f"rmports; clean -purge; splitnets -ports; check -assert; "
+            f"rmports; clean -purge; splitnets -ports; clean -purge; "
+            f"rmports; clean -purge; check -assert; "
             f"write_verilog -noattr netlists/{top}.sv",
         ],
         root=verilog.parent,

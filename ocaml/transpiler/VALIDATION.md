@@ -1,9 +1,12 @@
 # Models/HDL validation and remaining gates
 
-Investigation snapshot: 2026-12-14. Follow the [coding rules](../../coding_rules/README.md).
-This work covers the transpiler, Spade/Veryl, the necessary authored CPU/eTPU/grid RTL and
-`crates/xtask/src/hdl_tests.rs`. FPGA benches and physical-flow files are outside this
-validation. No full Spade CPU/brick translation or physical closure is claimed.
+Follow the [coding rules](../../coding_rules/README.md). Current checks cover Spade CPU
+lowering at 2, 3 and 8 nibbles and complete production Veryl generation, including explicitly
+annotated CDC. Full Spade brick translation and physical closure remain unvalidated.
+
+The earlier investigation below dates from 2026-12-14 and is retained as historical evidence;
+the later CPU and CDC sections supersede its narrower translation scope. FPGA implementation
+and physical-flow signoff are outside this validation.
 
 ## Execution environment and reproduction
 
@@ -90,6 +93,193 @@ changes in dependent generated files were also regenerated; the orphan
 `pe_carry_hop.veryl` was preserved.
 
 ## Veryl lowering and regression coverage
+
+### Veryl clock-domain review (2026-12-16)
+
+This subsection records the initial conservative domain-inference gate. Its actual
+CDC rejection status is superseded by [explicit CDC intent](#explicit-cdc-intent-2026-12-16)
+below; the initial evidence is retained for comparison.
+
+`emit_veryl.ml` uses `veryl_domains.ml` to infer independent domains rather
+than emitting multiple unannotated clocks. Labels use Veryl 0.23 syntax
+`'sv_domain_src_clk clock` / `'sv_domain_src_clk logic<WIDTH>`, with the same
+annotation on four-state continuous-net bridges. Value/control constraints and
+child interfaces propagate to a fixed point. Direct unconditional clock aliases
+are tracked separately from data dependencies: a data crossing is **not** proof
+that its clocks are identical. Conditional/zero-trip aliases cannot merge clocks.
+Unannotated child ports retain their fixed implicit-domain constraint. Generated
+labels avoid authored names, module/package names and labels.
+
+The public `test_veryl_domains` suite covers eight accepted modules (independent
+register pipelines, single-clock compatibility, alias chains, connected wire and
+port bridges, hygienic labels and nested hierarchy) and 17 explicit rejection
+cases. Rejections include data/control/reset crossings, two-flop synchronizers
+without explicit intent, dynamic-index/loop/case dependencies, whole-signal partial
+writes, conditional clock aliases, unknown external domains and shadowed names.
+Single-clock emitted text and definition-order independence are checked exactly.
+
+**At this initial gate, actual CDC modules remained unsupported.** `usb_ulpi_cdc_mailbox` rejects with
+`clock-domain inference would merge clocks dst_clk, src_clk; explicit CDC intent
+is required`. The full five-file `usb_ulpi_fs_cdc_link` dependency closure rejects
+with the corresponding `phy_clk, sys_clk` diagnostic. Both public CLI calls return
+1 and emit no partial files. Their shared synchronous reset, request/acknowledge
+synchronizers, bundled-data path and status synchronizer need explicit reviewed
+CDC/reset intent not represented in the current source AST. No all-clocks-equal
+fallback, blanket or local inferred `unsafe(cdc)`, RTL edits, generated production
+file edits, gate exemptions or SRAM replacements were introduced. The parent/ULPI
+owner retains the four-file regeneration and global gate; the two CDC omissions
+remain genuine blockers.
+
+Initial-gate evidence is retained in `target/veryl-cdc-review-20261216/`: the sequential
+`verify.py` driver records exact argv, working directories, exits and durations in
+`results.json`, logs per command in `logs/`, and source/tool hashes before/after.
+The accepted fixture project is `accepted-final/`. Validation runs in a detached
+one-CPU, 3-GiB container with no network or lifetime timeout, using the retained
+`protocol-emulator-w6-matrix:ready` image as a launcher for installed host tools.
+The repository is read-only except `target/`; existing per-tool runner deadlines
+remain in effect. The container exited 0 without an OOM kill. All 17 commands had
+the expected exit code (15 zero, two intentional CDC rejections at 1), and all 57
+code/tool hashes were unchanged during execution. The container's Dune logs include
+opam's root-user advisory, not a compiler diagnostic. No existing model/Hardcaml
+coverage code changed; the previous 1,885/1,885 coverage result is retained, not
+claimed as a fresh coverage run or as transpiler coverage.
+
+| Fresh check | Result |
+| --- | --- |
+| Dune build and forced transpiler tests | All nine suites pass, including previous signed-index/constant/widening guards |
+| Veryl 0.23, eight accepted public fixtures | `fmt`, `fmt`, `fmt --check`, `check`, `build` all return 0 |
+| Native/generated independent clocks | 512 samples, 1,024 output comparisons; independent scoreboard, including X/Z data |
+| Actual mailbox and full link closure | Exact unsupported CDC diagnostics, exit 1, no emitted files |
+| Spade CPU, 2/3/8 nibbles | 42,246 comparisons, 288 arithmetic programs; mutation detected |
+| Spade canonical nibble/instruction memory/wide | 65,752 / 30,454 / 2,048 comparisons; mutation detected |
+| Spade generate | 1,025 comparisons per branch; mutation detected |
+| Spade packed connectivity/storage | 65,537 / 131,073 comparisons; mutation detected |
+| Spade packed views | 5,513 checks; mutation detected |
+
+Exact commands, per-command logs, retained gate directories and final source hashes
+are listed in `target/veryl-cdc-review-20261216/RESULTS.md`. This validation does not
+turn either actual CDC rejection into a passed production completeness gate.
+
+
+### Explicit CDC intent (2026-12-16)
+
+The initial unsupported-CDC result above is superseded by generic, explicit source
+contracts. `(* veryl_cdc = "src_clk -> dst_clk : source_q" *)` belongs to one
+procedural or continuous assignment; `(* veryl_shared_sync_reset *)` belongs to an
+unsigned scalar reset input. The AST retains these contracts. Domain inference
+validates named clocks, source signals, destination context and reset-only use,
+while keeping unlisted data, conditions, indices and subsequent reads checked.
+Unknown/misplaced attributes and unannotated crossings still reject. There are no
+module-name or signal-name exceptions and no inferred all-clocks-equal fallback.
+
+Veryl 0.23 disallows `unsafe(cdc)` inside `always_ff`. Each approved read instead
+uses one typed `let ...: 'domain tri ... = source` inside a module-level
+`unsafe(cdc)`. `tri` is essential: plain `let`, or a variable plus `assign`, emits
+an `always_comb` buffer and changed the mailbox reset-edge trace. The final
+continuous identity net preserves widths, signedness, X/Z values and declaration
+order. Only approved reads are redirected, not whole processes. Forwarded reset
+copies use `$unsigned(copy)`, an identity for the validated unsigned scalar that
+prevents Icarus collapsing the net into a child variable input. No child port types
+or source RTL logic were changed. The alternative `input tri` was not retained:
+Veryl 0.23 emits invalid `input var tri` SystemVerilog for it.
+
+Initial explicit-intent validation covered six positive `test_veryl_cdc` modules
+and 31 rejection cases, plus explicit Spade rejection of CDC metadata. The later
+[cast-discovery review](#cdc-cast-discovery-review-2026-12-16) adds two positive
+modules without changing these existing outputs. Positive cases include two clock
+domains, shared reset gating/forwarding/fanout, signed packed data, localparam-sized
+copies, single-clock contracts and hygienic names. All ten transpiler suites pass,
+including the previous signed constant, nested widening and signed dynamic-index
+regressions. The three `elab.ml` changes required by CDC are mechanical `Assign`
+record adaptations; the signed guards are unchanged. Its current SHA-256 is
+`42cbe7b0960a851dd21f2062fb540283cc30dcbf5b7ff80db4b1d1fa097a98ab`.
+
+Fresh final-code evidence is in `target/veryl-cdc-intent-20261216/RESULTS.md`,
+`results.json`, `traces.json`, per-command logs and before/after source manifests.
+The main run used detached container `veryl-cdc-intent-20261216-v7`, one CPU,
+3 GiB, no network, read-only sources and writes only under `target/`. It exited 0
+without OOM. All 83 tool invocations have their expected exit: 76 zero and seven
+intentional rejection exits. All 58 code/tool hashes were unchanged across the run.
+
+| Fresh check | Result |
+| --- | --- |
+| Dune build and forced tests | All ten transpiler suites pass |
+| 14 public domain/CDC fixture modules | Real Veryl 0.23 `fmt`, `fmt`, `fmt --check`, `check`, `build` pass |
+| All production RTL plus TT wrapper | 34 generated files pass the same real Veryl pipeline; only the two scratch CDC sources carry added annotations |
+| Remove each of six source contracts | All reject with explicit CDC diagnostics and emit no partial files |
+| Remove one generated CDC waiver | Real Veryl rejects with `mismatch_clock_domain` |
+| Actual mailbox/link co-simulation | All 14 variants pass independent scoreboards and match all 31,177 native/generated trace/counter/capacity records exactly |
+| Four-state public CDC/reset fixtures | 1,024 samples / 4,096 output comparisons; exact native/generated agreement for X/Z reset/data and same-domain reset fanout |
+| Spade CPU | 42,246 public-port comparisons, 288 arithmetic programs, mutation detected |
+| Spade canonical | 65,752 nibble / 30,454 instruction-memory / 2,048 wide comparisons, mutation detected |
+| Spade generate | 1,025 comparisons per branch, mutation detected |
+| Spade packed connectivity | 65,537 combinational / 131,073 storage comparisons, mutation detected |
+| Spade packed views | 5,513 checks, mutation detected |
+
+Mailbox parameters are widths 1, 3, 9 and 12 with source/destination half-periods
+(3,11) and (11,3): all eight runs deliver 96 words each. Link parameters are
+capacities 1, 3 and 5 with `(LOW_SPEED,SYS_HALF)` equal to `(0,3)` and `(1,17)`:
+each run completes eight TX results, including backpressure, RX overflow, startup,
+common reset and stopped-destination scenarios. All native/generated Icarus
+compilation logs in this matrix are warning-free. The supplemental four-state
+public-fixture run used detached container `veryl-cdc-four-state-20261216-v3`, which
+also exited 0 without OOM; all four of its compiler/simulator commands pass, without
+warnings, and the 58 hashes still match. No differences or reset samples were
+filtered. Exact per-variant counters and command arguments are retained.
+
+This work did not edit canonical SystemVerilog or checked-in Veryl. The parent and
+ULPI owner retain production annotation, regeneration and final global-gate
+ownership; exact placement of the four assignment attributes and two reset
+attributes is recorded in `target/veryl-cdc-intent-20261216/COORDINATION.md`.
+These contracts do not prove metastability safety, reset sequencing, physical
+synchronizer constraints or bundled-data stability. Whole-signal domain inference,
+conservative generate-branch checking, and rejection of procedure-local/unpacked
+crossing sources or unknown external reset forwarding remain explicit limitations.
+Spade multi-clock intent and full brick/SRAM lowering remain unsupported; no dummy
+SRAM substitution or new equivalence claim is made. This is fresh transpiler and
+co-simulation evidence, not a fresh Hardcaml/model coverage run.
+
+### CDC cast-discovery review (2026-12-16)
+
+An independent review found that the discarded CDC discovery render populated
+`scope.casts`. The final render then emitted every discovered alias before its
+first body item, ahead of localparam dependencies. The exact unsigned repro uses
+`localparam int W = 8`, `source_q <= W'(d)` on `a_clk`, and an explicitly annotated
+transfer to `q` on `b_clk`. The retained pre-fix public CLI accepts it, but real
+Veryl 0.23 rejects its output with `referring_before_definition` for `W`.
+
+`emit_veryl.ml` now clears the discovery render's cast table before the final
+render. Discovered CDC bridges remain intact; aliases are rediscovered and emitted
+at first use, after their localparams. The public test adds `cdc_cast_localparam`
+and `cdc_cast_chain`, including signed casts and two successive localparam widths.
+Both assert declaration-before-use and deterministic output. The test executable's
+new `--emit-sv EXISTING_DIRECTORY` mode emits all eight CDC source fixtures for
+repeatable public CLI testing.
+
+Fresh evidence is retained in `target/veryl-cdc-cast-review-20261216/RESULTS.md`.
+Detached container `veryl-cdc-cast-review-20261216-v2` exited 0 without OOM, using
+one CPU, a 3-GiB cap and no network. All 20 recorded commands have the expected
+exit: 19 zero and the one intentional pre-fix Veryl rejection. Checks include:
+
+- Dune build and all ten forced transpiler suites, including prior Spade signed
+  constant, nested widening and signed dynamic-index regressions.
+- Eight CDC fixtures translated through the public CLI, byte-identical to the
+  public API output; together with eight domain fixtures, all 16 pass real Veryl
+  `fmt`, `fmt`, `fmt --check`, `check` and `build`.
+- All 34 production generated files byte-identical before/after the fix and to the
+  checked-in Veryl, using exactly the same snapshotted RTL inputs. The complete
+  fresh production output passes the same real Veryl pipeline.
+- All 14 previously validated public fixture files remain byte-identical. Only
+  the two added regression fixtures introduce new generated files.
+- All 58 tested source/tool hashes remain stable during the run. Relative to the
+  preceding intent validation, only `emit_veryl.ml`, `test_veryl_cdc.ml` and the
+  rebuilt CLI hash change. `elab.ml` and all Spade sources are unchanged.
+
+This review changes only the emitter, its public CDC test and local README/report;
+no canonical RTL, checked-in generated source or central documentation is edited.
+The prior full Spade and CDC trace matrices are retained evidence, not rerun here:
+this emitter-only change leaves their production Veryl bytes unchanged. Exact
+commands, input/source hashes and parity file lists are in the retained report.
 
 ### Concurrent RTL integration (2026-12-15)
 
@@ -372,7 +562,7 @@ For the generated-grid compile, replace only the eleven `systemverilog/rtl/`
 source paths with `veryl/sv/` and use `/work/build/generated-grid.vvp` as the output.
 The bench, timeunit source and functional PDK models stay unchanged.
 
-## Spade: completed leaf support, not full-CPU support
+## Spade: full CPU co-simulation, remaining brick layers
 
 The public ALU runner now uses the shared `tb_alu.sv` entrypoint, which instantiates
 `spade/test/tb_alu_prefix.sv`. It regenerates and compiles the current `(f, group_g, group_p)`
@@ -386,7 +576,7 @@ and Verilator `-Wall` on Yosys-regenerated netlists
 The same rerun passes the **4,096 ALU cases** and **21 seeded memory runs / 330,000 random
 cycles**, plus directed checks, with seeds 1, 42 and 999. The exact commands and results are
 in [`leaf-regressions.log`](../../target/spade-packed-final-review-20261214-sol-v1/results-v2/leaf-regressions.log).
-This does not establish CPU integration.
+Those retained leaf runs alone do not establish CPU integration; the current CPU gate below does.
 
 ### Packed-view support and review-fix evidence
 
@@ -508,11 +698,12 @@ dynamic indexed starts remain gaps.
 
 ### Full canonical nibble and instruction-memory hierarchy (2026-12-15)
 
-The backend now lowers whole-value blocking `always_comb` processes with nested `if`
-and ordinary constant-label `case`, preserving source order and definite assignment.
-It rejects read-before-assignment, latch paths, repeated labels/defaults, partial or
-array procedural targets, local declarations, tasks and procedural loops. The existing
-width, driver and combinational-cycle checks still apply across processes.
+This earlier stage introduced whole-value blocking `always_comb` processes with nested
+`if` and ordinary constant-label `case`, preserving source order and definite assignment.
+At that stage partial writes and procedural loops still rejected; the CPU layer below
+adds their checked constant subset. Read-before-assignment, latch paths, repeated
+labels/defaults, array procedural targets, local declarations and tasks still reject.
+Width, driver and combinational-cycle checks apply across processes.
 
 Bounded generate loops expand into lexical iteration scopes (constant nonnegative
 bounds, `<`, unit increment, at most 1024 iterations). Fully continuously driven internal
@@ -566,44 +757,121 @@ These are full nibble and full instruction-memory tests, **not CPU/brick equival
 Controls/indices stay known. Mux-based `always_comb`/`case` lowering does not establish
 SystemVerilog unknown-control, case-selector X/Z, or general single-bit Z equivalence.
 
+### Full CPU lowering and current evidence
+
+The CPU layer now includes unsigned, equal-width runtime arithmetic and relations,
+exact-width unsigned dynamic bit reads, constant procedural partial writes, bounded nested
+procedural loops, constant net/child part-select connections and recursive output-sensitive
+hierarchy dependencies. Arithmetic truncates Spade's extra result bit explicitly. A
+widening arithmetic cast still rejects because its SystemVerilog context sizing is not
+implemented. The signed-constant capture and nested signed-widening regressions remain
+in the full OCaml suite.
+
+Combinational partial updates require a preceding whole assignment and preserve source
+order. Each partial update has a shared temporary rather than exponentially duplicating
+its previous expression. Driver coverage, overlapping slices and true combinational
+cycles remain errors. Child outputs are not unconditional dependency roots: dependencies
+come from the recursively checked child IR, with only register state breaking feedback.
+Spade forward declarations retain actual instantiated hierarchy and state; forward aliases
+are not removed before their earlier readers can resolve them.
+
+`spade/test/check_cpu.py` passes all **2, 3 and 8 nibble** cases using unchanged canonical
+RTL and parameterized parents: **42,246 public-port comparisons**, **288 independent
+ADD/SUB/XOR programs**, memory request/response stalls, pin WAIT/jump, delay, output,
+trap metadata and a rejected PC-increment mutation. Every width passed authored-design
+Verilator lint, real Spade compilation, raw-output Icarus simulation, warning-fatal Yosys
+synthesis/`check -assert`, and lint of a regenerated flattened bit-split netlist. Flattening
+is only for the lint artifact, not the translated or simulated design. The runner keeps
+a 3 GiB memory cap and uses a 64 MiB compiler stack.
+
+Current artifacts: [`spade-cpu-9ox0hamt`](../../target/spade-cpu-9ox0hamt/), with commands
+and results in [`spade-ws2-cpu-final.log`](../../target/spade-ws2-cpu-final.log).
+The retained gates also pass: [`canonical`](../../target/spade-ws2-canonical.log),
+[`generate`](../../target/spade-ws2-generate.log), and
+[`packed connectivity`](../../target/spade-ws2-connectivity.log). The latter confirms
+byte-identical regeneration of all three checked-in leaves. The OCaml `dune runtest`
+suite includes the new public-API CPU-layer regression.
+
+Control/architectural outputs are compared every cycle, memory data only for valid requests,
+trap metadata only for a trap, and link vectors only when the native vector is known.
+Invalid pipeline values, uninitialized views, arbitrary unknown controls, and one-bit Z
+are not claimed equivalent. This gate is a full single-core test, not a U-cascade/shared-fetch
+or full-brick equivalence claim.
+
+### Signed dynamic-index review fix (2026-12-16)
+
+A matching index width did not establish signedness. The public repro
+`module repro(input logic c,input logic[7:0]a,output logic q); assign q=a[c?3'(7):3'(0)]; endmodule`
+selects signed index `-1` when `c=1`: native simulation returns **X**, not `a[7]`.
+Both packed-bit and storage-array reads now reject signed dynamic indices with
+`module repro: signed dynamic index of a is not supported` (or `bits` for the array).
+The guard is conservative: no dynamic signed-range proof is attempted, including for
+apparently nonnegative branches. Checked constant indices, signed constant capture and
+nested signed-widening guards are unchanged.
+
+`test/test_spade_cpu.ml` exercises the public `Transpiler.to_spade` entry point with
+seven signed forms on both packed vectors and clocked storage arrays: the exact repro,
+nested conditional, unary complement, same-width/narrowing casts, bitwise expression,
+and a nonnegative-but-unproven conditional. Four unsigned forms on both storage kinds
+remain accepted, including a mixed signed/unsigned conditional whose result is unsigned.
+A separate native/real-Spade check confirms the exact repro produces X and all **512**
+known input combinations of the four supported forms pass **2,048** output comparisons.
+
+All gates were rerun with the fixed CLI, sequentially under the 3 GiB cap. Logs and
+fresh source/tool manifests are in [`spade-index-review-20261216`](../../target/spade-index-review-20261216/).
+
+| Check | Fresh result | Log in that directory |
+| --- | --- | --- |
+| `dune runtest --force -j 1 ./transpiler` | All eight public-entry suites pass, including prior signed-capture/widening tests | `dune-runtest.log` |
+| `check_cpu.py` | 42,246 comparisons; 288 arithmetic programs; PC mutation rejected | `cpu.log` |
+| `check_canonical.py` | 65,752 nibble, 30,454 instruction-memory, 2,048 wide/process comparisons; mutation rejected | `canonical.log` |
+| `check_generate.py` | 1,025 comparisons per branch; mutation rejected | `generate.log` |
+| `check_packed_connectivity.py` | 65,537 packed and 131,073 storage comparisons; mutation rejected; leaves regenerate identically | `packed-connectivity.log` |
+| `check_packed_views.py` | 5,513 checks; reversed-word mutation rejected; leaves regenerate identically | `packed-views.log` |
+| Exact CLI rejection and unsigned native/Spade check | Signed repro rejected without output; unsigned forms agree | `index-cli.log` |
+| Full OCaml tests with `BISECT_ENABLE=yes` | All tests pass in a fresh build directory | `coverage-tests.log` |
+| Existing OCaml coverage gate | 1,885/1,885 points, 24 files; 25 HTML reports have no zero-count points | `coverage-check.log` |
+
+Coverage uses the existing `src/`, `bin/`, `hardcaml/src/` and `hardcaml/bin/` scope,
+excluding `hardcaml/src/ports.ml`. **The transpiler is not instrumented by that gate**;
+its public regressions pass, but these counts are not a transpiler-coverage claim.
+The cleanup-free coverage run uses a fresh `coverage/` build directory and the same
+summary/HTML assertions as `coverage-ocaml`; no existing build was cleaned. No Rust
+rerun, canonical RTL edits, SRAM stand-in or brick/cascade equivalence claim accompanies
+this review fix. The known-control and four-state limitations above still apply.
+
 ### Current first lowering blockers
 
-`check_generate.py` and `check_packed_connectivity.py` now require successful nibble and
-instruction-memory translation. CPU probes use dependency-only source sets so unrelated
-modules cannot mask progress. Rejected translations still require exit 1, exact stderr,
-empty stdout and no partially emitted files.
+`check_generate.py` and `check_packed_connectivity.py` now require four successful canonical
+translations. CPU probes use dependency-only source sets. Rejected translations require
+exit 1, exact stderr, empty stdout and no partially emitted files.
 
 | Target | Current result |
 | --- | --- |
-| `pe_nibble` | Full translation, real compilation and public-port co-simulation pass |
-| `pe_instruction_memory` | Full eight-bank hierarchy translation/compilation/co-simulation pass |
-| `protocol_emulator` | `module protocol_emulator: the binary operator > is not supported yet` |
-| `pe_cpu32` | Same core `>` diagnostic after parameterized wrapper elaboration |
+| `pe_nibble` | Full translation, compilation and public-port co-simulation pass |
+| `pe_instruction_memory` | Eight-bank translation, compilation and co-simulation pass |
+| `protocol_emulator` | Full 2-, 3-, 8-nibble compile/co-simulation pass |
+| `pe_cpu32` | Parameterized wrapper translation passes; 32-bit core co-simulation passes |
 | `br_brick` | `module br_brick: module RM_IHPSG13_1P_64x16_c2 is not in the sources` |
 
-Removing those first diagnostics is insufficient. Inspection of unchanged canonical
-`protocol_emulator.sv` identifies the next coherent layers:
+No external SRAM stand-in was inserted. The PDK macro's active-high enable/read/write,
+write-through, output-hold, unknown-initial-memory and mandatory `A_DLY=1` contract still
+needs an explicit, validated external binding/model; a dummy zero memory is not equivalent.
+Direct unchanged-source probes additionally report:
 
-- Runtime unsigned relational and arithmetic operators (`>`, `<=`, PC increment and DLY
-  subtraction), and dynamic packed-bit reads for `pins_in[jmp_pin]`/`pins_in[wait_pin]`.
-- Prefix-process bit/indexed-part writes, nested bounded procedural loops, and checked
-  compile-time shifts/conditions after unrolling. The current whole-value process layer
-  deliberately rejects these rather than treating partial writes as independent variables.
-- Nested/part-select view wiring (`regs[r][4*k+:4]`, `q[4*k+:4]`) and child output
-  part-select connections (`op_m[4*k+:4]`) with bit-level driver/dependency accounting.
-- Output-sensitive child scheduling or safe hierarchy flattening for prefix/carry/shift
-  networks: the current atomic instance depends on **all** inputs for **every** output.
-  Marking outputs as unconditional roots would hide real cycles and is not a valid fix.
-- Full controller/pipeline/memory co-simulation preserving nested nibble/tiny-CPU links,
-  the U cascade and shared fetch. No authored hierarchy has been flattened or rewritten here.
+- `br_cpu_sram_client` and `br_efpga_client`: `typedef state_t is not supported yet`.
+- `br_sram_arbiter`: `candidate is not a constant` (dynamic procedural bit writes and
+  dynamic packed-word selection are needed).
+- `br_efpga`: `this expression is not a constant integer`.
 
-A brick additionally needs the external SRAM macro contract/model plus the remaining
-SRAM-client/eFPGA/eTPU semantics and composition checks; no functional stub was inserted.
-Dynamic indexed starts, selects after a part select, continuous unpacked-array writes,
-partial/nested procedural writes and `always_ff` cases/loops remain explicit errors.
-Active initial fatal/elaboration tasks also still reject, including inside generate loops;
-unknown initial forms fail parsing even in inactive branches. Only supported constant-dead
-guards are eliminated.
+Exact probe output is retained in
+[`diagnostics.txt`](../../target/spade-ws2-brick-probes/diagnostics.txt).
+Enum typing/constants, sequential cases, dynamic procedural partial writes, eFPGA/eTPU
+semantics, macro integration, and real cascaded/shared-fetch brick co-simulation remain
+separate layers. Dynamic indexed starts, selects after a part select, continuous unpacked
+array writes, and sequential partial writes remain errors. `always_ff` bounded loops now
+expand, but cases still reject. Active initial fatal/elaboration tasks still reject;
+unknown initial forms fail parsing even in inactive branches.
 
 ## Arty target-brick synthesis and hardware: retained evidence only
 

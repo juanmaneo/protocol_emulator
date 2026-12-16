@@ -359,7 +359,13 @@ let rec evaluate env = function
       | Ir.Bit_and -> a land b
       | Ir.Bit_or -> a lor b
       | Ir.Bit_xor -> a lxor b
-      | Ir.Shift_right -> a lsr b)
+      | Ir.Shift_right -> a lsr b
+      | Ir.Add -> a + b
+      | Ir.Subtract -> a - b
+      | Ir.Less -> if a < b then 1 else 0
+      | Ir.Less_equal -> if a <= b then 1 else 0
+      | Ir.Greater -> if a > b then 1 else 0
+      | Ir.Greater_equal -> if a >= b then 1 else 0)
   | Ir.Truncate (width, value) -> Bits (bits (evaluate env value) land ((1 lsl width) - 1))
   | Ir.Unop (Ir.Bit_not, _) | Ir.Concat _ -> failwith "not used by these simulation fixtures"
 
@@ -503,7 +509,7 @@ endmodule|} in
       ("always_ff @(posedge addr) q <= data;", "must be a one-bit input");
       ("always_ff @(posedge clk) begin logic tmp; q <= data; end", "local declarations");
       ("always_ff @(posedge clk) case(en) default: q<=data; endcase", "case statements");
-      ("always_ff @(posedge clk) for(int i=0;i<4;i++) q<=data;", "procedural loops");
+      ("always_ff @(posedge clk) for(int i=0;i<addr;i++) q<=data;", "addr is not a constant");
       ("always_ff @(posedge clk) $display(\"x\"); assign q=data;", "system tasks");
       ("logic [3:0] cells [3]; always_ff @(posedge clk) cells[addr]<=data; assign q=cells[addr];", "power-of-two");
       ("logic [3:0] cells [1]; always_ff @(posedge clk) cells[en]<=data; assign q=data;", "dynamic indexing of a one-word array");

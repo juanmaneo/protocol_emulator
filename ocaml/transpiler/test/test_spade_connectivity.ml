@@ -115,7 +115,7 @@ let () =
        "indexed part select width must be in 1 to 8");
       ("negative indexed width",
        "module bad(input logic [7:0] d, output logic q); assign q=d[0+:0-1]; endmodule",
-       "indexed part select width must be in 1 to 8");
+       "constant arithmetic overflow in -");
       ("oversize indexed width",
        "module bad(input logic [7:0] d, output logic q); assign q=d[0+:9]; endmodule",
        "indexed part select width must be in 1 to 8");
@@ -127,7 +127,7 @@ let () =
        "indexed part select is outside a descending packed dimension of 8 elements");
       ("indexed negative start",
        "module bad(input logic [7:0] d, output logic q); assign q=d[0-1+:1]; endmodule",
-       "indexed part select is outside a descending packed dimension of 8 elements");
+       "constant arithmetic overflow in -");
       ("indexed start outside vector",
        "module bad(input logic [7:0] d, output logic q); assign q=d[8-:1]; endmodule",
        "indexed part select is outside a descending packed dimension of 8 elements");
@@ -175,10 +175,10 @@ let () =
        "word 1 of cells is never driven");
       ("nested word write",
        "module bad(input logic d, output logic [1:0][3:0] q); assign q[0][0]=d; endmodule",
-       "only a plain name, or one bit of a plain name, can be assigned");
+       "word 1 of q is never driven");
       ("indexed write",
        "module bad(input logic [3:0] d, output logic [7:0] q); assign q[0+:4]=d; endmodule",
-       "only a plain name, or one bit of a plain name, can be assigned");
+       "bit 4 of q is never driven");
       ("unknown fill",
        "module bad(output logic [3:0] q); assign q='x; endmodule",
        "fill literals such as '0 are not supported yet") ];

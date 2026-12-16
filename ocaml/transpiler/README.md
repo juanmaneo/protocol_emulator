@@ -86,13 +86,19 @@ intermediates (including nested constant casts and signed conditional/bitwise re
 is explicitly rejected, not zero-extended. Narrowing casts do not establish general
 signed-expression support.
 
-Signed types, nonzero/ascending ranges, dynamic selects of flattened packed values,
-selects after a part select, part-select writes, nested word/bit writes and continuous
-unpacked-array writes remain explicitly rejected. Internal storage supports two packed
+Signed types, nonzero/ascending ranges, dynamic outer-word selects of flattened packed
+values, selects after a part select and continuous unpacked-array writes remain explicitly
+rejected. Runtime bit reads accept a power-of-two single packed dimension and an exactly
+sized unsigned index; storage-array runtime indices must also be unsigned. Signed dynamic
+indices are conservatively rejected even when their values happen to be nonnegative:
+matching width alone cannot rule out a negative SystemVerilog index. Constant index
+validation and signed-widening restrictions remain unchanged.
+Constant nested/part-select net writes and child output connections have
+bit-level overlap, completeness and dependency checks; dynamic writes remain unsupported. Internal storage supports two packed
 dimensions; ports and wires can have higher rank. Child outputs can drive constant
 outer packed words or bits, with the same bounds, completeness and driver checks.
-Boolean lowering retains its existing four-state limitations; this increment does not establish unknown-control or one-bit Z
-equivalence. The [packed-connectivity gate](../../spade/test/README.md#constant-packed-connectivity)
+Boolean lowering retains its existing four-state limitations; these checks do not establish
+unknown-control or one-bit Z equivalence. The [packed-connectivity gate](../../spade/test/README.md#constant-packed-connectivity)
 checks the supported increment against native RTL and independent expectations.
 
 The full canonical **`pe_nibble` and `pe_instruction_memory` now translate and compile**.
@@ -109,8 +115,13 @@ projection regression; its leaf checks are not CPU equivalence.
 blocks without declarations, one-bit `if` conditions, and ordinary constant-label
 `case` statements (including comma labels and defaults). Source-order substitution
 preserves read-after-write behavior. Every target must be definitely assigned on every
-path, and reads before definite assignment, duplicate case labels/defaults, latches,
-nonblocking/partial/array writes, local declarations, tasks and procedural loops reject.
+paths, and reads before definite assignment, duplicate case labels/defaults, latches,
+nonblocking/array writes, local declarations and tasks reject. Constant partial writes
+require a prior whole-value assignment and update the current source-order value.
+Nested procedural loops accept nonnegative constant bounds, `<`, unit increments,
+at most 1024 iterations per loop and 4096 expanded iterations per process. Constant
+conditions select only their active branch. `always_ff` accepts the same bounded
+loop expansion but still rejects partial writes and `case` statements.
 Separate processes still participate in the global driver and cycle checks.
 Mux-based control lowering is checked with known selectors, not general four-state
 `if`/`case` equivalence.
@@ -121,9 +132,11 @@ out-of-range overrides reject. At most 1024 variants are allowed. Selected child
 propagate through sequential hierarchy, must connect to plain one-bit input clocks,
 and cannot be used as data. Recursive hierarchy and multiple clocks reject. Specialized
 entities are appended to the first emitted source, so compile **all emitted files**.
-Authored default modules must also be lowerable. Instance scheduling remains conservative:
-each output depends on all inputs; feedback between otherwise independent child outputs
-can therefore require output-sensitive scheduling or flattening before CPU composition.
+Authored default modules must also be lowerable. Child output dependencies are derived
+recursively from their checked IR; registers break combinational paths, not arbitrary
+child outputs. Genuine cycles and undriven reads still reject. Valid feedback between
+independent outputs uses Spade forward declarations, preserving the instantiated
+hierarchy rather than flattening or duplicating state.
 
 ## Spade conditional generates
 
@@ -150,11 +163,17 @@ including labels of inactive alternatives.
 
 [The conditional-generate gate](../../spade/test/README.md#conditional-generates)
 checks both choices through the public CLI and real Spade, with native RTL and independent
-sequential expectations; it is not a full CPU or brick equivalence test. The current
-CPU dependency-closure probes stop in `protocol_emulator` at unsupported runtime `>`.
-The full brick probe first encounters the unavailable `RM_IHPSG13_1P_64x16_c2` external
-module. These are first diagnostics, not a complete list of missing CPU/brick semantics;
-see [the precise remaining layers](VALIDATION.md#current-first-lowering-blockers).
+sequential expectations; it is not a full CPU or brick equivalence test. The CPU dependency-closure probes now translate `protocol_emulator` and `pe_cpu32`.
+The [full CPU gate](../../spade/test/README.md#full-canonical-cpu) compiles and co-simulates
+2-, 3- and 8-nibble cores with real Spade, including non-power-of-two prefix trees,
+public memory requests, backpressure, pin conditions, delays and traps.
+Runtime unsigned equal-width `+`, `-`, `<`, `<=`, `>` and `>=` are checked; addition and
+subtraction explicitly truncate Spade's extra result bit to preserve SV wrapping.
+Widening casts of arithmetic expressions reject rather than silently lose context-sized
+carry bits. Sized literals and signed expressions retain their existing restrictions.
+The full brick probe still encounters the unavailable `RM_IHPSG13_1P_64x16_c2` external
+module. No SRAM substitute or macro-equivalence claim is made; see
+[the remaining layers](VALIDATION.md#current-first-lowering-blockers).
 
 The shared parser accepts only the single-statement `initial $fatal(...)` form for the
 Veryl diagnostic path. Spade still rejects an active initial fatal or elaboration task,
@@ -162,6 +181,77 @@ including inside a selected generate scope. A constant-inactive supported guard 
 eliminated, but unknown initial forms (assignments, blocks, delays or other tasks) are
 rejected during parsing even in inactive branches. The AST retains explicit system items;
 it does not silently discard initial behavior.
+
+## Veryl clock domains
+
+Veryl 0.23 requires explicit domains for multi-clock modules. The backend assigns
+hygienic domain labels to independent clocks, their data/control signals, ports and
+continuous-net bridges. For example, a source-domain input is emitted as
+`src_clk: input 'sv_domain_src_clk clock` and its data as
+`src_data: input 'sv_domain_src_clk logic<WIDTH>`. Child interfaces constrain the
+parent's domains, including the fixed implicit domain of unannotated child ports.
+Direct, unconditional continuous clock aliases may share a domain; a conditional or
+zero-trip generated alias is not proof of clock identity. Ordinary single-clock
+modules keep their existing emitted text.
+
+This is conservative domain inference, **not CDC protocol recognition**. Unannotated
+value/control paths joining distinct clocks still fail with `clock-domain inference
+would merge clocks ...; explicit CDC intent is required`. Intentional crossings need
+explicit, reviewed SystemVerilog attributes:
+
+```systemverilog
+(* veryl_shared_sync_reset *) input logic rst_n,
+
+// Immediately before a procedural or continuous assignment:
+(* veryl_cdc = "src_clk -> dst_clk : source_q" *)
+meta_q <= source_q;
+
+(* veryl_cdc = "phy_clk -> sys_clk : overflow, error, ready" *)
+status_meta_q <= {overflow, error, ready};
+```
+
+`veryl_cdc` names existing inferred clocks and the exact source signals permitted to
+cross on that assignment's RHS. Unknown/duplicate sources, same-clock annotations,
+wrong enclosing clocks, clocks or resets used as crossing data, and misplaced or
+unknown attributes reject. Unlisted RHS operands, LHS indices and enclosing control
+conditions remain checked; an annotation on one assignment does not authorize later
+reads. Unpacked crossing arrays and procedure-local crossing sources are unsupported.
+
+`veryl_shared_sync_reset` applies only to an unsigned scalar input used as reset
+predicates/Boolean gates or forwarded to a validated reset input. It is not a general
+shared-data exemption. The emitter makes a typed domain-local copy for each needed
+reset/source crossing inside a module-scope `unsafe(cdc)` block containing exactly
+one typed `let ...: 'domain tri ... = source` identity net. The `tri` modifier is
+required for Veryl 0.23 to emit a continuous assignment rather than an `always_comb`
+copy that can introduce a reset-edge scheduling race. Only approved reads use those
+copies; whole processes, clock identities and unrelated expressions are never waived.
+Copies retain the source width/signedness and declaration ordering. Cast aliases
+are rediscovered in source order after CDC discovery, so a localparam-sized cast
+cannot precede its width declaration. A shared-reset
+copy forwarded to a child input uses the scalar identity `$unsigned(copy)` to
+preserve X/Z and prevent Icarus from collapsing the net into the child's variable
+input. This avoids inout coercion without adding a procedural buffer or changing
+port types. Spade explicitly rejects this metadata until its multi-clock semantics
+are supported.
+
+These contracts record design intent; they do **not** prove metastability safety,
+reset sequencing, synchronizer constraints or bundled-data stability. The actual
+mailbox/link compile with the four reviewed crossing annotations and their two
+shared-reset annotations; missing any of those contracts still rejects. The ULPI
+owner maintains those source annotations and regenerates checked-in Veryl. Domain
+inference remains whole-signal: disjoint slices, scope-shadowed names and external
+modules in multi-clock scopes are not resolved independently. Generate alternatives
+are checked conservatively together, not specialized.
+
+`test_veryl_domains` and `test_veryl_cdc` exercise the public API. Either executable
+accepts `--emit EXISTING_DIRECTORY` to emit its positive fixtures for the normal
+Veryl format/check/build pipeline in a scratch project. `test_veryl_cdc` also accepts
+`--emit-sv EXISTING_DIRECTORY` to write the same eight SystemVerilog fixtures for
+public CLI testing, including unsigned and signed/chained localparam-sized casts.
+Pass those `.sv` files to the CLI's `veryl` command and run the normal Veryl
+pipeline on that scratch output. See [the validation report](VALIDATION.md#explicit-cdc-intent-2026-12-16)
+for full-production scratch compilation, native/generated mailbox/link trace checks
+and negative-mutation evidence.
 
 ## Working on generated HDL
 
@@ -173,7 +263,7 @@ the prefix-output ALU through the shared bench; see
 [`spade/test/README.md`](../../spade/test/README.md).
 Veryl target-brick checking is described in
 [`veryl/test/README.md`](../../veryl/test/README.md). These checks have different coverage; the
-Spade backend does not currently translate the whole CPU or brick.
+Spade backend translates and co-simulates the whole CPU, but not the complete brick.
 
 The OCaml emitter writes unformatted Veryl and does not invoke external tools. The canonical
 checked-in generation pipeline uses the already-required Veryl 0.23.0 formatter. From the

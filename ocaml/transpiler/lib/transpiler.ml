@@ -49,7 +49,12 @@ let to_spade (sources : (string * string) list) : ((string * string) list, strin
   | Error message -> Error message
   | Ok files -> (
       try
-        let context = Elab.context (List.concat_map snd files) in
+        let units = List.concat_map snd files in
+        List.iter (fun (definition : Ast.module_def) ->
+          if Ast.module_has_cdc definition then
+            raise (Elab.Error ("module " ^ definition.Ast.mname ^ ": explicit CDC intent is not supported by Spade")))
+          (modules_of units);
+        let context = Elab.context units in
         let outputs = List.filter_map
           (fun (file, units) -> match modules_of units with
             | [] -> None

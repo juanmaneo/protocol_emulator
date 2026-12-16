@@ -67,11 +67,18 @@ type decl = {
   init : expr option;
 }
 
+type cdc_crossing = {
+  from_clock : string;
+  to_clock : string;
+  signals : string list;
+}
+
 type stmt =
   | Assign of {
       lhs : expr;
       rhs : expr;
       nonblocking : bool;
+      cdc : cdc_crossing option;
     }
   | If of expr * stmt list * stmt list
   | Case of expr * (expr list option * stmt list) list  (** [None] is the default item. *)
@@ -102,6 +109,7 @@ type item =
       comments : string list;
       lhs : expr;
       rhs : expr;
+      cdc : cdc_crossing option;
     }
   | Always_ff_item of {
       id : int;
@@ -168,6 +176,7 @@ type port = {
   direction : direction;
   ptype : data_type;
   pname : string;
+  shared_sync_reset : bool;
 }
 
 type module_def = {
@@ -191,3 +200,23 @@ type package_def = {
 type unit_def =
   | Module of module_def
   | Package of package_def
+
+let rec stmt_has_cdc = function
+  | Assign { cdc; _ } -> Option.is_some cdc
+  | If (_, yes, no) -> List.exists stmt_has_cdc (yes @ no)
+  | Case (_, arms) -> List.exists (fun (_, body) -> List.exists stmt_has_cdc body) arms
+  | Block { body; _ } | For { body; _ } -> List.exists stmt_has_cdc body
+  | System_stmt _ | Null_stmt | Comment_stmt _ -> false
+
+let rec item_has_cdc = function
+  | Assign_item { cdc; _ } -> Option.is_some cdc
+  | Always_ff_item { body; _ } | Always_comb_item { body; _ } -> List.exists stmt_has_cdc body
+  | Generate_for_item { body; _ } | Generate_block_item { body; _ } -> List.exists item_has_cdc body
+  | Generate_if_item { then_branch; else_branch; _ } ->
+      List.exists item_has_cdc then_branch.branch_body
+      || Option.fold ~none:false ~some:(fun branch -> List.exists item_has_cdc branch.branch_body) else_branch
+  | Decl_item _ | Instance_item _ | System_item _ -> false
+
+let module_has_cdc definition =
+  List.exists (fun port -> port.shared_sync_reset) definition.mports
+  || List.exists item_has_cdc definition.mitems

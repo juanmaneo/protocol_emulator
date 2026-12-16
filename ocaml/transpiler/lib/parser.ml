@@ -72,6 +72,48 @@ let ident st =
   end
   else fail st "expected an identifier"
 
+type attribute = Crossing of cdc_crossing | Shared_sync_reset
+
+let parse_attribute st =
+  if peek_text st 0 <> "(" || peek_text st 1 <> "*" then None
+  else begin
+    expect st "(";
+    expect st "*";
+    let name = ident st in
+    let result = match name with
+      | "veryl_shared_sync_reset" -> Shared_sync_reset
+      | "veryl_cdc" ->
+          expect st "=";
+          let value = peek_text st 0 in
+          if String.length value < 2 || value.[0] <> '"' then
+            fail st "veryl_cdc requires a string: source_clock -> destination_clock : signals";
+          let specification = String.sub value 1 (String.length value - 2) in
+          let intent =
+            try
+              let inner = { tokens = Lexer.tokenize specification; position = 0 } in
+              let from_clock = ident inner in
+              expect inner "-";
+              expect inner ">";
+              let to_clock = ident inner in
+              expect inner ":";
+              let rec signals acc =
+                let signal = ident inner in
+                if List.mem signal acc then fail inner "duplicate CDC signal";
+                let next = signal :: acc in
+                if accept inner "," then signals next else List.rev next in
+              let signals = signals [] in
+              if peek_text inner 0 <> "" then fail inner "unexpected CDC metadata";
+              { from_clock; to_clock; signals }
+            with Lexer.Error _ | Error _ ->
+              fail st "invalid veryl_cdc syntax; expected source_clock -> destination_clock : unique signals" in
+          advance st;
+          Crossing intent
+      | _ -> fail st ("unsupported source attribute " ^ name) in
+    expect st "*";
+    expect st ")";
+    Some result
+  end
+
 let binary_precedence = function
   | "||" -> 1
   | "&&" -> 2
@@ -372,6 +414,10 @@ and parse_ports st : port list =
   else begin
     let rec loop ~direction ~ptype =
       let comments = (current st).Lexer.comments in
+      let shared_sync_reset = match parse_attribute st with
+        | None -> false
+        | Some Shared_sync_reset -> true
+        | Some (Crossing _) -> fail st "veryl_cdc is only valid on an assignment" in
       let explicit_direction =
         match peek_text st 0 with
         | "input" ->
@@ -401,6 +447,7 @@ and parse_ports st : port list =
           direction;
           ptype = (match ptype with Some t -> t | None -> logic_type);
           pname;
+          shared_sync_reset;
         }
       in
       if accept st "," then port :: loop ~direction ~ptype
@@ -425,7 +472,14 @@ and parse_step st : expr * expr =
 
 and parse_stmt st : stmt list =
   let comments = (current st).Lexer.comments in
-  let statement = parse_statement st in
+  let attribute = parse_attribute st in
+  let parsed = parse_statement st in
+  let statement = match attribute, parsed with
+    | None, _ -> parsed
+    | Some (Crossing cdc), Assign assignment -> Assign { assignment with cdc = Some cdc }
+    | Some (Crossing _), (If _ | Case _ | For _ | Block _ | System_stmt _ | Null_stmt | Comment_stmt _) ->
+        fail st "veryl_cdc is only valid on an assignment"
+    | Some Shared_sync_reset, _ -> fail st "veryl_shared_sync_reset is only valid on an input port" in
   if comments = [] then [ statement ] else [ Comment_stmt comments; statement ]
 
 and parse_statement st : stmt =
@@ -507,7 +561,7 @@ and parse_statement st : stmt =
       in
       let rhs = parse_expr st in
       expect st ";";
-      Assign { lhs; rhs; nonblocking }
+      Assign { lhs; rhs; nonblocking; cdc = None }
 
 and is_declaration_start st =
   match peek_text st 0 with
@@ -541,6 +595,20 @@ and parse_branch st : branch =
   else { branch_label = None; branch_body = parse_item st }
 
 and parse_item st : item list =
+  let comments = (current st).Lexer.comments in
+  let attribute = parse_attribute st in
+  let parsed = parse_unattributed_item st in
+  match attribute, parsed with
+  | None, _ -> parsed
+  | Some (Crossing cdc), [Assign_item assignment] ->
+      [Assign_item { assignment with cdc = Some cdc; comments = comments @ assignment.comments }]
+  | Some (Crossing _), ([] | _ :: _ :: _
+      | [Decl_item _ | Always_ff_item _ | Always_comb_item _ | Instance_item _
+        | Generate_for_item _ | Generate_if_item _ | Generate_block_item _ | System_item _]) ->
+      fail st "veryl_cdc is only valid on an assignment"
+  | Some Shared_sync_reset, _ -> fail st "veryl_shared_sync_reset is only valid on an input port"
+
+and parse_unattributed_item st : item list =
   let token = current st in
   let comments = token.Lexer.comments in
   let text = token.Lexer.text in
@@ -604,7 +672,7 @@ and parse_item st : item list =
       expect st "=";
       let rhs = parse_expr st in
       expect st ";";
-      [ Assign_item { id = fresh_id (); comments; lhs; rhs } ]
+      [ Assign_item { id = fresh_id (); comments; lhs; rhs; cdc = None } ]
   | "always_ff" ->
       advance st;
       expect st "@";

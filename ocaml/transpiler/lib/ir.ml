@@ -22,6 +22,12 @@ type binop =
   | Logic_and
   | Logic_or
   | Shift_right
+  | Add
+  | Subtract
+  | Less
+  | Less_equal
+  | Greater
+  | Greater_equal
   | Equal
   | Not_equal
 
@@ -78,4 +84,6 @@ type modul = {
   mod_inputs : arg list;
   mod_outputs : arg list;
   mod_body : stmt list;
+  mod_dependencies : (string * string list) list;
+  mod_forward : bool;
 }

@@ -1,7 +1,7 @@
 # Spade co-simulation
 
-These checks compare supported leaves and full nibble/instruction-memory hierarchies
-with authored SystemVerilog, not a translated CPU or brick. Follow the [coding rules](../../coding_rules/README.md).
+These checks compare supported leaves, full nibble/instruction-memory hierarchies,
+and full CPUs with authored SystemVerilog. They do not establish brick equivalence. Follow the [coding rules](../../coding_rules/README.md).
 
 ## Prefix-output ALU
 
@@ -141,7 +141,7 @@ It requires:
   follow the existing dynamic storage-array word read; this does not enable runtime
   indexed starts on flattened integers.
 - Eight exact public-CLI rejection diagnostics with no partially emitted files,
-  two successful canonical translations, three remaining blocker probes, and
+  four successful canonical translations, one remaining brick blocker probe, and
   byte-identical regeneration of the three existing leaves. The separate OCaml public-API suite covers additional invalid
   widths/bounds, scalar rank, overlapping/missing drivers, name collisions and
   unsupported write shapes.
@@ -177,8 +177,8 @@ and parent shadowing, reset, enable holds and old-state sequential reads. Narrow
 `VARHIDDEN` suppressions in the authored fixture allow deliberate shadowing; other
 Verilator warnings remain fatal. Yosys checks the emitted Verilog, and Verilator checks
 its Yosys-regenerated bit-split netlist. The gate also checks eight exact CLI rejection
-diagnostics with no emitted files, two successful canonical translations and three
-remaining CPU/brick blocker probes using CPU dependency closures.
+diagnostics with no emitted files, four successful canonical translations and one
+remaining brick blocker probe. CPU probes use dependency-only source closures.
 A wrong selected-branch expression is retranslated and recompiled; the comparison
 must reject that mutation rather than report a false pass.
 Controls and data in this fixture are known-valued; this is not a full CPU simulation.
@@ -221,9 +221,47 @@ by disabled parameters; no warning is suppressed and the raw simulated interface
 unchanged. Generated files, native renamed copies and RTL hashes stay under a new
 `target/spade-canonical-*` directory. All tools run locally; no image build is needed.
 
+## Full canonical CPU
+
+```sh
+PYTHONPYCACHEPREFIX=target/pycache python3 spade/test/check_cpu.py \
+  --transpiler target/dune-spade-hierarchy/default/transpiler/bin/main.exe \
+  --spade target/spade-lowering-tools/install/bin/spade
+```
+
+The runner specializes only a parent wrapper's `SLICES` parameter, translates the
+unchanged core, nibbles and all eight instruction banks, and compiles every emitted
+entity. Defaults are **2, 3 and 8 nibbles** (8-, 12- and 32-bit datapaths). It retains
+raw HDL, native renamed copies, RTL SHA-256 hashes and lint netlists under
+`target/spade-cpu-*`. It caps virtual memory at 3 GiB and gives Spade a 64 MiB stack;
+all compiler/simulator invocations are local and single-process.
+
+Each width passes **14,082 public-port comparisons** (**42,246 total**), including:
+
+- 96 reset-separated ADD, SUB and XOR programs loaded through the real instruction
+  memory port, with independent wrapping arithmetic/store expectations;
+- accepted-request counting, memory-ready stalls, delayed responses and low/high
+  bank accesses through the full CPU controller;
+- LDI/OUT, DLY, WAIT on a runtime-selected pin, a pin-conditioned branch over an
+  illegal instruction, reserved-condition trapping and held trap metadata;
+- before/after-edge comparison with native RTL, including all known link outputs.
+
+Architectural/control outputs are compared every cycle. Request data is checked
+only when valid, trap metadata only when trapped, and links only when the native
+link vector is fully known. Invalid pipeline contents and uninitialized register/Q
+views are not asserted to have four-state equivalence. Stimulus controls and memory
+addresses are known-valued. The test does not establish arbitrary X/Z-control or
+one-bit Z behavior, nor a multi-core U-cascade or complete brick equivalence.
+
+Every width requires warning-fatal authored-design Verilator lint, Icarus co-simulation
+of untouched Spade-generated HDL, Yosys synthesis/`check -assert`, and warning-fatal
+Verilator lint of a flattened, bit-split, cleaned netlist. Unused split input bits
+are removed only in that lint netlist, never from the simulated interface.
+A retranslated/recompiled PC-increment mutation must fail the public-port bench.
+
 ## Limits
 
-These benches do not cover a full Spade CPU or brick.
+These benches do not cover a full Spade brick or a multi-core U cascade.
 Memory controls/addresses are known-valued; X/Z control equivalence is not established.
 The backend rejects unsupported constructs rather than approximating their semantics.
 See [the validation report](../../ocaml/transpiler/VALIDATION.md) for the full-CPU/full-brick

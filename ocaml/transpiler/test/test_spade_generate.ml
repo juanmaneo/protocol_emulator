@@ -180,8 +180,8 @@ let () =
        "module unknown_condition(input logic a, output logic y); if (1'bx) assign y=a; else assign y=~a; endmodule",
        "x, z and ? are not supported");
       ("unsupported constant operator",
-       "module unsupported_condition(input logic a, output logic y); if (1 << 2) assign y=a; else assign y=~a; endmodule",
-       "constant operator << is not supported");
+       "module unsupported_condition(input logic a, output logic y); if (1 >>> 2) assign y=a; else assign y=~a; endmodule",
+       "constant operator >>> is not supported");
       ("constant arithmetic overflow",
        "module overflow_condition(input logic a, output logic y); if (2147483647 + 1) assign y=a; else assign y=~a; endmodule",
        "constant arithmetic overflow");
