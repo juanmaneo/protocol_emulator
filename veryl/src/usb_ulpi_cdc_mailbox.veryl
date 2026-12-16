@@ -1,0 +1,90 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// One outstanding bundled-data transfer, with two-flop request/ack synchronizers.
+// Both clocks must run during common synchronous reset; independent resets are
+// NOT supported. Constrain the bundled bus and synchronizers at physical design.
+module usb_ulpi_cdc_mailbox #(
+    param WIDTH: i32 = 8,
+) (
+    src_clk  : input  'sv_domain_src_clk clock       ,
+    dst_clk  : input  'sv_domain_dst_clk clock       ,
+    rst_n    : input                     logic       ,
+    src_valid: input  'sv_domain_src_clk logic       ,
+    src_ready: output 'sv_domain_src_clk logic       ,
+    src_data : input  'sv_domain_src_clk logic<WIDTH>,
+    dst_valid: output 'sv_domain_dst_clk logic       ,
+    dst_ready: input  'sv_domain_dst_clk logic       ,
+    dst_data : output 'sv_domain_dst_clk logic<WIDTH>,
+) {
+    var continuous_src_ready: 'sv_domain_src_clk tri logic;
+    assign src_ready = continuous_src_ready;
+    var continuous_dst_valid: 'sv_domain_dst_clk tri logic;
+    assign dst_valid = continuous_dst_valid;
+    unsafe (cdc) {
+        let cdc_rst_n_sv_domain_dst_clk: 'sv_domain_dst_clk tri logic = rst_n;
+    }
+    unsafe (cdc) {
+        let cdc_rst_n_sv_domain_src_clk: 'sv_domain_src_clk tri logic = rst_n;
+    }
+    if (WIDTH <: 1) :g_bad_width {
+        embed (inline) sv{{{
+            $error("usb_ulpi_cdc_mailbox WIDTH must be at least 1");
+        }}}
+    }
+    var data_q: 'sv_domain_src_clk logic<WIDTH>;
+    unsafe (cdc) {
+        let cdc_data_q_sv_domain_dst_clk: 'sv_domain_dst_clk tri logic<WIDTH> = data_q;
+    }
+    var request_q                   : 'sv_domain_src_clk logic           ;
+    unsafe (cdc) {
+        let cdc_request_q_sv_domain_dst_clk: 'sv_domain_dst_clk tri logic = request_q;
+    }
+    var acknowledge_q                  : 'sv_domain_dst_clk logic    ;
+    unsafe (cdc) {
+        let cdc_acknowledge_q_sv_domain_src_clk: 'sv_domain_src_clk tri logic = acknowledge_q;
+    }
+    // Board constraints must mark these two chains as synchronizers and prevent
+    // retiming; source CDC-intent metadata does not supply physical constraints.
+    var request_sync_q    : 'sv_domain_dst_clk logic<(1 + 1)>;
+    var acknowledge_sync_q: 'sv_domain_src_clk logic<(1 + 1)>;
+    var src_release_q     : 'sv_domain_src_clk logic<(1 + 1)>;
+    var dst_release_q     : 'sv_domain_dst_clk logic<(1 + 1)>;
+    assign continuous_src_ready = ((cdc_rst_n_sv_domain_src_clk && src_release_q[1])
+        && (request_q == acknowledge_sync_q[1]));
+    assign continuous_dst_valid = ((cdc_rst_n_sv_domain_dst_clk && dst_release_q[1])
+        && (request_sync_q[1] != acknowledge_q));
+    // RTL parsers accept this metadata on a procedural, not continuous, assignment.
+    always_comb {
+        dst_data = (if dst_valid ? cdc_data_q_sv_domain_dst_clk : '0);
+    }
+    // data_q cannot change again until the destination consumes it and the ACK
+    // traverses two source edges. It has settled before the request becomes valid.
+    always_ff (src_clk) {
+        if !cdc_rst_n_sv_domain_src_clk {
+            src_release_q      = 2'b00;
+            acknowledge_sync_q = 2'b00;
+            request_q          = 1'b0;
+            data_q             = '0;
+        } else {
+            src_release_q      = {src_release_q[0], 1'b1};
+            acknowledge_sync_q = {acknowledge_sync_q[0], cdc_acknowledge_q_sv_domain_src_clk};
+            if (src_valid && src_ready) {
+                data_q    = src_data;
+                request_q = !request_q;
+            }
+        }
+    }
+    always_ff (dst_clk) {
+        if !cdc_rst_n_sv_domain_dst_clk {
+            dst_release_q  = 2'b00;
+            request_sync_q = 2'b00;
+            acknowledge_q  = 1'b0;
+        } else {
+            dst_release_q  = {dst_release_q[0], 1'b1};
+            request_sync_q = {request_sync_q[0], cdc_request_q_sv_domain_dst_clk};
+            if (dst_valid && dst_ready) {
+                acknowledge_q = request_sync_q[1];
+            }
+        }
+    }
+}

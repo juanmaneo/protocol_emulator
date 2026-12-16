@@ -1,0 +1,175 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// Opt-in ULPI 1.1 immediate-register startup for an FS/LS peripheral only.
+// Requires an externally reset, awake PHY supplying clk. No VBUS drive, host,
+// chirp or low-power wakeup. rst_n is synchronous. See docs/usb_ulpi.md.
+module usb_ulpi_phy_config #(
+    param LOW_SPEED     : bit = 1'b0,
+    param TIMEOUT_CYCLES: i32 = 1024,
+) (
+    clk         : input  clock         ,
+    rst_n       : input  logic         ,
+    ulpi_data_i : input  logic<(7 + 1)>,
+    ulpi_dir    : input  logic         ,
+    ulpi_nxt    : input  logic         ,
+    ulpi_data_o : output logic<(7 + 1)>,
+    ulpi_data_oe: output logic         ,
+    ulpi_stp    : output logic         ,
+    ready       : output logic         ,
+    error       : output logic<(1 + 1)>,
+) {
+    var continuous_ulpi_data_oe: tri logic;
+    assign ulpi_data_oe = continuous_ulpi_data_oe;
+    var continuous_ready: tri logic;
+    assign ready = continuous_ready;
+    const TIMER_WIDTH     : i32            = (if (TIMEOUT_CYCLES >: 1) ? $clog2(TIMEOUT_CYCLES) : 1);
+    const FUNCTION_CONTROL: logic<(7 + 1)> = (if LOW_SPEED ? 8'h46 : 8'h45);
+    if (TIMEOUT_CYCLES <: 16) :g_bad_timeout {
+        embed (inline) sv{{{
+            $error("usb_ulpi_phy_config TIMEOUT_CYCLES must be at least 16");
+        }}}
+    }
+    enum state_t: logic<(3 + 1)> {
+        WAIT_BUS,
+        PRIME,
+        COMMAND,
+        WRITE_DATA,
+        WRITE_STOP,
+        READ_TURN,
+        READ_DATA,
+        COMPLETE,
+        FAILED,
+    }
+    var state_q         : state_t               ;
+    var step_q          : logic    <(1 + 1)>    ;
+    var timer_q         : logic    <TIMER_WIDTH>;
+    var dir_q           : logic                 ;
+    var bus_valid_q     : logic                 ;
+    var link_owns       : tri logic             ;
+    var deadline_expired: tri logic             ;
+    var expected_data   : tri logic<(7 + 1)>    ;
+    var command_data    : tri logic<(7 + 1)>    ;
+    assign expected_data           = (if step_q[0] ? FUNCTION_CONTROL : 8'h00);
+    assign command_data            = {(if step_q[1] ? 2'b11 : 2'b10), (if step_q[0] ? 6'h04 : 6'h0a)};
+    assign link_owns               = (((rst_n && bus_valid_q) && !ulpi_dir) && !dir_q);
+    assign continuous_ulpi_data_oe = link_owns;
+    assign continuous_ready        = (rst_n && (state_q == state_t::COMPLETE));
+    type cast_signed_TIMER_WIDTH = signed logic<TIMER_WIDTH>;
+    assign deadline_expired = (timer_q == (((TIMEOUT_CYCLES - 1)) as cast_signed_TIMER_WIDTH));
+    always_comb {
+        ulpi_data_o = 8'h00;
+        ulpi_stp    = 1'b0;
+        if link_owns {
+            if ((state_q == state_t::PRIME) || (state_q == state_t::COMMAND)) {
+                ulpi_data_o = command_data;
+            } else if (state_q == state_t::WRITE_DATA) {
+                ulpi_data_o = expected_data;
+            } else if (state_q == state_t::WRITE_STOP) {
+                ulpi_stp = 1'b1;
+            } else {
+                ulpi_data_o = 8'h00;
+            }
+        }
+    }
+    always_ff (clk) {
+        if !rst_n {
+            dir_q       = 1'b1;
+            bus_valid_q = 1'b0;
+        } else {
+            dir_q       = ulpi_dir;
+            bus_valid_q = 1'b1;
+        }
+    }
+    // Expiry reports failure immediately, but cannot cancel an offered ULPI byte.
+    // Drain it through acknowledgement/STP or DIR preemption before going idle.
+    // A permanently stalled or stopped PHY still requires external reset/recovery.
+    always_ff (clk) {
+        if !rst_n {
+            state_q = state_t::WAIT_BUS;
+            step_q  = 2'd0;
+            timer_q = '0;
+            error   = 2'd0;
+        } else if ((state_q != state_t::COMPLETE) && (state_q != state_t::FAILED)) {
+            if deadline_expired {
+                error = 2'd1;
+            } else {
+                timer_q = (timer_q + 1'b1);
+            }
+            if (state_q == state_t::WAIT_BUS) {
+                if deadline_expired {
+                    state_q = state_t::FAILED;
+                } else if link_owns {
+                    state_q = state_t::PRIME;
+                }
+            } else if (state_q == state_t::PRIME) {
+                if ulpi_dir {
+                    if deadline_expired {
+                        state_q = state_t::FAILED;
+                    } else {
+                        state_q = state_t::WAIT_BUS;
+                    }
+                } else {
+                    state_q = state_t::COMMAND;
+                }
+            } else if (state_q == state_t::COMMAND) {
+                if ulpi_dir {
+                    if deadline_expired {
+                        state_q = state_t::FAILED;
+                    } else {
+                        state_q = state_t::WAIT_BUS;
+                    }
+                } else if (link_owns && ulpi_nxt) {
+                    if step_q[1] {
+                        state_q = state_t::READ_TURN;
+                    } else {
+                        state_q = state_t::WRITE_DATA;
+                    }
+                }
+            } else if (state_q == state_t::WRITE_DATA) {
+                if ulpi_dir {
+                    if deadline_expired {
+                        state_q = state_t::FAILED;
+                    } else {
+                        state_q = state_t::WAIT_BUS;
+                    }
+                } else if (link_owns && ulpi_nxt) {
+                    state_q = state_t::WRITE_STOP;
+                }
+            } else if (state_q == state_t::WRITE_STOP) {
+                // ULPI 3.8.3.3: DIR takeover in the STP cycle still completes a write.
+                if deadline_expired {
+                    state_q = state_t::FAILED;
+                } else {
+                    step_q  = (step_q + 1'b1);
+                    state_q = state_t::WAIT_BUS;
+                }
+            } else if (state_q == state_t::READ_TURN) {
+                // Immediate read has exactly one turnaround cycle after command ACK.
+                // NXT high instead indicates receive preemption, not register data.
+                if (ulpi_dir && !ulpi_nxt) {
+                    state_q = state_t::READ_DATA;
+                } else if deadline_expired {
+                    state_q = state_t::FAILED;
+                } else {
+                    state_q = state_t::WAIT_BUS;
+                }
+            } else if (state_q == state_t::READ_DATA) {
+                if deadline_expired {
+                    state_q = state_t::FAILED;
+                } else if (!ulpi_dir || ulpi_nxt) {
+                    state_q = state_t::WAIT_BUS;
+                } else if ((ulpi_data_i & 8'h7f) != expected_data) {
+                    error   = 2'd2;
+                    state_q = state_t::FAILED;
+                } else if (step_q == 2'd3) {
+                    state_q = state_t::COMPLETE;
+                } else {
+                    step_q  = (step_q + 1'b1);
+                    state_q = state_t::WAIT_BUS;
+                }
+            } else {
+                state_q = state_t::WAIT_BUS;
+            }
+        }
+    }
+}

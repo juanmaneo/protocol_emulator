@@ -15,6 +15,11 @@ It is a standalone **same-clock buffering/controller layer**, not a USB transact
 controller or CDC. The frontend's interface below remains unchanged; the wrapper's
 separate application interface is described under [Packet buffer](#packet-buffer).
 
+The optional [`usb_ulpi_fs_cdc_link`](../systemverilog/rtl/usb_ulpi_fs_cdc_link.sv)
+now composes that unchanged buffer with concrete FS/LS peripheral PHY setup and
+controller-facing CDC channels. See [Opt-in configured CDC link](#opt-in-configured-cdc-link).
+It is not connected to a canonical top, CPU, Brick, or physical harness.
+
 ## Clock, reset, and PHY interface
 
 All interfaces use the running **60 MHz ULPI clock**, including low-speed USB.
@@ -330,3 +335,206 @@ Protocol references used by the implementation are ULPI 1.1, sections 2.3.1-2.3.
 ([specification mirror](https://cdn.sparkfun.com/assets/4/3/e/3/2/ULPI_v1_1.pdf)),
 and Microchip AN19.17, table 2-1, section 5.1, table 5-2, sections 5.2.2 and 5.3
 ([application note](https://ww1.microchip.com/downloads/en/Appnotes/AN19.17-Application-Note-DS00002944A.pdf)).
+
+## Opt-in configured CDC link
+
+Three separate modules add integration without changing either existing module's
+ports, packet semantics, or ULPI timing:
+
+- [`usb_ulpi_phy_config`](../systemverilog/rtl/usb_ulpi_phy_config.sv): startup
+  register writes/readback on the PHY clock, with a bounded deadline.
+- [`usb_ulpi_cdc_mailbox`](../systemverilog/rtl/usb_ulpi_cdc_mailbox.sv): one
+  outstanding elastic bundled-data transfer between independent clocks.
+- [`usb_ulpi_fs_cdc_link`](../systemverilog/rtl/usb_ulpi_fs_cdc_link.sv): PHY setup,
+  the real packet buffer/frontend, three CDC mailboxes, and sticky status
+  synchronizers. It is an integration point for a transaction controller, **not
+  an implementation of USB transactions or endpoints**.
+
+### Concrete peripheral configuration
+
+The setup engine assumes an **externally reset, awake, 8-bit SDR ULPI PHY** with
+its 60 MHz clock already running and its interface-control defaults intact.
+`LOW_SPEED=0` selects FS; `LOW_SPEED=1` selects LS. This parameter does not change
+the ULPI clock and is not automatic speed negotiation. Both configurations use
+normal OpMode and the peripheral termination. The exact immediate transactions
+are:
+
+| Step | Command | Register/data |
+| --- | --- | --- |
+| 0 | `8A` | Write OTG Control (`0A`) = `00`: no DP/DM pulldowns, no VBUS drive/charge/discharge, internal VBUS indication. |
+| 1 | `84` | Write Function Control (`04`) = `45` FS or `46` LS: XcvrSelect FS/LS, TermSelect=1, OpMode=normal, Reset=0, SuspendM=1. |
+| 2 | `CA` | Read OTG Control and require `(data & 7F) == 00`. |
+| 3 | `C4` | Read Function Control and require `(data & 7F) == 45` or `46`. |
+
+Bit 7 is reserved in both registers and is excluded from verification. This
+sequence enables the device pullup; **the board/controller must ensure valid
+VBUS and safe attachment before releasing reset**. It is not host configuration
+and must not be used to drive host traffic. No vendor-specific registers,
+ULPI low-power wakeup, PHY reset pin, or Interface Control recovery are provided.
+
+Commands include a full initial cycle; writes hold data through NXT stalls and
+terminate with `00+STP`. Read command acceptance is followed by one DIR turnaround
+cycle and a register-data cycle with **NXT low**. DIR/NXT receive preemption
+retries the same operation, including during read turnaround/data; it does not
+interpret USB data as register contents. DIR assertion in the write-STP cycle
+completes the write, as required by ULPI 1.1 §3.8.3.3. Startup traffic is not
+published as packet data. During setup the packet frontend tracks actual DIR
+history, while its receive data/NXT are masked and TX is disabled. After the final
+readback succeeds, the very next same-DIR RxCmd is delivered without another
+reset/acquisition bubble. Actual DIR transitions still exclude their turnaround
+byte exactly as in the original frontend; the final register byte is not a packet
+byte.
+
+`ready` latches high only after both readbacks. `error=0` means no detected
+failure, **not** necessarily completion; `1` means deadline expiry, `2` means
+readback mismatch, and `3` is unused. Failure is sticky and leaves packet
+transport disabled. Only common reset restarts setup. `TIMEOUT_CYCLES` is at
+least 16 (default 1024); the wrapper's name for it is `CONFIG_TIMEOUT_CYCLES`.
+The deadline covers the entire sequence, including initial bus ownership and
+all retries. Expiry latches error 1 on that exact edge, even if a command or data
+byte is acknowledged on the edge, and prevents later setup success or another
+register access. It does **not** withdraw an outstanding command/data byte:
+that offer remains stable until NXT acceptance, with a write finishing through
+its data and `00+STP`, or until DIR preempts it. Therefore an already offered
+write may complete after error reporting. A PHY that stalls forever can keep the
+offer pending forever; coordinated external PHY/link reset is required to cancel
+it. The deadline is not a bus-release deadline and cannot detect a stopped clock;
+use an external clock supervisor.
+Protocol basis: ULPI 1.1 §3.8.3.1–3.8.3.3 and tables 22/24.
+
+### Clock domains, channels, and reset
+
+`sys_clk` and `phy_clk` may have unrelated frequencies and phases. Every `sys_*`
+port belongs to `sys_clk`; ULPI pads and all `phy_*` ports belong to `phy_clk`.
+`rst_n` is a **common synchronous active-low reset**, sampled by both clocks.
+Hold it low across multiple rising edges of **both** clocks. Each mailbox delays
+local release by two edges. Both clocks must run during reset; independently
+resetting/stopping one side and releasing the other is not supported. Reset gates
+valid/ready immediately, discards queued/partial packets, pending CDC words and
+results, clears loss/status, and restarts PHY setup. It synthesizes no completion.
+Reset during physical TX still requires coordinated PHY handling.
+
+| Wrapper ports | Contract |
+| --- | --- |
+| `sys_phy_ready`, `sys_phy_error[1:0]` | Two-stage synchronized startup status; application TX is disabled before verified setup. |
+| `sys_tx_valid/ready/data[7:0]/last` | Elastic raw packet input, including PID/CRC. `last` and data cross atomically in one 9-bit word. |
+| `sys_tx_result_valid/ready/status[2:0]` | Ordered, elastic buffer results 0–5, with the unchanged meanings above. |
+| `sys_rx_valid/ready/data[7:0]/last/empty/error[1:0]` | Elastic 12-bit bundled receive record beats with the unchanged complete-packet/error semantics. |
+| `sys_rx_overflow` | Synchronized sticky loss indication, cleared **only by common reset** in this wrapper. It is not a packet count or an ordered descriptor. |
+| `phy_tx_allow`, `phy_tx_abort` | **PHY-domain** scheduling/abort inputs, not asynchronous system controls. The transaction controller must meet USB scheduling/inter-packet timing here. |
+| `phy_tx_active`, `phy_rx_cmd_valid`, `phy_rx_cmd[7:0]` | Raw **PHY-domain** activity and non-elastic RxCmd outputs, deliberately not presented as system-domain pulses. |
+
+Each CDC mailbox uses a request toggle and an acknowledgement toggle with two
+receiving stages each. The source holds the entire word from acceptance until
+acknowledgement returns; destination backpressure therefore holds data/metadata
+stable. There is no independently synchronized changing data bus. Status
+synchronizers carry only sticky bits which transition from zero once per reset.
+
+There is just **one outstanding word per mailbox**, in addition to the existing
+two packet slots. Round-trip synchronization limits sustained throughput; this
+is a conservative integration path, not a bandwidth guarantee. TX remains fully
+staged in the PHY domain before launch, so system clock bubbles cannot cause a
+PHY byte underrun. RX still cannot throttle the PHY: sustained backpressure
+causes the existing whole-packet loss/truncation policy and sticky overflow.
+After overflow the controller must resynchronize transaction state or reset.
+The wrapper intentionally has no asynchronous overflow-clear pulse or ambiguous
+cross-domain per-packet abort. Integrators needing different queue depths or
+scheduling should design a separate controller rather than alter these APIs.
+
+### Integration verification
+
+```sh
+sh scripts/check_usb_ulpi_integration.sh
+```
+
+The runner is sequential, limits address space to **2 GiB**, bounds individual
+tools to 120 seconds and each simulation to 20 seconds, and writes all artifacts
+to `target/usb-ulpi-integration/` (the unchanged frontend gate also writes to its
+existing `target/usb-ulpi-front-end/`). Benches also have simulation-time fatal
+deadlines. It never starts a server/container build or changes a canonical top.
+
+It runs warning-fatal compile/lint/synthesis and rejects latches and negative-edge
+storage. The 16 new-unit configurations compare every sampled public output
+between RTL and flattened ABC-mapped netlists; the five legacy buffer cases run
+the existing independent scoreboards and compare their summary counts. The
+matrix includes:
+
+- PHY configuration at both speeds: exact command/data values, NXT stalls,
+  command/write/read preemption and retry, readback mismatch, deadline on NXT or
+  DIR, exact-deadline command/data ACK, stable nonzero command/data after expiry,
+  late ACK, late/exact DIR preemption, deadline during STP, write-STP takeover,
+  sticky success/failure, and reset during setup.
+- CDC widths **1, 3, 9, 12**, with source/destination half-periods **3/11 and 11/3**
+  and a phase offset: independent ordered-word scoreboard, backpressure,
+  destination clock pause, reset discarding in-flight data, and recovery.
+- Integrated capacities **1, 3, 5**, both speeds, system half-periods **3 or 17**
+  versus PHY half-period **5** with a phase offset: setup gating, full queues,
+  NXT stalls, ordered held results, invalid PID/overlength rejection without a
+  command, abort and DIR takeover, RX normal/empty/error/truncated/dropped records,
+  sticky overflow, reset with queued RX/TX, active TX and parked results, fresh
+  setup after reset, synchronized setup timeout failure, final-C4-read followed
+  immediately by same-DIR RxCmd `10` and the complete `C3,5A` record (capacities
+  3/5), and exclusion of an actual DIR-turnaround byte. Capacity 1 checks the
+  corresponding one-byte handoff record without requiring impossible storage.
+- Unchanged frontend regression and packet-buffer capacities **1, 2, 3, 5, 128**.
+  Invalid mailbox width, deadline and packet capacity must fail elaboration.
+
+The independent scoreboards use public handshake/pad signals, not DUT hierarchy.
+Simulation trace equality alone is finite-stimulus evidence, not analog CDC or
+USB compliance proof. The gate additionally requires formal equivalence for
+both configuration modes and all mailbox widths. These `check_config_*_formal.log`
+and `check_cdc_*_formal.log` proofs use explicit FSM recoding maps and
+`clk2fflogic` to model separate clock edges, with `equiv_status -assert` requiring
+no unproven cells. This proves digital implementation equivalence, not
+metastability behavior. **The integrated wrapper has trace equivalence, not a
+completed unbounded formal proof**: before the handoff/timeout fixes, an
+exploratory four-step induction for capacity 1 left 106 cells unproven; an
+eight-step undefined-state attempt exceeded
+its 40-second per-tool bound. Those diagnostics are retained in
+`check_link_1_0_formal.log` and `formal_link_extended.log`, not reported as passes.
+
+The runner requires `dune` and `veryl` and regenerates all five ULPI modules in
+an isolated target tree. Generated build, warning-fatal lint and formatted-source
+parity are mandatory, including the checked-in
+[`usb_ulpi_cdc_mailbox.veryl`](../veryl/src/usb_ulpi_cdc_mailbox.veryl),
+[`usb_ulpi_fs_cdc_link.veryl`](../veryl/src/usb_ulpi_fs_cdc_link.veryl), and
+[`usb_ulpi_phy_config.veryl`](../veryl/src/usb_ulpi_phy_config.veryl). The 16 new-unit
+configurations and five buffer capacities also compare their authored and
+emitted-HDL traces using the same public-port scoreboards. There is no
+unsupported-generation success branch or missing-tool skip.
+
+Six source metadata attributes record the intentional boundaries: one
+`veryl_shared_sync_reset` input in each multi-clock module, three `veryl_cdc`
+reads in the mailbox (request, acknowledgement and held data), and the wrapper's
+first status-synchronizer capture. The shared emitter validates these contracts,
+retains distinct source/destination clock domains, and emits narrowly scoped
+continuous identity nets for only those crossings. Ordinary reads and second
+synchronizer stages remain domain-checked. These attributes preserve the
+existing RTL/reset timing; they do not add synchronizers, authorize arbitrary
+CDC, or replace physical constraints. No generated HDL is hand-edited.
+
+### Remaining PHY/board/controller blockers
+
+No actual board or external PHY was exercised. Before physical use:
+
+1. Select the PHY/board, validate reset/clock-startup and the register assumptions,
+   wire data through I/O pads, constrain the 60 MHz ULPI clock and all input/output
+   delays, and prove turnaround/electrical compatibility on hardware.
+2. Provide board-specific CDC constraints: mark both request/ack stages and the
+   sticky status stages as synchronizers, prevent retiming/merging, constrain
+   bundled-data maximum delay/skew relative to the receiving clock, analyze
+   reset crossings, and perform CDC/MTBF review. The source CDC-intent metadata
+   supplies none of these physical properties; they remain explicit board
+   constraints rather than implications of simulation or generic synthesis.
+3. Provide VBUS/attach/reset/suspend policy, legal PID/CRC generation/validation,
+   endpoint/transaction state, USB inter-packet timing and response deadlines,
+   retry policy, and recovery from finite RX overflow. No existing synthesizable
+   transaction controller was available to connect within this workstream.
+4. Implement eventual top-level integration in a separately authorized
+   workstream, preserving the documented reset and CDC contracts. Generated
+   digital equivalence is not board signoff. Canonical TT tops, `br_brick`, CPU
+   firmware, and physical baseline inputs are untouched here.
+
+There is **no 480 Mbit/s, high-speed transport, USB conformance, electrical
+compliance, or physical timing-closure claim**. These additions remain opt-in
+FS/LS digital transport components.

@@ -1,0 +1,226 @@
+// SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
+// SPDX-License-Identifier: Apache-2.0
+// Opt-in controller-facing packet link: PHY startup, unchanged FS/LS packet
+// buffer, and elastic CDC. This is not a USB transaction/endpoint controller.
+// sys_* ports use sys_clk; phy_* ports and pads use phy_clk. Common reset must
+// be sampled by both clocks. RX overflow is sticky until that common reset.
+module usb_ulpi_fs_cdc_link #(
+    param MAX_PACKET_BYTES     : i32 = 128 ,
+    param LOW_SPEED            : bit = 1'b0,
+    param CONFIG_TIMEOUT_CYCLES: i32 = 1024,
+) (
+    sys_clk             : input  'sv_domain_sys_clk clock         ,
+    phy_clk             : input  'sv_domain_phy_clk clock         ,
+    rst_n               : input                     logic         ,
+    ulpi_data_i         : input  'sv_domain_phy_clk logic<(7 + 1)>,
+    ulpi_dir            : input  'sv_domain_phy_clk logic         ,
+    ulpi_nxt            : input  'sv_domain_phy_clk logic         ,
+    ulpi_data_o         : output 'sv_domain_phy_clk logic<(7 + 1)>,
+    ulpi_data_oe        : output 'sv_domain_phy_clk logic         ,
+    ulpi_stp            : output 'sv_domain_phy_clk logic         ,
+    sys_phy_ready       : output 'sv_domain_sys_clk logic         ,
+    sys_phy_error       : output 'sv_domain_sys_clk logic<(1 + 1)>,
+    sys_tx_valid        : input  'sv_domain_sys_clk logic         ,
+    sys_tx_ready        : output 'sv_domain_sys_clk logic         ,
+    sys_tx_data         : input  'sv_domain_sys_clk logic<(7 + 1)>,
+    sys_tx_last         : input  'sv_domain_sys_clk logic         ,
+    sys_tx_result_valid : output 'sv_domain_sys_clk logic         ,
+    sys_tx_result_ready : input  'sv_domain_sys_clk logic         ,
+    sys_tx_result_status: output 'sv_domain_sys_clk logic<(2 + 1)>,
+    sys_rx_valid        : output 'sv_domain_sys_clk logic         ,
+    sys_rx_ready        : input  'sv_domain_sys_clk logic         ,
+    sys_rx_data         : output 'sv_domain_sys_clk logic<(7 + 1)>,
+    sys_rx_last         : output 'sv_domain_sys_clk logic         ,
+    sys_rx_empty        : output 'sv_domain_sys_clk logic         ,
+    sys_rx_error        : output 'sv_domain_sys_clk logic<(1 + 1)>,
+    sys_rx_overflow     : output 'sv_domain_sys_clk logic         ,
+    phy_tx_allow        : input  'sv_domain_phy_clk logic         ,
+    phy_tx_abort        : input  'sv_domain_phy_clk logic         ,
+    phy_tx_active       : output 'sv_domain_phy_clk logic         ,
+    phy_rx_cmd_valid    : output 'sv_domain_phy_clk logic         ,
+    phy_rx_cmd          : output 'sv_domain_phy_clk logic<(7 + 1)>,
+) {
+    var continuous_ulpi_data_o: 'sv_domain_phy_clk tri logic<(7 + 1)>;
+    assign ulpi_data_o = continuous_ulpi_data_o;
+    var continuous_ulpi_data_oe: 'sv_domain_phy_clk tri logic;
+    assign ulpi_data_oe = continuous_ulpi_data_oe;
+    var continuous_ulpi_stp: 'sv_domain_phy_clk tri logic;
+    assign ulpi_stp = continuous_ulpi_stp;
+    var continuous_sys_phy_ready: 'sv_domain_sys_clk tri logic;
+    assign sys_phy_ready = continuous_sys_phy_ready;
+    var continuous_sys_phy_error: 'sv_domain_sys_clk tri logic<(1 + 1)>;
+    assign sys_phy_error = continuous_sys_phy_error;
+    var continuous_sys_tx_ready: 'sv_domain_sys_clk tri logic;
+    assign sys_tx_ready = continuous_sys_tx_ready;
+    var continuous_sys_rx_overflow: 'sv_domain_sys_clk tri logic;
+    assign sys_rx_overflow = continuous_sys_rx_overflow;
+    var continuous_phy_rx_cmd_valid: 'sv_domain_phy_clk tri logic;
+    assign phy_rx_cmd_valid = continuous_phy_rx_cmd_valid;
+    var continuous_phy_rx_cmd: 'sv_domain_phy_clk tri logic<(7 + 1)>;
+    assign phy_rx_cmd = continuous_phy_rx_cmd;
+    unsafe (cdc) {
+        let cdc_rst_n_sv_domain_phy_clk: 'sv_domain_phy_clk tri logic = rst_n;
+    }
+    unsafe (cdc) {
+        let cdc_rst_n_sv_domain_sys_clk: 'sv_domain_sys_clk tri logic = rst_n;
+    }
+    var config_ready               : 'sv_domain_phy_clk logic    ;
+    unsafe (cdc) {
+        let cdc_config_ready_sv_domain_sys_clk: 'sv_domain_sys_clk tri logic          = config_ready;
+    }
+    var config_error                      : 'sv_domain_phy_clk logic    <(1 + 1)>;
+    unsafe (cdc) {
+        let cdc_config_error_sv_domain_sys_clk: 'sv_domain_sys_clk tri logic<(1 + 1)> = config_error;
+    }
+    var config_data                       : 'sv_domain_phy_clk logic    <(7 + 1)>;
+    var config_oe                         : 'sv_domain_phy_clk logic             ;
+    var config_stp                        : 'sv_domain_phy_clk logic             ;
+    var buffer_data_i                     : 'sv_domain_phy_clk logic    <(7 + 1)>;
+    var continuous_buffer_data_i          : 'sv_domain_phy_clk tri logic<(7 + 1)>;
+    assign buffer_data_i = continuous_buffer_data_i;
+    var buffer_nxt           : 'sv_domain_phy_clk logic    ;
+    var continuous_buffer_nxt: 'sv_domain_phy_clk tri logic;
+    assign buffer_nxt = continuous_buffer_nxt;
+    var buffer_tx_ready    : 'sv_domain_phy_clk logic             ;
+    var buffer_rx_cmd_valid: 'sv_domain_phy_clk logic             ;
+    var buffer_rx_cmd      : 'sv_domain_phy_clk logic    <(7 + 1)>;
+    var buffer_data        : 'sv_domain_phy_clk logic    <(7 + 1)>;
+    var buffer_oe          : 'sv_domain_phy_clk logic             ;
+    var buffer_stp         : 'sv_domain_phy_clk logic             ;
+    var tx_mailbox_ready   : 'sv_domain_sys_clk logic             ;
+    var tx_valid           : 'sv_domain_phy_clk logic             ;
+    var tx_ready           : 'sv_domain_phy_clk logic             ;
+    var continuous_tx_ready: 'sv_domain_phy_clk tri logic         ;
+    assign tx_ready = continuous_tx_ready;
+    var tx_word      : 'sv_domain_phy_clk logic<(8 + 1)>;
+    var result_valid : 'sv_domain_phy_clk logic         ;
+    var result_ready : 'sv_domain_phy_clk logic         ;
+    var result_status: 'sv_domain_phy_clk logic<(2 + 1)>;
+    var rx_valid     : 'sv_domain_phy_clk logic         ;
+    var rx_ready     : 'sv_domain_phy_clk logic         ;
+    var rx_data      : 'sv_domain_phy_clk logic<(7 + 1)>;
+    var rx_last      : 'sv_domain_phy_clk logic         ;
+    var rx_empty     : 'sv_domain_phy_clk logic         ;
+    var rx_error     : 'sv_domain_phy_clk logic<(1 + 1)>;
+    var rx_overflow  : 'sv_domain_phy_clk logic         ;
+    unsafe (cdc) {
+        let cdc_rx_overflow_sv_domain_sys_clk: 'sv_domain_sys_clk tri logic = rx_overflow;
+    }
+    // Mark both stages as synchronizers in the eventual board constraints.
+    var status_meta_q: 'sv_domain_sys_clk logic<(3 + 1)>;
+    var status_sync_q: 'sv_domain_sys_clk logic<(3 + 1)>;
+    inst config_engine: usb_ulpi_phy_config #(
+        LOW_SPEED     : LOW_SPEED            ,
+        TIMEOUT_CYCLES: CONFIG_TIMEOUT_CYCLES,
+    ) (
+        clk         : phy_clk                               ,
+        rst_n       : $unsigned(cdc_rst_n_sv_domain_phy_clk),
+        ulpi_data_i : ulpi_data_i                           ,
+        ulpi_dir    : ulpi_dir                              ,
+        ulpi_nxt    : ulpi_nxt                              ,
+        ulpi_data_o : config_data                           ,
+        ulpi_data_oe: config_oe                             ,
+        ulpi_stp    : config_stp                            ,
+        ready       : config_ready                          ,
+        error       : config_error                          ,
+    );
+    // Acquire actual DIR history during setup without interpreting register
+    // traffic as packets. The first post-read RxCmd can arrive with DIR still high.
+    assign continuous_buffer_data_i    = (if config_ready ? ulpi_data_i : 8'h00);
+    assign continuous_buffer_nxt       = (config_ready && ulpi_nxt);
+    assign continuous_tx_ready         = (config_ready && buffer_tx_ready);
+    assign continuous_phy_rx_cmd_valid = (config_ready && buffer_rx_cmd_valid);
+    assign continuous_phy_rx_cmd       = (if phy_rx_cmd_valid ? buffer_rx_cmd : 8'h00);
+    assign continuous_ulpi_data_o      = (if config_ready ? buffer_data : config_data);
+    assign continuous_ulpi_data_oe     = (if config_ready ? buffer_oe : config_oe);
+    assign continuous_ulpi_stp         = (if config_ready ? buffer_stp : config_stp);
+    // These status bits only rise from zero and remain latched until common reset.
+    // No multi-bit counter or changing data word is synchronized this way.
+    always_ff (sys_clk) {
+        if !cdc_rst_n_sv_domain_sys_clk {
+            status_meta_q = 4'b0000;
+            status_sync_q = 4'b0000;
+        } else {
+            status_meta_q = {
+                cdc_rx_overflow_sv_domain_sys_clk, cdc_config_error_sv_domain_sys_clk,
+                cdc_config_ready_sv_domain_sys_clk
+            };
+            status_sync_q = status_meta_q;
+        }
+    }
+    assign continuous_sys_phy_ready   = (cdc_rst_n_sv_domain_sys_clk && status_sync_q[0]);
+    assign continuous_sys_phy_error   = (if cdc_rst_n_sv_domain_sys_clk ? status_sync_q[2:1] : 2'b00);
+    assign continuous_sys_rx_overflow = (cdc_rst_n_sv_domain_sys_clk && status_sync_q[3]);
+    assign continuous_sys_tx_ready    = (sys_phy_ready && tx_mailbox_ready);
+    inst tx_crossing: usb_ulpi_cdc_mailbox #(
+        WIDTH: 9,
+    ) (
+        src_clk  : sys_clk                        ,
+        dst_clk  : phy_clk                        ,
+        rst_n    : rst_n                          ,
+        src_valid: (sys_tx_valid && sys_phy_ready),
+        src_ready: tx_mailbox_ready               ,
+        src_data : {sys_tx_last, sys_tx_data},
+        dst_valid: tx_valid                       ,
+        dst_ready: tx_ready                       ,
+        dst_data : tx_word                        ,
+    );
+    inst result_crossing: usb_ulpi_cdc_mailbox #(
+        WIDTH: 3,
+    ) (
+        src_clk  : phy_clk             ,
+        dst_clk  : sys_clk             ,
+        rst_n    : rst_n               ,
+        src_valid: result_valid        ,
+        src_ready: result_ready        ,
+        src_data : result_status       ,
+        dst_valid: sys_tx_result_valid ,
+        dst_ready: sys_tx_result_ready ,
+        dst_data : sys_tx_result_status,
+    );
+    inst rx_crossing: usb_ulpi_cdc_mailbox #(
+        WIDTH: 12,
+    ) (
+        src_clk  : phy_clk                                               ,
+        dst_clk  : sys_clk                                               ,
+        rst_n    : rst_n                                                 ,
+        src_valid: rx_valid                                              ,
+        src_ready: rx_ready                                              ,
+        src_data : {rx_error, rx_empty, rx_last, rx_data},
+        dst_valid: sys_rx_valid                                          ,
+        dst_ready: sys_rx_ready                                          ,
+        dst_data : {sys_rx_error, sys_rx_empty, sys_rx_last, sys_rx_data},
+    );
+    inst packet_buffer: usb_ulpi_fs_packet_buffer #(
+        MAX_PACKET_BYTES: MAX_PACKET_BYTES,
+    ) (
+        clk              : phy_clk                               ,
+        rst_n            : $unsigned(cdc_rst_n_sv_domain_phy_clk),
+        ulpi_data_i      : buffer_data_i                         ,
+        ulpi_dir         : ulpi_dir                              ,
+        ulpi_nxt         : buffer_nxt                            ,
+        ulpi_data_o      : buffer_data                           ,
+        ulpi_data_oe     : buffer_oe                             ,
+        ulpi_stp         : buffer_stp                            ,
+        tx_allow         : (config_ready && phy_tx_allow)        ,
+        tx_abort         : phy_tx_abort                          ,
+        tx_valid         : (config_ready && tx_valid)            ,
+        tx_ready         : buffer_tx_ready                       ,
+        tx_data          : tx_word[7:0]                          ,
+        tx_last          : tx_word[8]                            ,
+        tx_active        : phy_tx_active                         ,
+        tx_result_valid  : result_valid                          ,
+        tx_result_ready  : result_ready                          ,
+        tx_result_status : result_status                         ,
+        rx_valid         : rx_valid                              ,
+        rx_ready         : rx_ready                              ,
+        rx_data          : rx_data                               ,
+        rx_last          : rx_last                               ,
+        rx_empty         : rx_empty                              ,
+        rx_error         : rx_error                              ,
+        rx_overflow      : rx_overflow                           ,
+        rx_overflow_clear: 1'b0                                  ,
+        rx_cmd_valid     : buffer_rx_cmd_valid                   ,
+        rx_cmd           : buffer_rx_cmd                         ,
+    );
+}
