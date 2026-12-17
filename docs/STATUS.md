@@ -45,16 +45,17 @@ RTL simulation, synthesis and component results are not physical signoff.
 
 ## Physical
 
-- Close five slow-corner setup endpoints at 10.4 ns: the latest same-candidate measurement is
-  **−0.513560 ns**, including the CPU zero-flag path and four wrapper outputs. Do not relax
-  the fixed 1724.16 × 710.64 µm die, U placement or original displacement/capacity bounds.
-- Finish fill, foundry DRC/LVS, final antenna/timing and fresh Tiny Tapeout precheck on that same
-  production-qualified candidate. Its native routing DRC, antenna, slew, capacitance, fanout
-  and hold checks pass, but these are not filled signoff; historical BL precheck is separate.
+- Harden the committed RTL again. The best earlier candidate (CQ: one slow setup endpoint at
+  **−0.326676 ns**, the CPU zero flag; native DRC, antenna, slew, capacitance, fanout and hold
+  clean) was lost with `target/`, together with its target-only ECO scripts
+  ([physical record](../scripts/librelane/staged/RESULTS.md)). The carry-independent zero
+  path now in the RTL targets that endpoint; its timing gain is not yet measured.
+- Close setup at 10.4 ns without relaxing the fixed 1724.16 × 710.64 µm die, U placement or
+  original displacement/capacity bounds, then run fill, foundry DRC/LVS, final antenna/timing
+  and a fresh Tiny Tapeout precheck on that same candidate. Historical BL precheck is separate.
 - Qualify standalone component/corridor results and final PDN/`DRT-0349` disposition. Preserve
   source/tool/PDK/config/report evidence ([physical record](../scripts/librelane/staged/RESULTS.md)).
-- Additional disk headroom is required before further physical exports or aggregate builds;
-  the retained artifacts must not be deleted without authorization.
+
 
 ## Multi-brick
 

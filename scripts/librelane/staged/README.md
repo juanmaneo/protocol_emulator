@@ -15,25 +15,58 @@ These are **separate diagnostic structural copies**, not replacements for produc
 
 ## Host-enabled Tiny Tapeout U flow
 
-**Latest CO result: native antenna/DRC/electrical closure, not timing or
-integrated signoff.** The same CM candidate5 lineage now has fresh extraction
-and actual-native-netlist three-corner STA: **antenna0 / native DRC0 / slew0 /
-capacitance0 / fanout0 / hold violations0**, with zero partially unannotated
-drivers in every corner. A subsequently routed local `wire6216` buf1→buf8
-ECO improves fresh slow setup to −0.681231 ns. CO's actual local carry-driver
-isolation further improves it to **−0.513560 ns**. Three additional routed
-wrapper-driver isolations reduce the remaining failures to **five endpoints**;
-fast/typical setup pass and every electrical/annotation gate remains clean. Independent
-original-origin/ownership/capacity/rows/
-placement/PG checks pass with the unchanged die, 10.4 ns clock and guards.
-The qualified ODB is
-`target/physical-audit/current-host-cn-20261216/runs/co-four-wirepath/local.odb`.
-Two actual SRAM-output buffers and four carry/wrapper-isolation buffers were added,
-and one existing buffer was resized; downstream routes were retained
-and locally stitched. A redundant net6189 M4 bridge was removed to fix a
-freshly discovered RC-extraction topology split, not hidden with patched SPEF.
-See CO/CN in [RESULTS.md](RESULTS.md) for exact receipts and later timing-ECO
-results. Filled foundry DRC/LVS and fresh precheck are not established.
+**All `target/` evidence cited in this file was removed on 2026-12-16** (see
+[RESULTS.md](RESULTS.md)). The results below are a record only; no cited ODB, report or
+target-only driver can be replayed, and a new candidate must be hardened from scratch.
+
+**Latest CQ result: all wrapper-output setup failures closed; one CPU
+zero-flag setup failure remains. Not integrated signoff.** Fresh same-ODB
+RCX and actual-native-netlist three-corner STA measure slow setup
+**−0.326675584718 ns / one endpoint**, versus CO's −0.513560 ns / five.
+Native **antenna0 / DRC0** pass. Every corner retains **slew0 / capacitance0 /
+fanout0 / hold violations0**, with zero partially unannotated drivers.
+Fast/typical setup pass. The exact qualified ODB is
+`target/physical-audit/current-host-cn-20261216/runs/cq-dly1-v2/local.odb`,
+SHA256 `52fce690efcdd2c83cb12166ca9bc8dff89c7f2c45046ea0c555ce09b0686047`.
+
+CQ uses actual local load isolation, a retained-trunk output split and legal
+incident-route resizing, not a global reroute. Production and independent
+complete-history original-origin/ownership/capacity/row/placement audits and
+VPWR/VGND connectivity pass. Maximum original-origin displacement is
+**34.56/37.8 µm**, peak regional utilization **62.610173%**. The fixed
+**1724.16 × 710.64 µm die, 10.4 ns clock, eight-nibble U, one SRAM,
+500/100 µm bounds and 85% capacity guard are unchanged**.
+
+The remaining measured path runs from nibble0 `memwb_reg[0]`, through
+nibble2 operand selection/group generate and shared carry, then nibble7's
+ALU result/zero and core zero-flag `_1204_/D`. `cy[7]` arrives at 8.005195 ns;
+zero-flag D arrives at 11.534521 ns versus 11.207846 ns required. A later
+function-equivalent pin-map trial fails bounded native pin access before DRC;
+no modified ODB or timing gain is accepted. It does not establish that every
+native repair is impossible. Exact receipts, rejected trials and the current
+blocker are in CQ in [RESULTS.md](RESULTS.md) and
+`target/physical-audit/current-host-cn-20261216/result/cq-closure.json`.
+**Filled foundry DRC/LVS and fresh precheck are not established.**
+
+**CR production mapping passes:** pinned native `Yosys.JsonHeader`,
+`Yosys.Synthesis` and both synthesis checkers run on a lean frozen 17-source
+closure, exactly matching the parent's new snapshot. All eight nibbles retain
+two **carry-independent** zero candidates and a **single native mux2_1** late
+selector. Each candidate and selected output passes all **4,096 binary cases**
+using actual PDK Liberty functions; nibble7's selected truth table exactly
+matches CQ's retained zero function. This is mapping evidence, **not a measured
+timing gain or physical fit claim**. The old proof below does not cover the two
+changed RTL hashes; the new parent's wrapper-proof release is not yet bound.
+
+CR's Boolean-only nibble7 cut identifies **51 new cells / 515.2896 µm²**, with
+17 matching old-node aliases, while retaining every old cell and the 28 shared
+cone consumers. Added loads require real branch isolation; no tap is yet
+physically qualified. `cq_zero_tail/A` remains the preferred retained M2 leaf,
+**not yet cut/routed**. Native mapping artifacts, exact manifests and the next
+physical gate are in
+`target/physical-audit/current-host-cr-20261216/MAPPING_HANDOFF.md` and CR in
+[RESULTS.md](RESULTS.md). CQ remains the best measured physical candidate.
+No full physical flow or unlinted experimental planner is promoted.
 
 **CO proves default-mode canonical-source equivalence** with pinned Yosys:
 **8,731 points proven / zero unproven**, explicitly cutting the unchanged SRAM

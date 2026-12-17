@@ -1,9 +1,282 @@
 # Physical audit — 2026-12-16
 
+**Artifact loss:** the repository `target/` tree was removed on 2026-12-16 (19:28 CET) to
+recover disk space. Every `target/physical-audit/...` path, ODB, SPEF, report, receipt and
+target-only ECO driver cited below no longer exists. The entries remain as a record of what
+was measured; none of them can be replayed or used to qualify a new candidate. Physical
+closure restarts from a fresh harden of the committed RTL.
+
+## CR — fresh pinned production mapping, physical ECO not yet qualified
+
+Artifacts: `target/physical-audit/current-host-cr-20261216/`.
+The sole mapping owner ran **only** fresh `Yosys.JsonHeader`,
+`Yosys.Synthesis`, `Checker.YosysUnmappedCells` and `Checker.YosysSynthChecks`
+in the pinned native image, **1 CPU / 6 GiB memory and swap / pids256 /
+network none**, detached without lifetime timeout. The container exits **0,
+no OOM**. There is no floorplan/place/route run or inherited lint-success state.
+Native mapping reports **19,793 instances**, zero unmapped cells and zero
+synthesis-check errors; area is **311,330.3634 µm²** excluding the uncharacterized
+SRAM area in that synthesis total, not a placed capacity measurement.
+
+`result/consumed-source-manifest.json` freezes all 17 consumed inputs and the
+SRAM boundary model. Every hash matches the parent's immutable
+`target/zero-by-cin-20261216/production-snapshot/manifest.json`
+(SHA256 `484d3a9e66077cdb302e773ef06fbfe5e3449aa4bb093088209b66f78bccf199`).
+Only `pe_alu_slice.sv` and `pe_nibble.sv` differ from CQ's proved source closure;
+the historical 8,731-point proof does **not** cover that pair. The parent's new
+wrapper-proof release is still not bound to physical acceptance here.
+
+### Actual Liberty cone and selector audit
+
+For **every one of the eight nibbles**, actual native-mapped candidate0 and
+candidate1 cones contain **63 and 49 cells**, respectively, with **no structural
+path from carry** at the explicit operand/function boundary. Their shared union
+plus selector contains **72 cells**. Late carry reaches only a **single
+`sg13cmos5l_mux2_1` selector**. All three outputs per nibble match independent
+binary ALU arithmetic/logic on **4,096 combinations each**, and the actual mux
+passes all eight selector combinations. Nibble7's selected truth-vector SHA256
+`87363078656fc4f406b6237ab246b80b9988170a24854b9691a2e55fb5609417`
+exactly matches the retained CQ mapped boundary. Inverted-output controls fail
+all 4,096 cases in the evidence tests. This establishes function/carry structure,
+**not extracted timing, legal helper sites or routed selector fit**.
+
+The old CQ cone has 146 cells; 28 non-root cells feed outside consumers. A
+Boolean-equivalent cut retaining every old cell and these consumers reduces the
+new mapped insertion to **51 native cells / 515.2896 µm²**, using **17 matched
+old-node aliases**, all structurally independent of old carry. Several aliases
+are equivalent buffer copies, not 17 independently usable physical taps.
+The added pin loads are explicitly listed; direct attachment can violate
+fanout/cap/slew, so real local buffered branches are required. No buffering
+choice, origin/owner assignment, local route or ownership split is accepted.
+
+`cq_zero_tail/A` remains the existing M2 leaf/access for a new result attachment;
+it has **not been cut or DRC-qualified**. Preserve the other driver stub, old
+shared cells and all unselected ordinary wires. Native DRT's retained partially
+routed-design limitation still applies; no full-ripup loop is substituted.
+Next: bind the parent wrapper proof, qualify helper placement/input isolation
+and this precise leaf transfer, then whole-chip DRC/antenna/PG/full-history
+audits and fresh same-candidate RCX/three-corner STA. Fill/foundry DRC/LVS/fresh
+precheck remain gated by real setup/electrical closure. **No CR physical timing
+gain, accepted route or precheck is claimed.** CQ remains unchanged at
+−0.326675584718 ns / one endpoint.
+
+### Evidence and implementation boundary
+
+- `result/production-mapping.json`: hashes of native NL, hierarchy NL, JSON,
+  resolved configs, ABC script/SDC, libraries/exclusions, complete logs/states.
+- `result/mapped-zero-audit.json`: all eight mapped functions/cones/selectors.
+- `result/zero7-eco-logical-cut.json`: exact new-cell list, candidate old taps,
+  added pin-load counts and carry-only mux selection.
+- `MAPPING_HANDOFF.md`: next-step dependency and replay paths.
+- Six new target-only evidence tests re-evaluate native functions and bind
+  source/output provenance; their Ruff format/lint and strict mypy pass.
+  Experimental mapping/audit/cut drivers remain target-only and are **not
+  lint-qualified production code**. No planner is promoted.
+
+No canonical edit, tool-pin/guard change, large snapshot or signoff claim is
+added. The whole CR source/mapping evidence tree is approximately 36 MiB,
+not a duplicate routed ODB/SPEF tree; the hard 30 GiB disk floor is preserved.
+
+## CQ continuation — route-preserving wrapper setup closure
+
+All CQ artifacts are under `target/physical-audit/current-host-cn-20261216/`.
+The fully measured `runs/cq-dly1-v2/local.odb`, SHA256
+`52fce690efcdd2c83cb12166ca9bc8dff89c7f2c45046ea0c555ce09b0686047`,
+closes **all four CO wrapper-output setup failures**. Slow setup still fails
+at **−0.326675584718 ns / one endpoint**, CPU zero-flag `_1204_/D`. Native
+DRC/antenna and both power-grid connectivity checks pass. Every measured CQ
+generation below has its own complete-history production and independent
+physical audits, actual native NL/PNL export, fresh RCX and three-corner STA.
+No old SPEF or unrelated sizing branch supplies these results.
+
+| Qualified candidate | Slow setup WS (ns) | Failing setup endpoints |
+| --- | ---: | ---: |
+| CO `co-four-wirepath` | −0.513559876 | 5 |
+| `cq-small-zero-v4` | −0.467990104 | 3 |
+| `cq-tail-v7` | −0.382126341 | 2 |
+| `cq-out6-split-v2` | −0.382126341 | 1 |
+| `cq-relocate-v2` | −0.350879336 | 1 |
+| `cq-zero2-v4` | −0.352542894 | 1 |
+| **`cq-dly1-v2`** | **−0.326675585** | **1** |
+
+Each candidate's native, audit and extraction receipts are respectively
+`result/<candidate>.json`, `result/<candidate>-audit.json` and
+`result/<candidate>-extraction.json`. Native full-chip markers and antenna
+reports are in `runs/<candidate>/`; actual extracted reports are in
+`runs/<candidate>-2-OpenROAD.STAPostPNR/<corner>/`.
+
+### Qualified local changes and preserved geometry
+
+- `cq-small-zero-v4` is a direct CO descendant. It changes `wire6025`
+  buf1→buf2 and wrapper `_468_` and3_1→and3_2, and adds `cq_zero_isolation`
+  buf8 to isolate nibble7 ALU `_261_/Y`. Outputs4/3 close.
+- `cq-tail-v7` adds `cq_zero_tail` buf8 on nibble7 `_0949_/Y` and `cq_out7`
+  buf8 on wrapper `_310_/Y`. Downstream native metal and `ANTENNA_49` stay.
+  Collision-checked ordinary M2 extensions repair two actual native
+  minimum-area landing islands; no markers are filtered. Output7 closes.
+- `cq-out6-split-v2` adds `cq_out6` buf8 at DBU **(590400,635040), MX**.
+  It splits the actual M2 trunk at x591840: the input retains y632100–637140
+  and the output retains y638400–646380, with checked local stitches to the
+  helper. This avoids the blocked old-pin escape. A native minimum-area
+  island is repaired geometrically. Output6 closes.
+- `cq-relocate-v2` upsizes and legally relocates only `rebuffer6543`
+  buf2→buf8 to DBU **(702720,521640), MX**, and nibble4 `_0694_` inv1→inv4
+  to **(1218720,268380), R0**. Only four incident ordinary nets change;
+  all other cell entries, wires, native groups and PG entries are identical.
+  Larger masters at the original sites were genuinely illegal and were not
+  accepted. All original origins remain in the audit history.
+
+For `cq-dly1-v2`, maximum original-origin displacement is
+**34.56/37.8 µm**, peak regional utilization **62.610173%**, and the cell
+census **25,063**, including exactly one SRAM. The fixed
+**1724.16 × 710.64 µm die, 10.4 ns clock, eight-nibble U, 500/100 µm
+original-origin bounds and 85% capacity guard remain unchanged**.
+
+| Corner | Setup WS (ns) | Failing setup endpoints | Hold WS (ns) | Slew / cap / fanout / hold violations | Partial annotations |
+| --- | ---: | ---: | ---: | --- | ---: |
+| fast | +3.539585614 | 0 | +0.036587678 | 0 / 0 / 0 / 0 | 0 |
+| slow | −0.326675585 | 1 | +0.426864223 | 0 / 0 / 0 / 0 | 0 |
+| typical | +2.235333759 | 0 | +0.181649478 | 0 / 0 / 0 / 0 | 0 |
+
+### Earlier relocation-generation zero-flag root
+
+The exact slow path starts at `dly_n[3]` (`_1253_/Q`), crosses nibble0
+operand/control and group generate, `cy[1]`/`cy[2]`, nibble2 ALU arithmetic,
+then nibble2 `_0949_/Y` (`result_zero`), `wire17`, and core
+`_0692_`/`_0703_`/`_0714_`/`_0792_` to `_1204_/D`. Nibble2's native
+`nor4_2` is already the largest available `nor4`; it drives **0.093312 pF**,
+with **1.156367 ns gate delay / 1.271777 ns slew**, followed by
+**0.428215 ns** at `wire17`. This identifies actual load isolation, rather
+than a fictitious larger master, for the subsequent local experiment.
+
+### Native-clean nibble2 isolation: timing shifts, not closure
+
+`cq-zero2-v4` is an exact `cq-relocate-v2` descendant. It adds only
+`cq_zero2_tail` buf8 at DBU **(1020960,415800), MX**, in `physical_tiny1`.
+All **25,062 pre-existing cells**, **24,962 unselected ordinary nets** and
+PG entries are unchanged. Its output joins the **actual retained M2 trunk**
+at **(990720,415800)**; the trunk was outside the first two trials' search
+window. Including its nearest actual conductor projection fixes that bounded
+planning error without changing spacing, route ceiling or unrelated wires.
+
+Trial `cq-zero2-v3` then routes both stitches and passes antenna but fails
+one same-net M2 spacing notch: Via2's enclosure protrudes 5 DBU beyond a
+short elbow at **(1009920,463680)**. A collision-checked M2 union rectangle,
+DBU **(1009815,463535)–(1010025,464200)**, repairs the actual native marker.
+The failed trial remains retained; it is not filtered or waived.
+
+The saved `cq-zero2-v4` ODB SHA256 is
+`3bff6a1dc87baead3f0052f6d58ed503f904905981b18e8b95ef5259b6c9d797`.
+Full native DRC/antenna/VPWR/VGND pass, as do both complete-history physical
+audits. Fresh actual-netlist RCX/three-corner STA remains fully annotated,
+with **slew0 / cap0 / fanout0 / hold violations0** in every corner. Overall
+slow setup is **−0.352542893745 ns / one endpoint**, about 1.664 ps worse
+than the parent's overall WNS: this is **not a timing-closure improvement**.
+The worst path shifts to `dly_n[1]` (`_1251_/Q`), through nibble2 group
+generate/carry and nibble7 result logic, then the same zero flag. Its
+`rebuffer6397` buf2 drives **0.144608 pF** at **0.465694 ns gate delay**;
+`fanout595` buf4 adds **0.417447 ns**, including the slow input transition.
+These two real distribution buffers motivate the subsequent qualified repair.
+Five public-output tests in `test_cq_zero2_evidence.py` bind the exact saved
+ODB, unchanged geometry, real trunk attachment, rejected notch/repair and
+same-candidate audits/RCX/STA. They pass Ruff format/lint and strict mypy.
+
+### Qualified distribution-buffer repair and current setup blocker
+
+`cq-dly1-v2` is an exact `cq-zero2-v4` descendant. It changes only:
+
+- `rebuffer6397`: buf2→buf8, DBU **(722400,423360), MX**;
+- `fanout595`: buf4→buf8, DBU **(902880,423360), MX**;
+- the ordinary routes `brick.cpu.u_core.dly_n\[1\]` and `net6397`.
+
+All **25,061 unselected cells**, **24,962 unselected ordinary nets**, native
+ownership groups and PG entries remain unchanged. `fanout595/X` retains its
+old contained access, so `net595` does not change. Trial `cq-dly1-v1` fails
+one real M2 minimum-area island at the new input landing. V2 adds a
+collision-checked ordinary M2 extension from DBU **(904285,425460)** to
+**(904285,425985)**, satisfying the unchanged **144000 DBU²** minimum area.
+Full native DRC/antenna/VPWR/VGND, both complete-history physical audits and
+fresh actual-netlist RCX/three-corner STA pass their respective non-setup
+gates. Four additional evidence tests bind the measured sites, untouched
+geometry, retained failed trial, actual repair and fresh same-ODB extraction.
+
+Overall slow setup improves by **25.867309 ps**, to **−0.326675584718 ns**,
+but remains unclosed. The exact fresh report is
+`runs/cq-dly1-v2-2-OpenROAD.STAPostPNR/nom_slow_1p08V_125C/max.rpt`.
+Its remaining path is:
+
+```text
+nibble0 memwb_reg[0] (_1280_/Q)
+→ fanout450 / rebuffer6403 / wire6257 / max_length452 / rebuffer6544
+→ nibble2 operand selection and group generate
+→ carry_g_prefix[2] / wire42 / wire6009
+→ core carry selection / cy[6] / fanout21 / cy[7] / fanout20
+→ nibble7 ALU result / _0949_ result_zero / cq_zero_tail
+→ core _0692_ / _0703_ / _0714_ / _0792_ / zero flag _1204_/D
+```
+
+`cy[7]` arrives at **8.005195 ns**, nibble7 `alu_f[2]` at **9.865828 ns**,
+`_0949_/Y` at **10.284248 ns**, and `cq_zero_tail/X` at **10.521914 ns**.
+Zero-flag D arrives at **11.534521 ns**, versus **11.207846 ns** required.
+The critical nibble2 `_0765_` NAND4 input already uses characterized-fastest
+pin A. Several path gates have no larger native master. These are actual
+mapped depth/delay observations, not evidence that every native ECO is
+exhausted or that RTL restructuring is strictly necessary.
+
+### Rejected pin-map experiment: bounded local-access limitation
+
+Target-only `cq_pin_arc_route.py` checks the native Boolean functions in all
+three Liberty corners and exhaustively validates equivalent permutations:
+nibble7 `_0949_` B↔D, core `_0692_` C↔A, nibble2 `_1121_` C↔A and nibble2
+`_1110_` B2↔B1 (16/16/16/32 combinations). Both retained trials exit1,
+without OOM, **before DRC and without saving an accepted ODB**.
+
+The first reconnect, nibble7 `_0949_/D` on `alu_f[2]`, has no legal Via1
+landing under the unchanged retained-wire rules. V2 also tries a bounded
+collision-aware M1-only escape: ±6 µm, at most 48 via candidates and 12,000
+search states each. All **17 actual candidate searches fail**; the exact
+`CQ_PIN_M1_ESCAPE_EXHAUSTED` marker and exception remain in
+`result/cq-pinarcs-v2.log`. The qualified candidate remains `cq-dly1-v2`.
+A further native attempt needs genuine leaf-branch cut/ownership transfer or
+another legal pin access, not the same failed append-only escape. Native
+DRT's retained partially routed-design limitation prevents treating a full
+ripup as selected-net ECO routing.
+
+`result/cq-characterized-arcs.json` contains Liberty interpolation diagnostics,
+**not measured network timing gains**. The parent-owned, target-only parallel
+zero-precompute proposal remains independently identity-proven for all 4,096
+inputs and Yosys SAT, but is not integrated or mapped. It directly targets
+the measured late `cy[7]`→ALU result→zero chain. Any canonical implementation
+needs a fresh source snapshot/equivalence proof and new mapped/routed timing;
+no current setup closure can be inferred from the identity alone.
+
+At CQ measurement/consolidation, all 17 canonical input hashes matched the
+retained **8,731-proven / zero-unproven default-mode sequential proof** below.
+The subsequent two-file CR zero change requires the new proof noted above. The four
+source differences versus the original CL snapshot are explicitly covered;
+the proof does not extend to later source edits or cascade-enabled behavior.
+No canonical RTL is changed by CQ. Experimental routing drivers remain
+**target-only and unpromoted**; native trials are detached, sequential,
+1 CPU/6 GiB, with no container lifetime timeout and a 30 GiB disk floor.
+
+`result/cq-closure.json` consolidates the exact best-candidate hashes, measured
+gates, remaining setup path, rejected pin-map experiment and source recheck.
+All **62 relevant tests pass**: the existing 31 lower-metal/CO tests,
+26 CQ generation tests and five consolidation tests in
+`test_cq_closure_evidence.py`. The three new zero2/dly1/consolidation test
+files also pass syntax compilation, Ruff format/lint and strict mypy.
+Commands, exits and log hashes are in `result/cq-final-checks.json`.
+Experimental routing drivers remain target-only, not lint-qualified
+production code.
+
+**No CQ fill, foundry DRC/LVS or fresh precheck acceptance is established.**
+Setup must close first; historical BL precheck cannot qualify a CQ candidate.
+The separate 25-unrouted-net experiment remains excluded.
+
 ## CO continuation — default equivalence proven; targeted timing ECO investigation
 
 Artifacts remain under `target/physical-audit/current-host-cn-20261216/`.
-The latest fully measured, native-clean physical candidate is
+The CO-stage fully measured, native-clean physical candidate is
 `runs/co-four-wirepath/local.odb`, SHA256
 `28e804f448b0ab6ec016d0bdb5cadd493dd7ccf2aa0b9f41f413a9c6a29da396`:
 slow setup **−0.513559875828 ns / five endpoints**, with native antenna/DRC,
