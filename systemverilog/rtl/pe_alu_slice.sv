@@ -12,7 +12,8 @@ module pe_alu_slice (
     output logic [3:0] f,
     output logic       group_g,
     output logic       group_p,
-    output logic [1:0] zero_by_cin
+    output logic [1:0] zero_by_cin,
+    output logic       zero_sel_out
 );
 
   logic [3:0] s_inv;
@@ -60,6 +61,13 @@ module pe_alu_slice (
   assign logic_zero = (f_logic == 4'b0000);
   // Bit 0 assumes cin=0, bit 1 assumes cin=1; logic operations ignore carry.
   assign zero_by_cin = fn[2] ? {2{logic_zero}} : {arithmetic_zero1, arithmetic_zero0};
+
+  // The carry out of a slice whose sum is all zero: each sum bit p ^ c is 0 only when c = p,
+  // so the carry out is g | (p & p) = r | s_inv of bit 3. The slice above selects its zero
+  // candidate with this instead of the real carry. When this slice's sum is not zero, the
+  // whole result is not zero either, so the candidate selected above does not matter. The
+  // zero flag therefore never waits for the carry prefix tree.
+  assign zero_sel_out = r[3] | s_inv[3];
 
   // fn 0..3 are the adder operations; fn 4..7 are logic operations.
   assign f = fn[2] ? f_logic : f_arith;

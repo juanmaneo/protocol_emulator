@@ -31,7 +31,7 @@ inside it. The RTL is `systemverilog/rtl/pe_nibble.sv`, and `pe_alu_slice.sv` is
 |  IN and LDI data in:      4 bits of pins_in or imm    |
 |  OUT register out:        4 bits (CPU 0 low nibble)   |
 +-------------------------------------------------------+
-   | carry group g/p, zero     | shl f/q (up)    | shr f/q (down)
+   | carry g/p, zero, zero sel | shl f/q (up)    | shr f/q (down)
    v                           v                 ^
   prefix tree and neighbour nibble (see the nibble link)
 ```
@@ -64,6 +64,7 @@ The nibble link is the set of signals a nibble exposes to its neighbour. These a
 | Signals | Direction | What crosses |
 | --- | --- | --- |
 | `carry_group_g`, `carry_group_p` | up | group generate and propagate of the nibble's ALU carry, combined by the prefix tree |
+| `zero_sel_out` | up | bit 3 of `R \| S_eff`: the carry out of this nibble if its result is zero. The nibble above uses it to pick its zero term |
 | `result_zero` | up | the nibble's result is all zero; ANDed with the other nibbles |
 | `shl_out_f`, `shl_out_q` | up | bit 3 of the ALU result and of Q, entering bit 0 of the nibble above |
 | `shr_out_f`, `shr_out_q` | down | bit 0 of the ALU result and of Q, entering bit 3 of the nibble below |
@@ -72,6 +73,15 @@ A nibble does not forward its carry. It reports its group generate and propagate
 each nibble is a prefix combination of them. The RTL's `protocol_emulator` builds that prefix tree
 over all nibbles of the CPU, with `PREFIX_LEVELS = $clog2(SLICES)` levels, so the carry does not
 ripple through the nibbles one by one.
+
+The zero flag does not wait for the carry. Each ALU slice computes two zero terms in advance, one for
+carry-in 0 and one for carry-in 1. A nibble picks between them with `zero_sel_in`, the `zero_sel_out`
+of the nibble below, instead of its real carry. This gives the exact zero of the whole sum: when
+every nibble below has a zero result, its carry out is `R | S_eff` of its bit 3, which is what
+`zero_sel_out` is. As soon as one nibble's result is not zero, the AND is 0 whatever the nibbles
+above pick. The bottom nibble uses the real carry-in, from control or from the brick below. The
+select takes one hop from the neighbour's operands and does not ripple, so Z is the per-nibble zero
+terms, one 2-to-1 select each, and their AND, beside the carry prefix tree.
 
 The shifted-in bit is the neighbour's ALU result, so a shift waits for that neighbour's carry. Shifts
 take one hop across each boundary, and they do not form a chain of their own.
@@ -130,7 +140,7 @@ The links join the neighbouring tiny CPUs at the byte boundaries:
 
 | Link | Bit boundary | Signals |
 | --- | --- | --- |
-| L1 | CPU 0 and CPU 1, bits 7 and 8 | carry group g/p, zero, shl f/q up, shr f/q down |
+| L1 | CPU 0 and CPU 1, bits 7 and 8 | carry group g/p, zero, zero select, shl f/q up, shr f/q down |
 | L2 | CPU 1 and CPU 2, bits 15 and 16 | the same set |
 | L3 | CPU 2 and CPU 3, bits 23 and 24 | the same set |
 
@@ -153,8 +163,8 @@ Shared buses run along the U as well:
 `IN` and `LDI` write the full 32-bit register. CPU 0 takes the 8-bit value and CPUs 1 to 3 write
 zeros, so every tiny CPU still performs a write.
 
-The carry prefix tree, the zero AND and the shift hops all fall in the same EX cycle. This combined
-path must meet the 10.4 ns clock. An earlier standalone 32-bit CPU run missed timing; that result
+The carry prefix tree, the zero terms and their AND, and the shift hops all fall in the same EX
+cycle. The zero flag no longer passes through the carry tree. This combined path must meet the 10.4 ns clock. An earlier standalone 32-bit CPU run missed timing; that result
 does not qualify the current RTL ([status](STATUS.md#physical)).
 
 The [single-brick physical flow](../scripts/librelane/staged/README.md) now constrains each pair of

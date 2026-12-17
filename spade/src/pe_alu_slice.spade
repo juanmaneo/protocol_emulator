@@ -9,7 +9,7 @@ entity pe_alu_slice(
     r: uint<4>,
     s: uint<4>,
     cin: bool,
-) -> (uint<4>, bool, bool, uint<2>) {
+) -> (uint<4>, bool, bool, uint<2>, bool) {
     // Subtraction is R + ~S + carry_in: fn 2 (SUB) and 3 (SBC).
     let s_inv: uint<4> = (s ^ (if ((((alu_fn >> 1u3) & 1u3) != 0u3) && (!(((alu_fn >> 2u3) & 1u3) != 0u3))) { 15u4 } else { 0u4 }));
     let g: uint<4> = (r & s_inv);
@@ -44,7 +44,14 @@ entity pe_alu_slice(
     // Bit 0 assumes cin=0, bit 1 assumes cin=1; logic operations ignore carry.
     let zero_by_cin: uint<2> = (if (((alu_fn >> 2u3) & 1u3) != 0u3) { (if logic_zero { 3u2 } else { 0u2 }) } else { concat((if arithmetic_zero1 { 1u1 } else { 0u1 }), (if arithmetic_zero0 { 1u1 } else { 0u1 })) });
 
+    // The carry out of a slice whose sum is all zero: each sum bit p ^ c is 0 only when c = p,
+    // so the carry out is g | (p & p) = r | s_inv of bit 3. The slice above selects its zero
+    // candidate with this instead of the real carry. When this slice's sum is not zero, the
+    // whole result is not zero either, so the candidate selected above does not matter. The
+    // zero flag therefore never waits for the carry prefix tree.
+    let zero_sel_out: bool = ((((r >> 3u4) & 1u4) != 0u4) || (((s_inv >> 3u4) & 1u4) != 0u4));
+
     // fn 0..3 are the adder operations; fn 4..7 are logic operations.
     let f: uint<4> = (if (((alu_fn >> 2u3) & 1u3) != 0u3) { f_logic } else { f_arith });
-    (f, group_g, group_p, zero_by_cin)
+    (f, group_g, group_p, zero_by_cin, zero_sel_out)
 }

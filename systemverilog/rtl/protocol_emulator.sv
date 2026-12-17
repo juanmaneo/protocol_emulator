@@ -185,10 +185,13 @@ module protocol_emulator #(
   // Nibble carries use a parallel-prefix tree; zero uses a reduction of all nibble results.
   // Shifts still use adjacent-nibble links. cy[k] is the carry into nibble k.
   // Keep the seed separate so aggregate cy dependencies cannot feed back through the tree.
+  // zero_sel[k] is the carry nibble k would receive if every lower nibble's result were zero;
+  // it comes in one hop from the operands of nibble k-1, so the zero flag does not wait for cy.
   wire                     carry_seed;
   wire [SLICES:0]           cy;
   wire [SLICES-1:0]         nib_carry_g;
   wire [SLICES-1:0]         nib_carry_p;
+  wire [SLICES:0]           zero_sel;
   wire [SLICES-1:0]         nib_zero;
   logic [(PREFIX_LEVELS+1)*SLICES-1:0] carry_g_prefix;
   logic [(PREFIX_LEVELS+1)*SLICES-1:0] carry_p_prefix;
@@ -263,6 +266,9 @@ module protocol_emulator #(
   assign cy[0]         = carry_seed;
   assign carry_seed    = HAS_LO ? carry_lo_in : ((fn == pe_pkg::ALU_SUB) ||
                          (cf && (fn == pe_pkg::ALU_ADC || fn == pe_pkg::ALU_SBC)));
+  // The bottom nibble has no operands below it: its zero select is the real carry-in, which
+  // comes from control or, above another brick, from that brick's carry_hi_out.
+  assign zero_sel[0]   = carry_seed;
   assign shl_f[0]      = HAS_LO ? shl_lo_in_f : 1'b0;
   assign shl_q[0]      = HAS_LO ? shl_lo_in_q : 1'b0;
   assign shr_f[SLICES] = HAS_HI ? shr_hi_in_f : 1'b0;
@@ -298,6 +304,8 @@ module protocol_emulator #(
 
   assign carry_hi_out  = cy[SLICES];
   assign zero_hi_out   = (HAS_LO ? zero_lo_in : 1'b1) & (&nib_zero);
+  // The brick link carries the real carry, so the top nibble's zero select stays inside.
+  wire _unused_zero_sel = zero_sel[SLICES];
   assign shl_hi_out_f  = shl_f[SLICES];
   assign shl_hi_out_q  = shl_q[SLICES];
   assign shr_lo_out_f  = shr_f[0];
@@ -335,6 +343,8 @@ module protocol_emulator #(
         .carry_in       (cy[k]),
         .carry_group_g  (nib_carry_g[k]),
         .carry_group_p  (nib_carry_p[k]),
+        .zero_sel_in    (zero_sel[k]),
+        .zero_sel_out   (zero_sel[k+1]),
         .result_zero    (nib_zero[k]),
         .shl_in_f  (shl_f[k]),
         .shl_in_q  (shl_q[k]),

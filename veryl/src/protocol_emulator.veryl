@@ -224,12 +224,17 @@ module protocol_emulator #(
     // Nibble carries use a parallel-prefix tree; zero uses a reduction of all nibble results.
     // Shifts still use adjacent-nibble links. cy[k] is the carry into nibble k.
     // Keep the seed separate so aggregate cy dependencies cannot feed back through the tree.
+    // zero_sel[k] is the carry nibble k would receive if every lower nibble's result were zero;
+    // it comes in one hop from the operands of nibble k-1, so the zero flag does not wait for cy.
     var carry_seed   : tri logic              ;
     var cy           : logic    <(SLICES + 1)>;
     var continuous_cy: tri logic<(SLICES + 1)>;
     assign cy = continuous_cy;
-    var nib_carry_g     : logic    <SLICES>                        ;
-    var nib_carry_p     : logic    <SLICES>                        ;
+    var nib_carry_g        : logic    <SLICES>      ;
+    var nib_carry_p        : logic    <SLICES>      ;
+    var zero_sel           : logic    <(SLICES + 1)>;
+    var continuous_zero_sel: tri logic<(SLICES + 1)>;
+    assign zero_sel = continuous_zero_sel;
     var nib_zero        : logic    <SLICES>                        ;
     var carry_g_prefix  : logic    <((PREFIX_LEVELS + 1) * SLICES)>;
     var carry_p_prefix  : logic    <((PREFIX_LEVELS + 1) * SLICES)>;
@@ -317,12 +322,15 @@ module protocol_emulator #(
     }
     // Carry crosses nibble boundaries through a parallel-prefix tree. This keeps the
     // architectural link values unchanged without putting all SLICES nibble groups in one path.
-    assign continuous_cy[0]         = carry_seed;
-    assign carry_seed               = (if HAS_LO ?
+    assign continuous_cy[0] = carry_seed;
+    assign carry_seed       = (if HAS_LO ?
         carry_lo_in
     :
         ((fn == pe_pkg::ALU_SUB) || (cf && ((fn == pe_pkg::ALU_ADC) || (fn == pe_pkg::ALU_SBC))))
     );
+    // The bottom nibble has no operands below it: its zero select is the real carry-in, which
+    // comes from control or, above another brick, from that brick's carry_hi_out.
+    assign continuous_zero_sel[0]   = carry_seed;
     assign continuous_shl_f[0]      = (if HAS_LO ? shl_lo_in_f : 1'b0);
     assign continuous_shl_q[0]      = (if HAS_LO ? shl_lo_in_q : 1'b0);
     assign continuous_shr_f[SLICES] = (if HAS_HI ? shr_hi_in_f : 1'b0);
@@ -356,6 +364,8 @@ module protocol_emulator #(
     }
     assign continuous_carry_hi_out = cy[SLICES];
     assign continuous_zero_hi_out  = ((if HAS_LO ? zero_lo_in : 1'b1) & &nib_zero);
+    // The brick link carries the real carry, so the top nibble's zero select stays inside.
+    let _unused_zero_sel: tri logic = zero_sel[SLICES];
     assign continuous_shl_hi_out_f = shl_f[SLICES];
     assign continuous_shl_hi_out_q = shl_q[SLICES];
     assign continuous_shr_lo_out_f = shr_f[0];
@@ -371,39 +381,41 @@ module protocol_emulator #(
             HAS_IMM: ((k <: 2) && !HAS_LO),
             HAS_OPC: (k <: 2)             ,
         ) (
-            clk          : clk                      ,
-            rst_n        : rst_n                    ,
-            run          : retire_run               ,
-            fn           : fn                       ,
-            src          : src                      ,
-            reg_a        : reg_a                    ,
-            reg_b        : reg_b                    ,
-            ctl_reg      : ctl_reg                  ,
-            mem_rn       : mem_rn                   ,
-            exmem_wb_v   : exmem_wb_v               ,
-            exmem_wb_reg : exmem_wb_reg             ,
-            memwb_v      : memwb_v                  ,
-            memwb_reg    : memwb_reg                ,
-            wb_sel       : wb_sel                   ,
-            q_sel        : nib_q_sel                ,
-            imm          : imm_w[(4 * k)+:4]        ,
-            mem_rsp      : mem_rsp_w[(4 * k)+:4]    ,
-            carry_in     : cy[k]                    ,
-            carry_group_g: nib_carry_g[k]           ,
-            carry_group_p: nib_carry_p[k]           ,
-            result_zero  : nib_zero[k]              ,
-            shl_in_f     : shl_f[k]                 ,
-            shl_in_q     : shl_q[k]                 ,
-            shl_out_f    : continuous_shl_f[(k + 1)],
-            shl_out_q    : continuous_shl_q[(k + 1)],
-            shr_in_f     : shr_f[(k + 1)]           ,
-            shr_in_q     : shr_q[(k + 1)]           ,
-            shr_out_f    : continuous_shr_f[k]      ,
-            shr_out_q    : continuous_shr_q[k]      ,
-            op_c         : nib_opc[k]               ,
-            op_m         : op_m[(4 * k)+:4]         ,
-            reg_view     : nib_regs[k]              ,
-            q_view       : nib_q[k]                 ,
+            clk          : clk                         ,
+            rst_n        : rst_n                       ,
+            run          : retire_run                  ,
+            fn           : fn                          ,
+            src          : src                         ,
+            reg_a        : reg_a                       ,
+            reg_b        : reg_b                       ,
+            ctl_reg      : ctl_reg                     ,
+            mem_rn       : mem_rn                      ,
+            exmem_wb_v   : exmem_wb_v                  ,
+            exmem_wb_reg : exmem_wb_reg                ,
+            memwb_v      : memwb_v                     ,
+            memwb_reg    : memwb_reg                   ,
+            wb_sel       : wb_sel                      ,
+            q_sel        : nib_q_sel                   ,
+            imm          : imm_w[(4 * k)+:4]           ,
+            mem_rsp      : mem_rsp_w[(4 * k)+:4]       ,
+            carry_in     : cy[k]                       ,
+            carry_group_g: nib_carry_g[k]              ,
+            carry_group_p: nib_carry_p[k]              ,
+            zero_sel_in  : zero_sel[k]                 ,
+            zero_sel_out : continuous_zero_sel[(k + 1)],
+            result_zero  : nib_zero[k]                 ,
+            shl_in_f     : shl_f[k]                    ,
+            shl_in_q     : shl_q[k]                    ,
+            shl_out_f    : continuous_shl_f[(k + 1)]   ,
+            shl_out_q    : continuous_shl_q[(k + 1)]   ,
+            shr_in_f     : shr_f[(k + 1)]              ,
+            shr_in_q     : shr_q[(k + 1)]              ,
+            shr_out_f    : continuous_shr_f[k]         ,
+            shr_out_q    : continuous_shr_q[k]         ,
+            op_c         : nib_opc[k]                  ,
+            op_m         : op_m[(4 * k)+:4]            ,
+            reg_view     : nib_regs[k]                 ,
+            q_view       : nib_q[k]                    ,
         );
     }
     // Views of the nibble state, for the benches.

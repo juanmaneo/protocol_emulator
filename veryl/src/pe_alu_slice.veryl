@@ -5,14 +5,15 @@
 //
 // The carry is written from generate and propagate terms of the operands, not as `r + s + cin`.
 module pe_alu_slice (
-    fn         : input  logic<(2 + 1)>,
-    r          : input  logic<(3 + 1)>,
-    s          : input  logic<(3 + 1)>,
-    cin        : input  logic         ,
-    f          : output logic<(3 + 1)>,
-    group_g    : output logic         ,
-    group_p    : output logic         ,
-    zero_by_cin: output logic<(1 + 1)>,
+    fn          : input  logic<(2 + 1)>,
+    r           : input  logic<(3 + 1)>,
+    s           : input  logic<(3 + 1)>,
+    cin         : input  logic         ,
+    f           : output logic<(3 + 1)>,
+    group_g     : output logic         ,
+    group_p     : output logic         ,
+    zero_by_cin : output logic<(1 + 1)>,
+    zero_sel_out: output logic         ,
 ) {
     var continuous_f: tri logic<(3 + 1)>;
     assign f = continuous_f;
@@ -22,6 +23,8 @@ module pe_alu_slice (
     assign group_p = continuous_group_p;
     var continuous_zero_by_cin: tri logic<(1 + 1)>;
     assign zero_by_cin = continuous_zero_by_cin;
+    var continuous_zero_sel_out: tri logic;
+    assign zero_sel_out = continuous_zero_sel_out;
     var s_inv           : tri logic<(3 + 1)>;
     var g               : tri logic<(3 + 1)>;
     var p               : tri logic<(3 + 1)>;
@@ -64,6 +67,12 @@ module pe_alu_slice (
     assign logic_zero       = (f_logic == 4'b0000);
     // Bit 0 assumes cin=0, bit 1 assumes cin=1; logic operations ignore carry.
     assign continuous_zero_by_cin = (if fn[2] ? {logic_zero repeat 2} : {arithmetic_zero1, arithmetic_zero0});
+    // The carry out of a slice whose sum is all zero: each sum bit p ^ c is 0 only when c = p,
+    // so the carry out is g | (p & p) = r | s_inv of bit 3. The slice above selects its zero
+    // candidate with this instead of the real carry. When this slice's sum is not zero, the
+    // whole result is not zero either, so the candidate selected above does not matter. The
+    // zero flag therefore never waits for the carry prefix tree.
+    assign continuous_zero_sel_out = (r[3] | s_inv[3]);
     // fn 0..3 are the adder operations; fn 4..7 are logic operations.
     assign continuous_f = (if fn[2] ? f_logic : f_arith);
 }

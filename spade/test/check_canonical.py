@@ -18,7 +18,7 @@ else:
     import check_packed_views
 
 
-NIBBLE_PORT_COUNT = 33
+NIBBLE_PORT_COUNT = 35
 
 
 class CanonicalError(RuntimeError):

@@ -96,7 +96,8 @@ module tb_spade_packed_views;
     .wb_sel(pe_pkg::WB_IMM), .q_sel(pe_pkg::Q_HOLD), .imm(immediate), .mem_rsp(4'd0),
     .carry_in(1'b0), .shl_in_f(1'b0), .shl_in_q(1'b0),
     .shr_in_f(1'b0), .shr_in_q(1'b0),
-    .carry_group_g(), .carry_group_p(), .result_zero(),
+    .zero_sel_in(1'b0), .carry_group_g(), .carry_group_p(), .zero_sel_out(),
+    .result_zero(),
     .shl_out_f(), .shl_out_q(), .shr_out_f(), .shr_out_q(),
     .op_c(), .op_m(), .reg_view(canonical_registers), .q_view()
   );

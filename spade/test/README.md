@@ -6,21 +6,24 @@ has a separate proof scope. Follow the [coding rules](../../coding_rules/README.
 
 ## Prefix-output ALU
 
-The current ALU exports `(f, group_g, group_p, zero_by_cin)`, not `(f, cout)`.
+The current ALU exports `(f, group_g, group_p, zero_by_cin, zero_sel_out)`, not `(f, cout)`.
 `zero_by_cin[0]` predicts a zero result with carry-in 0; bit 1 predicts carry-in 1.
 Both bits are independent of actual `cin`, and logic operations return the same zero
-predicate in both bits. `pe_nibble` selects the pair with its actual `carry_in`, without
-changing result data, prefix terms, state or latency. The pair reuses the ALU's operand
-propagate/generate terms and keeps precomputation on the ALU side of that module boundary.
-Mapping must still verify carry-independent candidate cones and the final selector under
+predicate in both bits. `zero_sel_out` is `r[3] | s_eff[3]`, the carry out of a slice whose
+sum is zero. `pe_nibble` selects the pair with `zero_sel_in`, the `zero_sel_out` of the
+nibble below (the real carry-in for the bottom nibble), not with its `carry_in`. The AND of
+all nibble zeros is still the exact zero of the whole sum, without changing result data,
+prefix terms, state or latency. Mapping must still verify the carry-independent cones under
 `deferred_flatten`; this interface alone is not evidence of a timing gain.
 
 `tb_alu_prefix.sv` checks all **4,096 binary** function/operand/carry combinations against
 independent arithmetic/logic expectations, checking native RTL even without Spade. Each
 combination checks `f`, both prefix terms, **both** zero candidates (not only the selected
-one), selected zero, and carry reconstructed as `group_g | (group_p & cin)`. The Spade tuple
-is eight packed bits: `{f[3:0], group_g, group_p, zero_by_cin[1:0]}`. Thus `f` occupies
-bits 7:4, group generate/propagate bits 3/2, and the candidates bits 1:0.
+one), selected zero, `zero_sel_out` (and that it equals the carry out whenever the
+arithmetic sum is zero), and carry reconstructed as `group_g | (group_p & cin)`. The Spade
+tuple is nine packed bits: `{f[3:0], group_g, group_p, zero_by_cin[1:0], zero_sel_out}`.
+Thus `f` occupies bits 8:5, group generate/propagate bits 4/3, the candidates bits 2:1 and
+the zero select bit 0.
 
 This preserves the **binary** zero function, not arbitrary legacy four-state truth.
 For example, ADD with `r=0`, `s=1`, `cin=X` gives old `f=00XX` and zero `X`, whereas both

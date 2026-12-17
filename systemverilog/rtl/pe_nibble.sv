@@ -10,6 +10,9 @@
 //
 // Nibble link, the wires between two neighbouring nibbles:
 //   carry_in, carry_out     carry ripples up; carry_out is the carry out of bit 3.
+//   zero_sel_in, zero_sel_out   the carry this nibble would receive if every lower nibble's
+//                           result were zero (r | s_inv of the bit below). It selects the zero
+//                           candidate without waiting for the real carry; see pe_alu_slice.
 //   zero_in, zero_out       zero_out is zero_in AND this nibble's result is all zero.
 //   shl_in_*, shl_out_*     SHL moves bits up: shl_out_* is bit 3 of the result (F or Q), and the
 //                           nibble above takes it as its shl_in_*.
@@ -41,6 +44,8 @@ module pe_nibble #(
     input  logic                              carry_in,
     output logic                              carry_group_g,
     output logic                              carry_group_p,
+    input  logic                              zero_sel_in,
+    output logic                              zero_sel_out,
     output logic                              result_zero,
     input  logic                              shl_in_f,
     input  logic                              shl_in_q,
@@ -136,11 +141,14 @@ module pe_nibble #(
       .f           (alu_f),
       .group_g     (carry_group_g),
       .group_p     (carry_group_p),
-      .zero_by_cin (alu_zero_by_cin)
+      .zero_by_cin (alu_zero_by_cin),
+      .zero_sel_out(zero_sel_out)
   );
 
-  // Carry arrives after the ALU has evaluated both zero candidates.
-  assign result_zero = carry_in ? alu_zero_by_cin[1] : alu_zero_by_cin[0];
+  // Select the zero candidate with the zero-chain carry, which comes from the neighbouring
+  // nibble's operands and not from the carry prefix tree. The AND of all nibble zeros is the
+  // exact zero of the whole sum: the first non-zero nibble, if any, has the real carry.
+  assign result_zero = zero_sel_in ? alu_zero_by_cin[1] : alu_zero_by_cin[0];
   assign shl_out_f = alu_f[3];
   assign shl_out_q = q[3];
   assign shr_out_f = alu_f[0];

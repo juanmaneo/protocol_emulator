@@ -11,7 +11,8 @@ module tb_alu_prefix #(
   logic sv_group_g;
   logic sv_group_p;
   logic [1:0] sv_zero_by_cin;
-  wire [7:0] spade_out;
+  logic sv_zero_sel;
+  wire [8:0] spade_out;
   logic [3:0] effective_s;
   logic [4:0] sum_without_carry;
   logic [4:0] sum_with_carry;
@@ -20,6 +21,7 @@ module tb_alu_prefix #(
   logic expected_group_g;
   logic expected_group_p;
   logic [1:0] expected_zero_by_cin;
+  logic expected_zero_sel;
   integer operation;
   integer operand_r;
   integer operand_s;
@@ -27,7 +29,8 @@ module tb_alu_prefix #(
 
   sv_pe_alu_slice sv_dut (
     .fn(fn), .r(r), .s(s), .cin(cin), .f(sv_f),
-    .group_g(sv_group_g), .group_p(sv_group_p), .zero_by_cin(sv_zero_by_cin)
+    .group_g(sv_group_g), .group_p(sv_group_p), .zero_by_cin(sv_zero_by_cin),
+    .zero_sel_out(sv_zero_sel)
   );
 
   if (CHECK_SPADE) begin : g_spade
@@ -63,27 +66,37 @@ module tb_alu_prefix #(
             endcase
             expected_zero_by_cin = fn[2] ? {2{expected_f == 4'b0000}}
                 : {sum_with_one[3:0] == 4'b0000, sum_without_carry[3:0] == 4'b0000};
+            // The carry out when this slice's sum is zero: bit 3 of R | S_eff.
+            expected_zero_sel = r[3] | effective_s[3];
             #1;
-            if ({sv_f, sv_group_g, sv_group_p, sv_zero_by_cin} !==
-                {expected_f, expected_group_g, expected_group_p, expected_zero_by_cin}) begin
+            if ({sv_f, sv_group_g, sv_group_p, sv_zero_by_cin, sv_zero_sel} !==
+                {expected_f, expected_group_g, expected_group_p, expected_zero_by_cin,
+                 expected_zero_sel}) begin
               $fatal(1, "FAIL: SV ALU result/prefix/zero candidates fn=%0d r=%0d s=%0d cin=%0d: expected=%b got=%b",
                 operation, operand_r, operand_s, carry_in,
-                {expected_f, expected_group_g, expected_group_p, expected_zero_by_cin},
-                {sv_f, sv_group_g, sv_group_p, sv_zero_by_cin});
+                {expected_f, expected_group_g, expected_group_p, expected_zero_by_cin,
+                 expected_zero_sel},
+                {sv_f, sv_group_g, sv_group_p, sv_zero_by_cin, sv_zero_sel});
             end
             if (CHECK_SPADE && spade_out !==
-                {expected_f, expected_group_g, expected_group_p, expected_zero_by_cin}) begin
+                {expected_f, expected_group_g, expected_group_p, expected_zero_by_cin,
+                 expected_zero_sel}) begin
               $fatal(1, "FAIL: Spade ALU result/prefix/zero candidates fn=%0d r=%0d s=%0d cin=%0d: expected=%b got=%b",
                 operation, operand_r, operand_s, carry_in,
-                {expected_f, expected_group_g, expected_group_p, expected_zero_by_cin}, spade_out);
+                {expected_f, expected_group_g, expected_group_p, expected_zero_by_cin,
+                 expected_zero_sel}, spade_out);
             end
             if ((cin ? sv_zero_by_cin[1] : sv_zero_by_cin[0]) !== (expected_f == 4'b0000) ||
-                (CHECK_SPADE && (cin ? spade_out[1] : spade_out[0]) !== (expected_f == 4'b0000))) begin
+                (CHECK_SPADE && (cin ? spade_out[2] : spade_out[1]) !== (expected_f == 4'b0000))) begin
               $fatal(1, "FAIL: ALU selected zero fn=%0d r=%0d s=%0d cin=%0d",
                 operation, operand_r, operand_s, carry_in);
             end
+            if (!fn[2] && expected_f == 4'b0000 && sv_zero_sel !== sum_with_carry[4]) begin
+              $fatal(1, "FAIL: ALU zero select must equal the carry out of a zero sum fn=%0d r=%0d s=%0d cin=%0d",
+                operation, operand_r, operand_s, carry_in);
+            end
             if ((sv_group_g | (sv_group_p & cin)) !== (fn[2] ? cin : sum_with_carry[4]) ||
-                (CHECK_SPADE && (spade_out[3] | (spade_out[2] & cin)) !==
+                (CHECK_SPADE && (spade_out[4] | (spade_out[3] & cin)) !==
                  (fn[2] ? cin : sum_with_carry[4]))) begin
               $fatal(1, "FAIL: ALU prefix terms must reconstruct the carry");
             end
@@ -91,9 +104,9 @@ module tb_alu_prefix #(
         end
       end
     end
-    $display("PASS: all 4096 SystemVerilog ALU results, prefix terms, both zero candidates and selected zero match independent expectations");
+    $display("PASS: all 4096 SystemVerilog ALU results, prefix terms, both zero candidates, selected zero and zero select match independent expectations");
     if (CHECK_SPADE)
-      $display("PASS: all 4096 Spade ALU results, prefix terms, both zero candidates and selected zero match independent expectations");
+      $display("PASS: all 4096 Spade ALU results, prefix terms, both zero candidates, selected zero and zero select match independent expectations");
     $display("PASS");
     $finish;
   end
