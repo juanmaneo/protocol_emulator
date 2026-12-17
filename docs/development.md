@@ -15,7 +15,7 @@ the dev image includes pinned sccache and the source-build prerequisites.
 | Component | Pin |
 | --- | --- |
 | Rust | Toolchain pinned in [`rust-toolchain.toml`](../rust-toolchain.toml). musl is the default target; GNU is used for Marlin's dynamic Verilator backend |
-| Verilator | v5.054, built from source by the `hw_marlin` Cargo build |
+| Verilator | v5.054, built from source by the `hw_marlin` Cargo build; the image's `verilator` on PATH is LibreLane's 5.054 |
 | OCaml | 5.3, with dune and Hardcaml |
 | SystemC | 3.0.3 |
 | LibreLane | 3.1.0.dev8 |

@@ -72,12 +72,13 @@ SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG USER_UID
 ARG USER_GID
 
+# No Debian verilator: its 5.032 came first on PATH and shadowed LibreLane's pinned 5.054.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git \
       build-essential cmake pkg-config zlib1g-dev libffi-dev libgmp-dev \
       autoconf bison flex gperf libreadline-dev libbz2-dev help2man perl \
-      verilator yosys \
+      yosys \
       dash zsh shellcheck shfmt \
       g++ clang clang-format clang-tidy \
       opam \
