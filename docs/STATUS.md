@@ -9,9 +9,9 @@ RTL simulation, synthesis and component results are not physical signoff.
   check, Clippy and 1,204 tests passed before the final reviewed USB3/USB4 corrections. Those
   corrections pass focused regressions; fresh full acceptance remains blocked at the 30 GiB
   disk floor. Scoped coverage and earlier global passes do not replace a fresh full run.
-- Qualify the simulator toolchain change: generated variable-input tests require the documented
-  Icarus 13.0 upstream-fix backport, not the unmodified pinned release
-  ([verification](verification.md#simulator-provenance)). No repository tool pin was changed.
+- Run the hosted CI end to end with the source-built Icarus backport; the dev image build and
+  its installed-tool and cocotb checks pass locally
+  ([verification](verification.md#simulator-provenance)).
 
 ## Models and HDL
 

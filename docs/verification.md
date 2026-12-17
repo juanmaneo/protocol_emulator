@@ -296,14 +296,16 @@ The generated variable-input control tests expose upstream Icarus issue **#1730*
 13.0 release: an `input var` is incorrectly coerced to inout. Validation uses the paired compiler/
 runtime built from exact release commit `dfeee909ed9f20b4870dd93423156c0170c0e1ff`, with upstream
 fix `708c77e540732adcef08506aee97e9005902c7bf` backported and explicitly labeled
-`v13_0+input-var-708c77e54073`. No repository tool pin or HDL warning policy was changed.
-Do not describe this as an unmodified pinned-tool pass.
+`v13_0+input-var-708c77e54073`. No HDL warning policy was changed. Do not describe this as an
+unmodified 13.0 pass.
 
-The retained installation is `target/iverilog-conformance-20261216/install-patched/`; put its
-`bin` directory first on `PATH`, keeping its sibling `lib/ivl` tree and matching `vvp`. Build
-commands, the exact two-file patch, upstream regression and tool hashes are in that directory's
-parent `HANDOFF.md`. Upstream validation passes **3,013** compiler/runtime cases, **284** Python
-cases and **76** configured VPI cases. Nine unsupported optional legacy PLI-1 tests are not
+The dev image and CI build this pair with the same installer,
+[`scripts/iverilog/install.sh`](../scripts/iverilog/README.md); the image puts it in
+`/opt/iverilog`, ahead of LibreLane's unpatched copy. `check.sh` runs on every install: the
+unchanged upstream #1730 regression, 40 four-state/signed/two-state input checks, the genuine
+net-coercion warning and a freshly built VPI module. CI also loads cocotb through the installed
+pair. Upstream validation of the same patch passed **3,013** compiler/runtime cases, **284**
+Python cases and **76** configured VPI cases. Nine unsupported optional legacy PLI-1 tests are not
 claimed passing. Both clean release and backport retain an existing negative-diagnostic gap for
 an invalid procedural write to an input variable; no valid production design relies on that.
 

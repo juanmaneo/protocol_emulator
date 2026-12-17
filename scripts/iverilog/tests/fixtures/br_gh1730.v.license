@@ -1,0 +1,6 @@
+SPDX-FileCopyrightText: Lars-Peter Clausen and the Icarus Verilog contributors
+
+This file is the unchanged upstream ivtest regression ivtest/ivltests/br_gh1730.v from
+Icarus Verilog commit 2e3dbb9443f024aefdc46f7bfb79cfa691bdf547. It is distributed under
+the GNU General Public License version 2 text that ivtest ships (scripts/iverilog/COPYING),
+not under this repository's Apache-2.0 license.

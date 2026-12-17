@@ -19,14 +19,18 @@ the dev image includes pinned sccache and the source-build prerequisites.
 | OCaml | 5.3, with dune and Hardcaml |
 | SystemC | 3.0.3 |
 | LibreLane | 3.1.0.dev8 |
-| Icarus Verilog | 13.0 |
+| Icarus Verilog | 13.0 with upstream #1730 backport, `v13_0+input-var-708c77e54073`; [shared installer, provenance and checks](../scripts/iverilog/README.md) |
 | Python | 3.11.14 |
 | tt-support-tools | commit `53ac72e47ea11d042505263ca35e0a7683d12a86` |
 | PDK | commit `e73adb4045731ddec21634146d536380057f6a26` |
 | Tiny Tapeout toolchain | `ttihp27a` for the IHP CMOS5L target; the rows above follow it |
 
-These pins are defined in the root [Dockerfile](../Dockerfile) and shared with
-`scripts/tt_precheck.sh` through environment variables. This table is the only place they are listed.
+The root [Dockerfile](../Dockerfile) defines the image pins and shares Tiny Tapeout pins with
+`scripts/tt_precheck.sh` through environment variables. Icarus uses the exact source and patch
+pins in [`scripts/iverilog/pins.sh`](../scripts/iverilog/pins.sh); Docker and CI call the same
+installer. The image installs it under `/opt/iverilog`; its complete patched source, recipe
+and upstream licenses are in `/opt/iverilog/share/doc/iverilog/`, including
+`corresponding-source.tar.gz`.
 
 ## Build the image
 

@@ -1,0 +1,19 @@
+diff --git a/elaborate.cc b/elaborate.cc
+index 6839156d..8584c97a 100644
+--- a/elaborate.cc
++++ b/elaborate.cc
+@@ -1534,6 +1534,7 @@ void PGModule::elaborate_mod_(Design*des, Module*rmod, NetScope*scope) const
+ 	    ivl_assert(*this, prts_vector_width % instance.size() == 0);
+ 
+ 	    if (!prts.empty() && (prts[0]->port_type() == NetNet::PINPUT)
++	        && (prts[0]->type() != NetNet::REG)
+ 	        && prts[0]->pin(0).nexus()->drivers_present()
+ 	        && pins[idx]->is_collapsible_net(des, scope,
+ 	                                         prts[0]->port_type())) {
+diff --git a/release_tag.h b/release_tag.h
+index 88a60e7a..3c2ee6b2 100644
+--- a/release_tag.h
++++ b/release_tag.h
+@@ -1 +1 @@
+-#define VERSION_TAG "v13_0"
++#define VERSION_TAG "v13_0+input-var-708c77e54073"

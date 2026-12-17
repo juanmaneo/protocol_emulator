@@ -9,8 +9,6 @@ ARG SYSTEMC_VERSION=3.0.3
 ARG OCAML_VERSION=5.3.0
 ARG RUST_VERSION=1.100.0
 ARG LIBRELANE_VERSION=3.1.0.dev8
-ARG IVERILOG_VERSION=13.0
-ARG IVERILOG_DEB_SHA256=888bca6b06289ea8b55368d43db38dc88932938319ab40d45a763ce5114e8505
 ARG TEST_PYTHON_VERSION=3.11.14
 ARG TT_SUPPORT_TOOLS_COMMIT=53ac72e47ea11d042505263ca35e0a7683d12a86
 ARG TT_PDK_VERSION=e73adb4045731ddec21634146d536380057f6a26
@@ -73,25 +71,19 @@ FROM docker.io/library/debian:trixie-slim AS base
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 ARG USER_UID
 ARG USER_GID
-ARG IVERILOG_VERSION
-ARG IVERILOG_DEB_SHA256
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates curl git \
       build-essential cmake pkg-config zlib1g-dev libffi-dev libgmp-dev \
-      autoconf bison flex help2man perl \
+      autoconf bison flex gperf libreadline-dev libbz2-dev help2man perl \
       verilator yosys \
       dash zsh shellcheck shfmt \
       g++ clang clang-format clang-tidy \
       opam \
       musl-tools hyperfine \
       python3 python3-dev libssl-dev \
- && curl -fsSLo /tmp/iverilog.deb \
-      "https://github.com/TinyTapeout/iverilog/releases/download/v${IVERILOG_VERSION}/iverilog_${IVERILOG_VERSION}-1_amd64.deb" \
- && printf '%s  %s\n' "${IVERILOG_DEB_SHA256}" /tmp/iverilog.deb | sha256sum -c - \
- && apt-get install -y --no-install-recommends /tmp/iverilog.deb \
- && rm -rf /var/lib/apt/lists/* /tmp/iverilog.deb
+ && rm -rf /var/lib/apt/lists/*
 
 # The user's UID/GID must match the host so bind-mounted files stay writable.
 RUN groupadd --gid "${USER_GID}" dev \
@@ -102,6 +94,15 @@ RUN groupadd --gid "${USER_GID}" dev \
 COPY --from=systemc-build /opt/systemc /opt/systemc
 RUN echo /opt/systemc/lib > /etc/ld.so.conf.d/systemc.conf && ldconfig
 ENV SYSTEMC_HOME=/opt/systemc
+
+# ---------------------------------------------------------------------------
+# Icarus Verilog: the same exact-release backport recipe as CI. It builds in its own
+# stage so neither the recipe nor the build tree invalidates or enlarges the dev stage.
+# The prefix is baked into the tools, so the dev stage copies it to the same path.
+# ---------------------------------------------------------------------------
+FROM base AS iverilog-build
+COPY scripts/iverilog /opt/iverilog-recipe
+RUN sh /opt/iverilog-recipe/install.sh /opt/iverilog /opt/iverilog-build
 
 # ---------------------------------------------------------------------------
 # Stage 5: development image
@@ -181,6 +182,9 @@ COPY --from=librelane /nix/store /nix/store
 COPY scripts/librelane-path /opt/librelane/path
 COPY --from=uv /uv /uvx /usr/local/bin/
 COPY scripts/dev-container-entrypoint.sh /usr/local/bin/dev-container-entrypoint
+# Its share/doc/iverilog holds the GPL texts and the corresponding source.
+COPY --from=iverilog-build /opt/iverilog /opt/iverilog
+ENV PATH=/opt/iverilog/bin:$PATH
 USER dev
 
 # cocotb and pytest for test/, at the versions pinned in test/requirements.txt, and the

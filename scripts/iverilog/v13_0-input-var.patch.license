@@ -1,0 +1,6 @@
+SPDX-FileCopyrightText: Lars-Peter Clausen and the Icarus Verilog contributors
+SPDX-License-Identifier: GPL-2.0-or-later
+
+This patch is upstream Icarus Verilog commit 708c77e540732adcef08506aee97e9005902c7bf
+applied to elaborate.cc (GPL-2.0-or-later), plus the release label. It is not covered by
+this repository's Apache-2.0 license. See COPYING in this directory.
