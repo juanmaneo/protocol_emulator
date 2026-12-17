@@ -405,6 +405,15 @@ def check_capacity(config: Config) -> None:
     assert words == 64, f"SRAM capacity must remain 64 words, got {words}"
 
 
+ANTENNA_REROUTE_META = {
+    "version": 1,
+    "flow": "Classic",
+    "substituting_steps": {
+        "+OpenROAD.RepairAntennas": "OpenROAD.GlobalRouting"
+    },
+}
+
+
 def check_config(config: Config) -> None:
     for key, expected in TIMING_GUARDS.items():
         assert number(config.get(key), key) == expected, (
@@ -420,6 +429,9 @@ def check_config(config: Config) -> None:
     )
     assert config.get("RUN_POST_GRT_DESIGN_REPAIR") is True, (
         "post-GRT design repair must remain enabled"
+    )
+    assert config.get("meta") == ANTENNA_REROUTE_META, (
+        "a full global route must follow antenna repair"
     )
     check_capacity(config)
     check_geometry(config)
@@ -1046,6 +1058,12 @@ class ProductionContractTests(ConfigTestCase):
             ("SYNTH_HIERARCHY_MODE", "flatten", "wrapper hierarchy"),
             ("PL_TARGET_DENSITY_PCT", 86, "placement density"),
             ("RUN_POST_GRT_DESIGN_REPAIR", False, "post-GRT design repair"),
+            ("meta", None, "full global route must follow antenna repair"),
+            (
+                "meta",
+                {"version": 1, "flow": "Classic"},
+                "full global route must follow antenna repair",
+            ),
         ):
             with self.subTest(key=key):
                 config = deepcopy(self.config)

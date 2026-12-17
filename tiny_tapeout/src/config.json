@@ -82,6 +82,17 @@
   "DESIGN_REPAIR_MAX_WIRE_LENGTH": 300,
   "GRT_DESIGN_REPAIR_MAX_WIRE_LENGTH": 300,
 
+  "//": "Repair antennas with diodes only; jumpers left guides that detailed routing rejected.",
+  "//": "repair_antennas re-legalises the placement (about 11,000 moves) and then reroutes only",
+  "//": "incrementally, which leaves stale guides (DRT-0218). A full global route after it gives",
+  "//": "detailed routing connected guides; the DRT antenna repair handles the rest.",
+  "GRT_ANTENNA_REPAIR_DIODE_ONLY": true,
+  "meta": {
+    "version": 1,
+    "flow": "Classic",
+    "substituting_steps": {"+OpenROAD.RepairAntennas": "OpenROAD.GlobalRouting"}
+  },
+
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
 
   "//": "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
