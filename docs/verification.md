@@ -79,38 +79,23 @@ re-exports and constant tables need no LLVM record; functions, closures, async b
 opaque attributes do. Parse errors retain their source context, and nested runtime bodies cannot
 hide inside constant/type syntax. `cargo test -p xtask --test coverage` checks this public API.
 
-The last complete GNU workspace snapshot passes format, all-target check, warning-fatal Clippy
-and **1,201 tests**, including all six Marlin tests. All three normally ignored production integrations also
-pass explicitly: QDF preload, USB TT capture and peripheral TX. Total: **1,204 passed, zero failed**.
-The deterministic xtask closed-pipe regression creates and closes the reader before spawning the
-writer, rather than racing a short child write. All 207 recorded Rust/Cargo input hashes remained
-stable. Exact commands, counts and fingerprints are in
-`target/rust-workspace-stable-final-20261216/REPORT.md`.
+The complete workspace gate passes on the committed tree with the carry-independent zero path:
+`cargo fmt --check`, warning-fatal `cargo clippy --all-targets`, **1,207 host tests**, the six Marlin
+tests on the GNU target, and the three normally ignored production integrations run explicitly
+(QDF preload, USB TT capture and peripheral TX). Total: **1,216 passed, zero failed**. The
+unchanged `cargo xtask coverage` measures **100% lines, regions and functions in 56 source files**.
+This is line, region and function coverage, not branch or MC/DC coverage.
 
-Subsequent independent review found and fixed USB3 scheduling races: unsent LGO now rechecks
-current readiness and drains new work; the pending-header timer starts only for connector-completed
-headers, not reservations. LBAD additionally suspends it until an eligible replay of the current
-oldest retained header completes, even across late LGOOD or repeated LBAD. Eleven new public
-regressions cover these races; the final bounded direct run passes 34 port tests, nine power tests
-and both original reviewer repros, with metadata-only Clippy. USB4 review also
-corrected Lane IFC/EFC matching, paired-DW v2 path teardown/pending accesses and reserved priority
-zero. Its 33 focused public cases and changed-module zero-uncovered gate pass (452 lines /
-549 regions / 31 functions). These corrections **postdate the last full Cargo snapshot**; the full
-workspace/Clippy/coverage gates must be repeated after disk headroom is restored. Evidence is in
-`target/superspeed-final-review/` and `target/ws3b-usb4-validation/`.
+Clippy and the Marlin tests run in the dev image, because Marlin builds its pinned Verilator with
+the pinned Flex C++ header, which matches Debian's Flex 2.6.4 and not Flex 2.6.10 (the host's
+scanner defines a one-argument `yyunput` that the pinned header declares with two). The other
+gates run on the host as well as in the image.
 
-**Fresh aggregate coverage is resource-blocked, not passed.** The unchanged `cargo xtask coverage`
-was stopped during compilation to preserve 30 GiB free disk; no instrumented tests ran. The
-retained aggregate LCOV is stale for the expanded 56-file runtime tree and is not substituted.
-Before those reviewed corrections, owner-scoped reports measured 100% for SuperSpeed
-(3,055 lines / 3,156 regions / 319 functions), USB4 (2,759 / 2,968 / 272) and QDF
-(841 / 897 / 84). These are neither current aggregate coverage nor recertification of changed
-SuperSpeed lines; only the USB4 changed-module follow-up has fresh scoped coverage. Resume the unchanged zero-uncovered/source-completeness gate after additional
-space is available; no thresholds or exclusions were relaxed. This is not branch or MC/DC coverage.
-
-The GNU build uses retained Flex **2.6.4** with unchanged Verilator and header pins, not the host's
-incompatible Flex 2.6.10/header pair. SuperSpeed/USB4 scoped evidence is in
-`target/ws3b/superspeed-coverage.json` and `target/ws3b-usb4-current.json`.
+The USB3 scheduling fixes from independent review (unsent LGO rechecks current readiness and
+drains new work; the pending-header timer starts only for connector-completed headers; LBAD
+suspends it until an eligible replay of the oldest retained header completes) and the USB4
+corrections (Lane IFC/EFC matching, paired-DW v2 path teardown and pending accesses, reserved
+priority zero) are covered by public regressions in this gate.
 
 ## Python and physical-tool integration
 

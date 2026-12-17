@@ -5,10 +5,6 @@ RTL simulation, synthesis and component results are not physical signoff.
 
 ## Validation
 
-- Finish fresh aggregate Rust coverage and the final full RTL/Veryl rerun. Workspace format,
-  check, Clippy and 1,204 tests passed before the final reviewed USB3/USB4 corrections. Those
-  corrections pass focused regressions; fresh full acceptance remains blocked at the 30 GiB
-  disk floor. Scoped coverage and earlier global passes do not replace a fresh full run.
 - Run the hosted CI end to end with the source-built Icarus backport; the dev image build and
   its installed-tool and cocotb checks pass locally
   ([verification](verification.md#simulator-provenance)).
