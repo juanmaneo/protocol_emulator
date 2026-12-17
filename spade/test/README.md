@@ -310,7 +310,8 @@ The runner uses the public CLI's explicit `--ihp-sram` binding and compiles ever
 emitted entity with real Spade. It retains generated sources, native renamed
 references, raw compiler output, traces and SHA-256 input hashes under `target/`.
 `--work NEW_DIRECTORY` selects a fixed artifact location; omit `--cascade` for a
-single brick only. The process has a 3-GiB address-space limit and a 64-MiB stack.
+single brick only. The process has a 4-GiB address-space limit and a 64-MiB stack;
+the dev image's Spade aborts on the cascade at 3 GiB.
 No source clients are replaced or simplified.
 
 - The unchanged `tb_brick_equivalence.sv` directed stimulus and four existing

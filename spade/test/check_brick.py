@@ -358,7 +358,7 @@ def check_structure(
 def resource_limits() -> None:
     """Cap this runner and its compiler/simulator child processes."""
     _, hard = resource.getrlimit(resource.RLIMIT_AS)
-    resource.setrlimit(resource.RLIMIT_AS, (3 * 1024**3, hard))
+    resource.setrlimit(resource.RLIMIT_AS, (4 * 1024**3, hard))
     _, stack_hard = resource.getrlimit(resource.RLIMIT_STACK)
     resource.setrlimit(resource.RLIMIT_STACK, (64 * 1024**2, stack_hard))
     os.environ["RUST_MIN_STACK"] = str(64 * 1024**2)
