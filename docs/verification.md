@@ -107,11 +107,10 @@ optional staged integrations, both rotatable inventory checks and 16 lower-metal
 The QDF script's supplementary ShellCheck finding was subsequently fixed by explicitly requiring
 Bash for its resource-limit builtins; Bash syntax, ShellCheck and its pin-level runner pass.
 
-Exact commands, tool versions and fixture environment are in
-`target/python-global-final-20261216/REPORT.md`. The optional physical tests use actual restored
+These counts were recorded on an earlier run whose artifacts (exact commands, tool versions and
+fixture environment) were removed on 2026-12-16. The optional physical tests use actual restored
 bridge states and freshly generated real-design pin abstracts, not historical hardened outputs;
-passing them does not establish physical signoff. Their provenance and the compiler-matrix
-results are retained in `target/workstream6-verification-20261215/HANDOFF.md`.
+passing them does not establish physical signoff.
 
 ## Partitioner
 
@@ -134,10 +133,9 @@ CLI error paths without production hooks.
 
 The unchanged full `cargo xtask coverage-ocaml` passes **1,885/1,885 points across all 24 measured
 files**, with no zero-count points. The model run includes 54 software-model groups and 58
-Hardcaml groups; the separate transpiler regression now has **11 suites**. Coverage/source hashes
-are retained in `target/python-precommit-20261216/`, with final transpiler/brick/cascade checks in
-`target/spade-final-core-20261216/`. The measured scope is the software model and
-Hardcaml, not 100% instrumentation of the transpiler.
+Hardcaml groups; the separate transpiler regression now has **11 suites**. These counts were
+recorded on an earlier run whose artifacts were removed on 2026-12-16. The measured scope is the
+software model and Hardcaml, not 100% instrumentation of the transpiler.
 
 Coverage uses bisect_ppx, which counts points: each branch of an `if`, each `match` arm and each
 sequence element. It has no line counter, so a point that is never hit fails the gate. Coverage
@@ -172,11 +170,11 @@ seven clocks. Separate public-interface tests exercise delayed SRAM responses an
 
 Three scratch-only RTL mutations change a CPU store, serial store and eTPU stream count. Each
 must finish simulation and cause a concrete known-bit output mismatch; a compilation failure or
-incomplete trace does not count as detection. The final recorded run is
-`target/hardcaml-brick.D9vg3P/`, with provenance in
-`target/hardcaml-resume-provenance-20261214-v3/`. RTL-only link observations and Hardcaml-only
-event outputs are outside the eight-field comparison; this is finite functional validation,
-not formal equivalence or physical timing validation.
+incomplete trace does not count as detection. These results were recorded on an earlier run
+whose artifacts were removed on 2026-12-16; `scripts/test_hardcaml_brick.sh` reproduces them.
+RTL-only link observations and Hardcaml-only event outputs are outside the eight-field
+comparison; this is finite functional validation, not formal equivalence or physical timing
+validation.
 
 ### OCaml SystemVerilog transpiler
 
@@ -198,7 +196,10 @@ contract tests perform **1,090 comparisons**; signed eTPU checks run **256 jobs*
 comparisons** and **512 independent results**. `check_cpu.py` retains **42,246 comparisons and
 288 arithmetic programs** at 2/3/8 nibbles. `check_canonical.py` retains **65,752 nibble, 30,454
 instruction-memory and 2,048 wide/process comparisons**. All 11 transpiler suites and emitted
-19-file production closure pass; hashes and commands are in `target/spade-final-core-20261216/`.
+19-file production closure pass. The brick, cascade, mutation, SRAM and eTPU results, and passing
+`check_cpu.py`/`check_canonical.py`, were rerun on commit `32cb1ef`; the `check_cpu.py`/
+`check_canonical.py` counts, suite count and closure were recorded on an earlier run whose
+artifacts were removed on 2026-12-16.
 
 Supported lowering includes bounded whole-value blocking `always_comb`/`if`/`case`, sequential
 whole-value/whole-word writes, parameter-specialized child hierarchy with clock forwarding,
@@ -300,9 +301,10 @@ and affected native/generated/mapped tests pass: **180,763 public records per im
 across device/PHY cases and **28** native/generated invalid-threshold rejection cases. Mapped
 device binaries were hash-verified and rerun, not rebuilt in this last generated comparison;
 the native owner separately rebuilt its complete native/mapped gate. Only the two expected
-counterparts changed; other production sources/outputs match the previous audit. The final
-full `sv-check` attempt and fresh `test-veryl-checks` rerun are disk-blocked, not current full
-passes. Evidence: `target/veryl-usb-reset-20261216/outcome.json`.
+counterparts changed; other production sources/outputs match the previous audit. These results
+were recorded on an earlier run whose artifacts were removed on 2026-12-16. On commit `32cb1ef`,
+full `cargo xtask sv-check` (321 runs match Rust), `test-veryl-checks` (42 sources) and
+`test-veryl-brick` (493 cycles, 3/3 mutants) pass.
 
 ## Cross-model traces
 
@@ -410,9 +412,9 @@ with **20,410 instances**, **316,647.9918 µm²** reported cell area, zero unmap
 and no lint warnings or inferred latches. That area is not macro-inclusive physical occupancy.
 Three-corner linked audits find the exact single SRAM and check **40,821 logical PG terminals**
 with zero bad connections and zero warnings. These are synthesis/library/logical-power checks,
-not physical PDN or STA. Their immutable source/tool/PDK/config evidence is in
-`target/physical-audit/current-host-y-20261215/` and `current-host-z-20261215/`; the
-[physical record](../scripts/librelane/staged/RESULTS.md) distinguishes them from historical runs.
+not physical PDN or STA. They were recorded on an earlier run whose artifacts were removed on
+2026-12-16; the [physical record](../scripts/librelane/staged/RESULTS.md) distinguishes them
+from historical runs.
 The current-wrapper BK candidate completes routing and fill but fails integrated signoff: four
 Magic markers, slow setup **−3.313411 ns**, and antenna/electrical violations. The separate BL
 terminal export passes the **real pinned Tiny Tapeout precheck, 10/10 applicable checks**. Its
@@ -429,9 +431,10 @@ zero unproven**, with all 17 canonical source hashes checked.
 
 This is **not filled signoff or precheck**: fill, foundry DRC/LVS and fresh precheck were not run
 on this candidate because setup fails. Pin-swap diagnostics that failed restoration are explicitly
-disqualified. The experimental route planner remains under `target/`, not promoted into production
-hooks while its lint issues remain. Further exports stopped at the 30 GiB disk floor. Exact
-candidate receipt: `target/physical-audit/current-host-cn-20261216/result/co-closure.json`.
+disqualified. The experimental route planner was never promoted into production hooks because
+of its lint issues, and its copy under `target/` was removed. Further exports stopped at the 30 GiB disk floor. These CO
+results were recorded on an earlier run whose artifacts, including the candidate receipt, were
+removed on 2026-12-16.
 The [physical record](../scripts/librelane/staged/RESULTS.md) preserves separate source/tool/PDK/
 configuration/history evidence. No old BL precheck or unrelated ECO estimate is combined with
 this candidate; acceptance guards remain unchanged.
@@ -452,8 +455,9 @@ The final native check passes Clang 23.1.5 formatting and warning-fatal lint, pl
 Clang 19.1.7 formatting/lint also pass. The full eight-row compiler matrix subsequently passed:
 five accepted rows each execute all 74 cases (370 results), while Clang 17/18 and GCC 13 fail
 both the version policy and actual compilation as expected. The restored image is explicitly
-matrix-only, not the full development image. Exact compiler versions, commands, image/source
-hashes and logs are in `target/workstream6-verification-20261215/HANDOFF.md`.
+matrix-only, not the full development image. These results were recorded on an earlier run
+whose artifacts were removed on 2026-12-16; `cargo xtask systemc test-compilers` and
+`cargo xtask compiler-matrix` reproduce them.
 
 `cargo xtask compiler-matrix [row...]` checks that the version gate accepts exactly the compilers
 that build the code. Run it on the host after the dev image is built. The optional row names are

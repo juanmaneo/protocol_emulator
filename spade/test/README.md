@@ -342,9 +342,9 @@ No source clients are replaced or simplified.
   without NOPs and contended load-dependent output handshakes, the original assertions, and the
   warning-fatal hierarchy/driver checks.
 
-The final coordinated-core run and source/tool/generated-HDL hashes are retained under
-`target/spade-final-core-20261216/`; see `HANDOFF.md` and `results.json` for exact commands,
-source stability and full logs. Earlier evidence remains under `target/spade-brick-final-20261216/`.
+The counts above were rerun with `--cascade` on commit `32cb1ef`. Each run writes its own
+source/tool/generated-HDL hashes and logs under `target/`; artifacts of earlier runs were
+removed on 2026-12-16.
 
 Scratch native references change module names only, except for removing the
 identical explicit 1 ns/1 ps macro/bench timescale so all compilation units use

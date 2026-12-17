@@ -279,10 +279,10 @@ sticky PHY/lost-byte errors and recovery, reset during TX/RX/pending STP, and
 specified command bytes, not hierarchical DUT state. These are digital transport
 checks, not USB conformance or board timing tests.
 
-Separate retained generation evidence in `target/ulpi-veryl-discovery/` records
-26 discovered RTL inputs and 26 matching generated outputs, with the existing
-25 outputs unchanged, plus a passing `cargo xtask test-veryl-checks` gate. This is
-**not part of the standalone command above**. That evidence also records an
+A separate generation run recorded 26 discovered RTL inputs and 26 matching
+generated outputs, with the existing 25 outputs unchanged, plus a passing
+`cargo xtask test-veryl-checks` gate; its artifacts were removed on 2026-12-16.
+This is **not part of the standalone command above**. That run also recorded an
 Icarus boundary limitation: directly connecting the bench's resolved tri-state
 bus to the Veryl-emitted input-variable port caused inout coercion and reset
 bus-release failure. A temporary four-state receive buffer allowed authored and
