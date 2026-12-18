@@ -123,8 +123,8 @@ separately from the same-die synchronous contract.
 
 The four tiny CPUs are chained in a U. CPU 0 holds bits 7:0, CPU 1 bits 15:8, CPU 2 bits 23:16 and
 CPU 3 bits 31:24. Each link joins only neighbours in the chain, so the U is the order of the
-links, the same at every level of the cascade. It is a logical arrangement: the RTL fixes the
-links, and the placer decides where the cells go ([physical placement](#physical-placement)).
+links, the same at every level of the cascade. The floorplan places the tiny CPUs in the same U
+([physical placement](#physical-placement)).
 
 ```text
 +----------------------+                    +----------------------+
@@ -175,49 +175,87 @@ does not qualify the current RTL ([status](STATUS.md#physical)).
 
 ### Physical placement
 
-The production Tiny Tapeout flow does not constrain the CPU. The placer puts its cells where the
-wiring is shortest, and the routed result meets 10.4 ns on all corners and passes precheck
-([verification](verification.md#tiny-tapeout)). Measured cell centroids of the routed layout, in µm:
+The production Tiny Tapeout flow places the brick hierarchically, as fixed rectangles. Each
+nibble, the instruction memory, the eFPGA and the eTPU is hardened on its own
+([block configs](../scripts/librelane/README.md#hard-blocks-of-the-tiny-tapeout-top)), and
+the top places those blocks and the SRAM macro at fixed origins. Only the glue between them is
+placed as standard cells: fetch, decode, pipeline control, the carry and zero prefix logic, the
+SRAM arbiter, the loader and the wrapper multiplexers.
+
+The routed die, to scale (one character is about 24 µm wide and 36 µm high):
 
 ```text
- y~570          [ instruction memory ]
- y~400              [ fetch/decode ]
- y~350     n1 <---------------- n0
-             \
- y~270        `---------------> n2
-                              /
- y~190     n3 <--------------'      n7
-           |                        ^
- y~ 95     n4 ----> n5 ----> n6 ----'
-         x~430    x~560    x~700  x~740
+........................................................................
+..............................000000000111111111........................
+...EEEEEEEEEEEE.IIIIIIIIIII...000000000111111111.........TTTTTTTTTTTTT..
+...EEEEEEEEEEEE.IIIIIIIIIII...000000000111111111.........TTTTTTTTTTTTT..
+...EEEEEEEEEEEE.IIIIIIIIIII...000000000111111111.........TTTTTTTTTTTTT..
+...EEEEEEEEEEEE.IIIIIIIIIII...000000000111111111.........TTTTTTTTTTTTT..
+...EEEEEEEEEEEE.IIIIIIIIIII...000000000111111111.........TTTTTTTTTTTTT..
+...EEEEEEEEEEEE.IIIIIIIIIII...000000000111111111.........TTTTTTTTTTTTT..
+...EEEEEEEEEEEE.IIIIIIIIIII..............................TTTTTTTTTTTTT..
+................IIIIIIIIIII..............................TTTTTTTTTTTTT..
+................IIIIIIIIIII..............................TTTTTTTTTTTTT..
+................IIIIIIIIIII..............................TTTTTTTTTTTTT..
+................IIIIIIIIIII...333333333222222222.........TTTTTTTTTTTTT..
+................IIIIIIIIIII...333333333222222222.........TTTTTTTTTTTTT..
+................IIIIIIIIIII...333333333222222222.........TTTTTTTTTTTTT..
+................IIIIIIIIIII...333333333222222222.........TTTTTTTTTTTTT..
+...SSSSSSSSS....IIIIIIIIIII...333333333222222222.........TTTTTTTTTTTTT..
+...SSSSSSSSS....IIIIIIIIIII...333333333222222222.........TTTTTTTTTTTTT..
+..............................333333333222222222........................
+........................................................................
 ```
 
-`n0` to `n7` are the nibbles, bits 3:0 to 31:28; the arrows follow the carry chain. The CPU spans
-about x 260–900 µm, between the eFPGA and SRAM on the west and the eTPU on the east. The two
-nibbles of a tiny CPU are not adjacent, so the nibble links route across the CPU area. The links
-and the cascade are unchanged; only their wire lengths depend on placement.
+`E` is the eFPGA, `S` the data SRAM, `I` the instruction memory, `0` to `3` the tiny CPUs and `T`
+the eTPU. The glue logic fills the free space, mostly the channel between the two CPU rows and
+the space around the SRAM.
 
-The [staged physical flow](../scripts/librelane/staged/README.md) is an experiment that fences
-each tiny CPU into its own U-ordered region. It has no routed signoff result, and the production
-flow does not use it ([run evidence](../scripts/librelane/staged/RESULTS.md)).
+| Block | Module | Size (µm) | Lower-left origin (µm) |
+| --- | --- | --- | --- |
+| eFPGA | `br_efpga` | 299.52 × 260.82 | (60.48, 389.34) |
+| Data SRAM | `RM_IHPSG13_1P_64x16_c2` | 236.8 × 64.36 | (60.48, 80.64) |
+| Instruction memory | `pe_instruction_memory` | 270.72 × 559.44 | (379.68, 75.6) |
+| Tiny CPU 0: nibbles 0, 1 | `pe_nibble` × 2 | 100.8 × 230.58 each | (729.12, 427.14), (830.88, 427.14) |
+| Tiny CPU 1: nibbles 2, 3 | `pe_nibble` × 2 | 100.8 × 230.58 each | (936.48, 427.14), (1038.24, 427.14) |
+| Tiny CPU 2: nibbles 4, 5 | `pe_nibble` × 2, mirrored | 100.8 × 230.58 each | (1038.24, 52.92), (936.48, 52.92) |
+| Tiny CPU 3: nibbles 6, 7 | `pe_nibble` × 2, mirrored | 100.8 × 230.58 each | (830.88, 52.92), (729.12, 52.92) |
+| eTPU | `etpu_single` | 310.08 × 540.54 | (1370.4, 83.16) |
+
+The tiny CPUs form the same U as their links: L1 joins CPU 0 to CPU 1 along the top row, L2 goes
+down the east side to CPU 2, and L3 runs back west along the bottom row to CPU 3. The two
+nibbles of a tiny CPU abut, 0.96 µm apart, so the nibble link is the shortest hop. A nibble has
+all its datapath, control and link pins on one edge. The bottom row is mirrored (`FS`), so every
+nibble faces the 144 µm channel between the rows, where the shared control logic sits. The
+instruction memory faces that channel from the west, with its pins on its east edge.
+
+Every block origin is on the 0.48 µm Metal2 pitch and the 3.78 µm row grid. Its x position modulo
+50 µm lies between 10 and 41 µm, so the block's own Metal4 power straps keep clear of the top's
+straps. Each block is tied to the top grid's Metal1 rails across its 10 µm halo
+(`tiny_tapeout/src/pdn_macros.tcl`). The current results are in
+[verification](verification.md#tiny-tapeout).
+
+The [staged physical flow](../scripts/librelane/staged/README.md) is an earlier experiment that
+fenced soft logic into U-ordered regions. The production flow does not use it
+([run evidence](../scripts/librelane/staged/RESULTS.md)).
 
 ## Target
 
 ```text
-+------------------- Perimeter I/O corridor ------------------+
-|                                                             |
-|  +-----------+       +-----+-----+       +-----------+      |
-|  |   eFPGA   |       |  T0 |  T1 |       |   eTPU    |      |
-|  +-----------+       +-----+-----+       +-----------+      |
-|                      |  T3 |  T2 |                          |
-|  +-----------+       +-----+-----+                          |
-|  | Data SRAM |                                              |
-|  +-----------+                                              |
-|                                                             |
-+-------------------------------------------------------------+
++---------------------- Perimeter I/O corridor -----------------------+
+|                                                                     |
+|  +-----------+  +--------+   +-----+-----+          +-----------+   |
+|  |   eFPGA   |  |        |   |  T0 |  T1 |          |           |   |
+|  +-----------+  |  imem  |   +-----+-----+          |   eTPU    |   |
+|                 |        |   control channel        |           |   |
+|  +-----------+  |        |   +-----+-----+          |           |   |
+|  | Data SRAM |  |        |   |  T3 |  T2 |          |           |   |
+|  +-----------+  +--------+   +-----+-----+          +-----------+   |
+|                                                                     |
++---------------------------------------------------------------------+
 ```
 
-`T0` to `T3` are the four tiny CPUs, chained by the U links described above; the placer decides their cell positions. The eFPGA stays west and the eTPU east; the eFPGA, SRAM and eTPU have independent footprints. This is a sketch of the block relationships, not a floorplan. The Tiny Tapeout allocation is **8 × 4 tiles (1724.16 × 710.64 µm)**. The clock target is **10.4 ns**, approximately 96 MHz.
+`T0` to `T3` are the four tiny CPUs, each a pair of hardened nibbles, chained by the U links described above. Every block is a fixed rectangle; the [physical placement](#physical-placement) gives the routed shape and coordinates. The Tiny Tapeout allocation is **8 × 4 tiles (1724.16 × 710.64 µm)**. The clock target is **10.4 ns**, approximately 96 MHz.
 
 ### Shared SRAM interface
 
@@ -247,13 +285,13 @@ The software models start a job on a rising edge of eFPGA `ext_out[0]`. The defa
 
 Validate five parts independently before composing the chip:
 
-1. **32-bit CPU:** place and route the four tiny CPUs with the shared fetch block and instruction memory. Validate it as one cascade, not as separate lanes.
+1. **32-bit CPU:** harden the nibble and the instruction memory as blocks, then place eight nibbles as the four tiny CPUs of the U with the shared fetch block between them. Validate it as one cascade, not as separate lanes.
 2. **SRAM:** validate the hard macro in a standalone wrapper, including power, signal access and physical views.
-3. **eFPGA:** place and route the fabric as a separate west-side block.
-4. **eTPU:** place and route the single-client implementation as the east-side block.
+3. **eFPGA:** harden the fabric as a separate west-side block.
+4. **eTPU:** harden the single-client implementation as the east-side block.
 5. **I/O corridor:** verify access and routing to the legal harness pins independently of block placement.
 
-Integrate the blocks in the fixed die as shown above. Route the integrated chip flat, retaining the SRAM as a hard macro. Check actual placed outlines, SRAM halo, interconnect channels, and post-CTS area and legalization. Stop on power-grid violations. Final acceptance requires connected power, setup and hold closure, routing and signoff DRC, LVS, antenna checks, and Tiny Tapeout precheck on the final streamout. See [status](STATUS.md#physical) for the open gates and evidence.
+Each block is signed off on its own (setup, hold, DRC, LVS, antenna) against block-port delays from `scripts/librelane/tt_macro.sdc`. Integrate the blocks in the fixed die as shown above: place them as macros at fixed origins, then place and route only the glue logic between them, with the SRAM and the hardened blocks kept as hard macros. Check actual placed outlines, SRAM halo, interconnect channels, and post-CTS area and legalization. Stop on power-grid violations. Final acceptance requires connected power, setup and hold closure, routing and signoff DRC, LVS, antenna checks, and Tiny Tapeout precheck on the final streamout. See [status](STATUS.md#physical) for the open gates and evidence.
 
 ### Perimeter I/O ring
 
@@ -263,7 +301,7 @@ Use the harness-defined pin locations, layers and directions. A corridor on all 
 
 ## Area
 
-The SRAM LEF gives an outline of **236.8 × 64.36 µm** (approximately **15,240 µm²**) before halo and access space. Use standalone routed footprints to budget the CPU, eFPGA and eTPU, then include integration logic, routing channels and the I/O corridor. Fit is established by legal placement and routing, not by summing cell areas.
+The SRAM LEF gives an outline of **236.8 × 64.36 µm** (approximately **15,240 µm²**) before halo and access space. The hardened blocks give the other footprints: eight nibbles of 100.8 × 230.58 µm (about 185,940 µm² together), the instruction memory 270.72 × 559.44 µm (151,450 µm²), the eFPGA 299.52 × 260.82 µm (78,120 µm²) and the eTPU 310.08 × 540.54 µm (167,610 µm²). Together with the SRAM they cover about 598,000 µm² of the 1,225,260 µm² die, before halos. The glue logic, routing channels and the I/O corridor share the rest. Fit is established by legal placement and routing, not by summing cell areas.
 
 ## Matriochki
 

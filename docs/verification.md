@@ -393,22 +393,28 @@ See [development](development.md#tiny-tapeout-flow) for the commands and [physic
 validation](STATUS.md#physical) for the required reports. Run precheck on the final streamout;
 passing static config tests is not evidence of timing closure or precheck.
 
-Current result, 2026-12-18: `TT_BUILD_DIR=target/harden-20261218a scripts/tt_precheck.sh` on
-commit `cd0a95b` (tools `53ac72e`, LibreLane 3.1.0.dev8, PDK `e73adb40`) exits 0.
+Current result, 2026-12-18: `TT_BUILD_DIR=target/harden-20261218b scripts/tt_precheck.sh` on
+commit `8499b31` (tools `53ac72e`, LibreLane 3.1.0.dev8, PDK `e73adb40`) exits 0.
 
 | Check | Result |
 | --- | --- |
-| Setup WNS, slow / typical / fast corner | +0.450 / +3.238 / +4.858 ns at 10.4 ns, TNS 0 |
-| Hold WNS, slow / typical / fast corner | +0.565 / +0.255 / +0.081 ns, TNS 0 |
+| Setup WNS, slow / typical / fast corner | +0.041 / +2.942 / +4.651 ns at 10.4 ns, TNS 0 |
+| Hold WNS, slow / typical / fast corner | +0.516 / +0.228 / +0.031 ns, TNS 0 |
 | Routing DRC, Magic DRC, LVS, antenna | 0, 0, clean, 0 violating nets |
-| Max slew, max capacitance | 0, 0 |
-| Max fanout | 1: `wire470` drives four buffers and five antenna diodes (9 > 8) |
-| Tiny Tapeout precheck | all 10 checks pass |
+| Max slew, max capacitance, max fanout | 0, 0, 0 |
+| Power grid | 0 violations |
+| Tiny Tapeout precheck | all checks pass |
+| Gate-level cocotb (`GATES=yes`) on `tt_submission/tt_um_protocol_emulator.v` | 2 pass, prerequisite test skipped |
 
-The eFPGA and eTPU fences steer global placement and are dropped before detailed placement
-([staged README](../scripts/librelane/staged/README.md)); the placer positions the CPU freely
-([physical placement](architecture.md#physical-placement)). The
-paragraphs below are earlier candidates, kept as history.
+The top places the eight nibbles, the instruction memory, the eFPGA and the eTPU as hardened
+blocks at fixed origins next to the SRAM ([physical placement](architecture.md#physical-placement)).
+Each block passes its own signoff first; their runs are listed in
+[RESULTS.md](../scripts/librelane/staged/RESULTS.md). The slow-corner critical path runs from an
+eFPGA client register through the eFPGA's combinational `int_in` to `ext_out` arc and the `uo`
+multiplexer to `uo_out[0]`.
+
+The gate-level run needs the PDK SRAM models and the blocks' `.nl.v` netlists; `test/Makefile`
+adds both. The paragraphs below are earlier candidates, kept as history.
 
 The current single-brick U flow is separate from the legacy `br_stage` capacity experiment:
 

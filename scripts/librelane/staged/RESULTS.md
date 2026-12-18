@@ -1,4 +1,51 @@
-# Production wrapper closure — 2026-12-18
+# Hardened-block floorplan — 2026-12-18
+
+Source `8499b31`. `TT_BUILD_DIR=target/harden-20261218b scripts/tt_precheck.sh`, same tools,
+LibreLane and PDK as below. The harden and the precheck both exit 0. The staging repository
+records its snapshot commit `806d78ce` in `tt_submission/commit_id.json`.
+
+The top places four hardened blocks and the SRAM as fixed rectangles
+([physical placement](../../../docs/architecture.md#physical-placement)). Each block is
+signed off on its own first, with `scripts/librelane/tt_<block>.json` and `tt_macro.sdc`:
+
+| Block | Run tag | Size (µm) | Cells | Setup WNS | Hold WNS | DRC / LVS / antenna |
+| --- | --- | --- | ---: | ---: | ---: | --- |
+| `pe_nibble` (placed 8 times) | `m1-pe_nibble` | 100.8 × 230.58 | 2,180 | +1.438 ns | +0.126 ns | 0 / 0 / 0 |
+| `pe_instruction_memory` | `m1-pe_imem` | 270.72 × 559.44 | 9,829 | +2.652 ns | +0.184 ns | 0 / 0 / 0 |
+| `br_efpga` | `m5-br_efpga` | 299.52 × 260.82 | 6,154 | +0.167 ns | +0.116 ns | 0 / 0 / 0 |
+| `etpu_single` | `m1-etpu_single` | 310.08 × 540.54 | 16,239 | +1.748 ns | +0.105 ns | 0 / 0 / 0 |
+
+The instruction memory has 4 max-fanout warnings inside the block (fanout 9 against 8, and the
+clock root at 16); its slew and capacitance pass. The top:
+
+| Corner | Setup WNS | Hold WNS |
+| --- | ---: | ---: |
+| `nom_slow_1p08V_125C` | +0.0408 ns | +0.5156 ns |
+| `nom_typ_1p20V_25C` | +2.9418 ns | +0.2276 ns |
+| `nom_fast_1p32V_m40C` | +4.6510 ns | +0.0308 ns |
+
+Routing DRC 0, Magic DRC 0, LVS clean, antenna 0 nets, max slew, capacitance and fanout 0,
+power grid 0, 42,464 top-level instances, utilization 54.2%, top-level wirelength 306,740 µm.
+Five non-critical pins are unconnected. The gate-level cocotb run passes on the submission
+netlist.
+
+The slow-corner critical path starts at a `brick.efpga_memory` register, crosses the eFPGA's
+combinational `int_in` to `ext_out` arc, then the `uo` multiplexer, and ends at `uo_out[0]`. With
+20 % port budgets the eFPGA block hardened that arc to 4.25 ns, and the top missed by 0.128 ns.
+The eFPGA runs that followed:
+
+| Run | I/O budget | Post-GRT repair margins (setup) | Block setup WNS | Top result |
+| --- | --- | --- | ---: | --- |
+| `m1-br_efpga` | 20 % | none | +1.913 ns | top −0.128 ns |
+| `m2-br_efpga` | 30 % | none | −0.167 ns | not placed |
+| `m3-br_efpga` | 30 % | 0.5 / 0.3 ns | −0.015 ns | not placed |
+| `m4-br_efpga` | 30 % | 0.8 / 0.6 ns | −0.275 ns: long rebuffer chains | not placed |
+| `m5-br_efpga` | 29 % | 0.5 / 0.3 ns | +0.167 ns | top +0.041 ns, signoff clean |
+
+The flat `gpf` floorplan below is superseded; `tiny_tapeout/src/pe_drop_regions.tcl` is no
+longer used.
+
+# Production wrapper closure — 2026-12-18 (flat, superseded)
 
 Source `cd0a95b`. `TT_BUILD_DIR=target/harden-20261218a scripts/tt_precheck.sh`, tools
 `53ac72e47ea11d042505263ca35e0a7683d12a86`, LibreLane 3.1.0.dev8, PDK

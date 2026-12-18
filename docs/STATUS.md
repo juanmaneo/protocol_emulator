@@ -41,13 +41,13 @@ RTL simulation, synthesis and component results are not physical signoff.
 
 ## Physical
 
-The production Tiny Tapeout flow closes at 10.4 ns on all corners and passes precheck
-([verification](verification.md#tiny-tapeout)). Still open:
+The production Tiny Tapeout flow places the brick as hardened rectangular blocks in the U
+floorplan ([architecture](architecture.md#physical-placement)), closes at 10.4 ns on all
+corners with no slew, capacitance or fanout violation, passes precheck and passes the gate-level
+cocotb run ([verification](verification.md#tiny-tapeout)). Still open:
 
-
-- One max-fanout check fails: buffer `wire470`, an instruction-memory write net, drives four
-  loads plus five antenna diodes, a fanout of 9 against the limit of 8. Its slew and capacitance
-  pass.
+- Slow-corner setup margin is +0.041 ns, on the eFPGA `int_in` to `ext_out` path to `uo_out[0]`.
+  Any change to the eFPGA, the `uo` multiplexer or the clock tree needs a new timing check.
 - Standalone component and corridor qualification, and the `DRT-0349` disposition (seven
   `LEF58_ENCLOSURE` rules without a cut class are skipped by detailed routing; Magic and KLayout
   DRC are clean).

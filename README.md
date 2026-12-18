@@ -20,11 +20,13 @@ through an arbiter. A perimeter I/O corridor connects the brick to the Tiny Tape
 - [Architecture](docs/architecture.md): memory map, interfaces and floorplan.
 - [Status](docs/STATUS.md): what is built, verified and still open.
 
-![Placement reference snapshot](docs/brick_layout.png)
+![Routed brick: eFPGA over SRAM, instruction memory, the four tiny CPUs in a 2 x 2 U, eTPU](docs/brick_layout.png)
 
-The snapshot and the [3D GDS view](https://gds-viewer.tinytapeout.com/?model=https://juanmaneo.github.io/protocol_emulator/tinytapeout.oas&pdk=ihp-sg13cmos5l)
+The snapshot is the routed production layout: every block is a hardened rectangle, placed west to
+east as eFPGA over SRAM, instruction memory, the four tiny CPUs in a U, then the eTPU
+([physical placement](docs/architecture.md#physical-placement)). The [3D GDS view](https://gds-viewer.tinytapeout.com/?model=https://juanmaneo.github.io/protocol_emulator/tinytapeout.oas&pdk=ihp-sg13cmos5l)
 and [Tiny Tapeout Explorer](https://gds-explorer.tinytapeout.com/viewer?file=https://juanmaneo.github.io/protocol_emulator/tinytapeout.oas&pdk=ihp-sg13cmos5l)
-show a reference streamout. They are not evidence that the brick fits or has passed signoff.
+show the latest CI streamout.
 
 ## Implementations
 
@@ -81,8 +83,8 @@ Checklist:
 - [x] Assembler and toolchain, with examples: UART, SPI, I2C and USB 1.1 low-speed ACK
 - [x] SystemVerilog RTL and tests
 - [x] Verification write-up
-- [x] Tiny Tapeout CMOS5L hardening and precheck: 10.4 ns met on all corners, DRC, LVS and
-  antenna clean, precheck passed. One fanout check remains open.
+- [x] Tiny Tapeout CMOS5L hardening and precheck: hardened blocks in the U floorplan, 10.4 ns
+  met on all corners, DRC, LVS and antenna clean, precheck and gate-level tests passed.
 - [x] Public repository
 
 ## Quick start
@@ -121,9 +123,9 @@ the single-brick topology, and Veryl and Spade translations are checked against 
 including coordinated cascades. Standalone USB peripherals and host-side USB3/USB4 processing
 are implemented, not a physically qualified USB4 controller. The last full Rust snapshot passed
 1,204 tests; final reviewed corrections pass focused tests, while fresh aggregate coverage and
-full acceptance reruns are disk-blocked. The committed Tiny Tapeout wrapper routes at 10.4 ns
-with setup and hold met on all three corners, clean DRC, LVS and antenna, and passes the pinned
-Tiny Tapeout precheck. One fanout check still fails (a buffer that also drives antenna diodes).
+full acceptance reruns are disk-blocked. The committed Tiny Tapeout wrapper places its blocks as
+hardened rectangles, routes at 10.4 ns with setup and hold met on all three corners, clean DRC,
+LVS and antenna, and passes the pinned Tiny Tapeout precheck and the gate-level tests.
 See [verification](docs/verification.md) for exact scopes and tools.
 
 ## AI usage
