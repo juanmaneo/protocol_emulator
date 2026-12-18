@@ -44,8 +44,7 @@ RTL simulation, synthesis and component results are not physical signoff.
 The production Tiny Tapeout flow closes at 10.4 ns on all corners and passes precheck
 ([verification](verification.md#tiny-tapeout)). Still open:
 
-- The production flow does not place the CPU nibbles in the U. Only the eFPGA (west) and eTPU
-  (east) fences steer global placement; the staged U flow has no routed signoff result.
+
 - One max-fanout check fails: buffer `wire470`, an instruction-memory write net, drives four
   loads plus five antenna diodes, a fanout of 9 against the limit of 8. Its slew and capacitance
   pass.

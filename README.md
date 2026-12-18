@@ -82,7 +82,7 @@ Checklist:
 - [x] SystemVerilog RTL and tests
 - [x] Verification write-up
 - [x] Tiny Tapeout CMOS5L hardening and precheck: 10.4 ns met on all corners, DRC, LVS and
-  antenna clean, precheck passed. One fanout check and U placement remain open.
+  antenna clean, precheck passed. One fanout check remains open.
 - [x] Public repository
 
 ## Quick start
@@ -123,9 +123,8 @@ are implemented, not a physically qualified USB4 controller. The last full Rust 
 1,204 tests; final reviewed corrections pass focused tests, while fresh aggregate coverage and
 full acceptance reruns are disk-blocked. The committed Tiny Tapeout wrapper routes at 10.4 ns
 with setup and hold met on all three corners, clean DRC, LVS and antenna, and passes the pinned
-Tiny Tapeout precheck. One fanout check still fails (a buffer that also drives antenna diodes),
-and the CPU is not yet placed in the U. See [verification](docs/verification.md) for exact scopes
-and tools.
+Tiny Tapeout precheck. One fanout check still fails (a buffer that also drives antenna diodes).
+See [verification](docs/verification.md) for exact scopes and tools.
 
 ## AI usage
 

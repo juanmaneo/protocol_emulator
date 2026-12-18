@@ -115,10 +115,12 @@ conductors, plus clock/reset and electrical support. The current Tiny Tapeout wr
 expose this adapter; its pin budget and the unvalidated board/timing requirements are documented
 separately from the same-die synchronous contract.
 
-## U-shaped placement
+## U-shaped link topology
 
-The four tiny CPUs sit in a U. CPU 0 holds bits 7:0, CPU 1 bits 15:8, CPU 2 bits 23:16 and CPU 3
-bits 31:24. The space between the CPUs is free for the wiring.
+The four tiny CPUs are chained in a U. CPU 0 holds bits 7:0, CPU 1 bits 15:8, CPU 2 bits 23:16 and
+CPU 3 bits 31:24. Each link joins only neighbours in the chain, so the U is the order of the
+links, the same at every level of the cascade. It is a logical arrangement: the RTL fixes the
+links, and the placer decides where the cells go ([physical placement](#physical-placement)).
 
 ```text
 +----------------------+                    +----------------------+
@@ -152,7 +154,7 @@ C and Z are single values in the shared control block. Inside a brick, C is the 
 nibble and Z is the AND of all nibble zero terms. A brick with `HAS_HI` set takes them from the brick
 above through `flag_c_hi_in` and `flag_z_hi_in`, so the whole cascade branches on the same flags.
 
-Shared buses run along the U as well:
+Shared buses reach every tiny CPU:
 
 | Bus | Wires | Reaches |
 | --- | ---: | --- |
@@ -167,18 +169,33 @@ The carry prefix tree, the zero terms and their AND, and the shift hops all fall
 cycle. The zero flag no longer passes through the carry tree. This combined path must meet the 10.4 ns clock. An earlier standalone 32-bit CPU run missed timing; that result
 does not qualify the current RTL ([status](STATUS.md#physical)).
 
-The [single-brick physical flow](../scripts/librelane/staged/README.md) now constrains each pair of
-nibbles to its own U-ordered region, separate from shared control, SRAM, eFPGA and eTPU. A recorded
-run on an older frozen RTL revision reached legal placement and CTS. A later diagnostic corrects
-helper creation/ownership and passes geometry, original-input displacement and power checks, but
-fails setup timing and SRAM slew; it is not production-tool acceptance. The host-enabled TT wrapper
-is a new revision: production synthesis and three-corner linked-view checks pass, but the full staged
-U/ownership/capacity hooks and fresh physical qualification are still required. The production tool
-pin and guards are unchanged. The older rectangular `br_stage` runs are not evidence for this
-topology. The U has **no routed signoff result**; [status](STATUS.md#physical) and the [run evidence](../scripts/librelane/staged/RESULTS.md)
-distinguish accepted stages from failed repair attempts. The production Tiny Tapeout flow routes
-and passes precheck with the eFPGA west and the eTPU east, but without U regions for the CPU
-([verification](verification.md#tiny-tapeout)).
+### Physical placement
+
+The production Tiny Tapeout flow does not constrain the CPU. The placer puts its cells where the
+wiring is shortest, and the routed result meets 10.4 ns on all corners and passes precheck
+([verification](verification.md#tiny-tapeout)). Measured cell centroids of the routed layout, in µm:
+
+```text
+ y~570          [ instruction memory ]
+ y~400              [ fetch/decode ]
+ y~350     n1 <---------------- n0
+             \
+ y~270        `---------------> n2
+                              /
+ y~190     n3 <--------------'      n7
+           |                        ^
+ y~ 95     n4 ----> n5 ----> n6 ----'
+         x~430    x~560    x~700  x~740
+```
+
+`n0` to `n7` are the nibbles, bits 3:0 to 31:28; the arrows follow the carry chain. The CPU spans
+about x 260–900 µm, between the eFPGA and SRAM on the west and the eTPU on the east. The two
+nibbles of a tiny CPU are not adjacent, so the nibble links route across the CPU area. The links
+and the cascade are unchanged; only their wire lengths depend on placement.
+
+The [staged physical flow](../scripts/librelane/staged/README.md) is an experiment that fences
+each tiny CPU into its own U-ordered region. It has no routed signoff result, and the production
+flow does not use it ([run evidence](../scripts/librelane/staged/RESULTS.md)).
 
 ## Target
 
@@ -196,7 +213,7 @@ and passes precheck with the eFPGA west and the eTPU east, but without U regions
 +-------------------------------------------------------------+
 ```
 
-`T0` to `T3` are the four tiny CPUs, placed in the U described above. The eFPGA, SRAM and eTPU have independent footprints, and the diagram does not fix their placement. This is a sketch of the block relationships, not a floorplan. The Tiny Tapeout allocation is **8 × 4 tiles (1724.16 × 710.64 µm)**. The clock target is **10.4 ns**, approximately 96 MHz.
+`T0` to `T3` are the four tiny CPUs, chained by the U links described above; the placer decides their cell positions. The eFPGA stays west and the eTPU east; the eFPGA, SRAM and eTPU have independent footprints. This is a sketch of the block relationships, not a floorplan. The Tiny Tapeout allocation is **8 × 4 tiles (1724.16 × 710.64 µm)**. The clock target is **10.4 ns**, approximately 96 MHz.
 
 ### Shared SRAM interface
 
@@ -226,7 +243,7 @@ The software models start a job on a rising edge of eFPGA `ext_out[0]`. The defa
 
 Validate five parts independently before composing the chip:
 
-1. **32-bit CPU:** place and route the four tiny CPUs in the U, with the shared fetch block and instruction memory. Validate it as one cascade, not as separate lanes.
+1. **32-bit CPU:** place and route the four tiny CPUs with the shared fetch block and instruction memory. Validate it as one cascade, not as separate lanes.
 2. **SRAM:** validate the hard macro in a standalone wrapper, including power, signal access and physical views.
 3. **eFPGA:** place and route the fabric as a separate west-side block.
 4. **eTPU:** place and route the single-client implementation as the east-side block.

@@ -406,7 +406,8 @@ commit `cd0a95b` (tools `53ac72e`, LibreLane 3.1.0.dev8, PDK `e73adb40`) exits 0
 | Tiny Tapeout precheck | all 10 checks pass |
 
 The eFPGA and eTPU fences steer global placement and are dropped before detailed placement
-([staged README](../scripts/librelane/staged/README.md)); the CPU is not placed in the U. The
+([staged README](../scripts/librelane/staged/README.md)); the placer positions the CPU freely
+([physical placement](architecture.md#physical-placement)). The
 paragraphs below are earlier candidates, kept as history.
 
 The current single-brick U flow is separate from the legacy `br_stage` capacity experiment:
