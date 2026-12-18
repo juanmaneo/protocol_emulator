@@ -14,24 +14,17 @@ project:
   # Top module name must start with "tt_um_". Include the GitHub user name when submitting.
   top_module:  "tt_um_protocol_emulator"
 
-  # Current one-brick dependencies in ./src, in compile order; SRAM models are supplied by the PDK.
-  # tiny_tapeout/test/run_qdf.sh consumes this list directly for pin-only integration tests.
+  # Physical sources in ./src, in compile order. Hardened blocks come from MACROS.vh in
+  # src/config.json, so their behavioral RTL is deliberately absent here. RTL simulations use
+  # tiny_tapeout/behavioral_sources.f, which adds those implementations to the same soft sources.
   source_files:
     - "pe_pkg.sv"
-    - "pe_alu_slice.sv"
-    - "pe_nibble.sv"
-    - "pe_instruction_memory_bank.sv"
-    - "pe_instruction_memory.sv"
     - "protocol_emulator.sv"
     - "pe_cpu32.sv"
     - "br_cpu_sram_client.sv"
-    - "br_efpga.sv"
     - "br_efpga_client.sv"
     - "br_sram_arbiter.sv"
     - "br_sram_macro.sv"
-    - "etpu.sv"
-    - "etpu_port.sv"
-    - "etpu_single.sv"
     - "br_brick.sv"
     - "tt_um_protocol_emulator.sv"
 

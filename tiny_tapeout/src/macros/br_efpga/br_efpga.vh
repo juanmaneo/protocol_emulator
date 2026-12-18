@@ -6,11 +6,11 @@
 // valid at these values.
 (* blackbox *)
 module br_efpga #(
-    parameter N_EXT = 8,
-    parameter N_LUT = 4,
-    parameter N_OUT = 8,
-    parameter N_INT_IN = 2,
-    parameter N_INT_OUT = 3
+    parameter int N_EXT = 8,
+    parameter int N_LUT = 4,
+    parameter int N_OUT = 8,
+    parameter int N_INT_IN = 2,
+    parameter int N_INT_OUT = 3
 ) (
     input  wire       clk,
     input  wire       rst_n,
@@ -22,4 +22,8 @@ module br_efpga #(
     input  wire       cfg_in,
     input  wire       cfg_update
 );
+  // An undefined module is intentional: Verilator rejects it even with --Wno-fatal, unlike $error/$fatal.
+  if (N_EXT != 8 || N_LUT != 4 || N_OUT != 8 || N_INT_IN != 2 || N_INT_OUT != 3) begin : g_unsupported_config
+    br_efpga_unsupported_parameter_override u_unsupported_parameter_override ();
+  end
 endmodule

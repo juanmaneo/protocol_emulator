@@ -338,8 +338,9 @@ not run against uninitialized SRAM/constant input or silently omitted. `usb_fs_s
 separately classified as a model-only live-refill experiment: its dedicated Rust Brick suite
 must pass, but no cached RTL trace equivalence is claimed. `sv-check` and both cocotb
 wrapper variants require their dedicated suites, including normally opt-in real-PDK RTL tests.
-The [QDF pin gate](../tiny_tapeout/test/run_qdf.sh) derives sources from the actual TT manifest,
-checks preload and 512-byte live refill without hierarchical memory injection/readback, and covers
+The [QDF pin gate](../tiny_tapeout/test/run_qdf.sh) derives behavioral sources from
+`tiny_tapeout/behavioral_sources.f`; physical builds use the soft `info.yaml` list plus `MACROS.vh`
+views. It checks preload and 512-byte live refill without hierarchical memory injection/readback, and covers
 cancellation, committed-write retention, contention, output-direction changes and legacy isolation.
 It also checks reset on the first/final IMEM low-byte edge, six legal width configurations and three
 invalid host-width rejections. The USB capture suite loads firmware through the byte loader and

@@ -30,14 +30,22 @@ run_checked "$out/lint.log" verilator --lint-only -Wall --top-module arty_a7_qdf
 printf 'strash\ndch\nif -K 6\n' > "$out/abc.script"
 run_checked "$out/synth.log" yosys -Q -e '.*' -p \
     "read_verilog -sv fpga/arty_a7_qdf_top.sv fpga/arty_a7_qdf_bridge.sv fpga/arty_a7_qdf_uart_tx.sv fpga/arty_a7_uart_rx.sv; synth_xilinx -flatten -top arty_a7_qdf_top -run begin:map_luts; opt_expr -mux_undef -noclkinv; abc -lut 6 -script $out/abc.script; techmap -map +/xilinx/ff_map.v; xilinx_srl -fixed -minlen 3; techmap -map +/xilinx/lut_map.v -map +/xilinx/cells_map.v -D LUT_WIDTH=6; xilinx_dffopt; opt_lut_ins -tech xilinx; synth_xilinx -top arty_a7_qdf_top -run finalize:check; check -assert; stat; write_verilog -noattr $out/arty_a7_qdf_top.v"
-awk '/^  source_files:/ {active=1; next} active && /^[^ ]/ {active=0} active && /^    - "/ {sub(/^    - "/, "tiny_tapeout/src/"); sub(/".*/, ""); print}' \
-    tiny_tapeout/info.yaml > "$out/tt-sources.f"
+awk '
+    /^[[:space:]]*(#.*)?$/ { next }
+    {
+        if ($0 !~ /^[A-Za-z0-9_]+[.]sv$/) exit 1
+        print "tiny_tapeout/src/" $0
+        count++
+    }
+    END { if (count == 0) exit 1 }
+' tiny_tapeout/behavioral_sources.f > "$out/tt-sources.f"
 awk '{ sub(/#.*/, ""); if (NF) { print $1; words++ } } END { if(words>64) exit 1; while(words++<64) print "E000" }' \
     examples/qdf_stream.hex > "$out/imem.hex"
 pdk=target/pdk/ihp-sg13cmos5l/libs.ref/sg13cmos5l_sram/verilog
 set --
 while IFS= read -r source; do set -- "$@" "$source"; done < "$out/tt-sources.f"
-sha256sum "$@" fpga/arty_a7_qdf_top.sv fpga/arty_a7_qdf_bridge.sv \
+sha256sum "$@" tiny_tapeout/behavioral_sources.f \
+    fpga/arty_a7_qdf_top.sv fpga/arty_a7_qdf_bridge.sv \
     fpga/arty_a7_qdf_uart_tx.sv fpga/arty_a7_uart_rx.sv fpga/tb_arty_a7_qdf_bridge.sv \
     "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v" > "$out/sources.sha256"
 run_checked "$out/compile.log" verilator --binary --timing --timescale 1ns/1ps -j 1 -CFLAGS -O0 \

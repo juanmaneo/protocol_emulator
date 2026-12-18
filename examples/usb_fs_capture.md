@@ -20,7 +20,7 @@ eTPU and serial eFPGA client; they do not substitute `IdealMemory`.
 
 The separate `usb_firmware_tt_capture` suite runs the **production Tiny Tapeout top** and
 synchronous IHP SRAM model. Its runner, `tiny_tapeout/test/run_usb_fs_capture.sh`, derives
-sources from `tiny_tapeout/info.yaml`. Firmware is loaded using the byte loader, the mailbox
+behavioral sources from `tiny_tapeout/behavioral_sources.f`. Firmware is loaded using the byte loader, the mailbox
 is initialized and read using serial SRAM host pins, and waveforms enter on `ui_in[1:0]`.
 There are no hierarchical memory reads/injections or replacement CPU/SRAM modules. All 29
 vectors check exact raw samples; Rust then validates the packets/errors on the host. One

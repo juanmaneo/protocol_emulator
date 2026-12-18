@@ -5,7 +5,7 @@
 // br_brick passes ACC_W explicitly, so it is declared here; the macro is only valid at 32.
 (* blackbox *)
 module etpu_single #(
-    parameter ACC_W = 32
+    parameter int ACC_W = 32
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -24,4 +24,8 @@ module etpu_single #(
     input  wire        rsp_valid,
     input  wire [15:0] rsp_data
 );
+  // An undefined module is intentional: Verilator rejects it even with --Wno-fatal, unlike $error/$fatal.
+  if (ACC_W != 32) begin : g_unsupported_config
+    etpu_single_unsupported_parameter_override u_unsupported_parameter_override ();
+  end
 endmodule

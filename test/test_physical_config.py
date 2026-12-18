@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 
-# Static guards, not a replacement for PDN/placement or signoff.
+# Static guards and macro elaboration checks, not signoff.
 # The wrapper places one 64x16 SRAM and eleven hardened blocks (eight
 # nibbles, the instruction memory, the eFPGA and the eTPU) on the fixed
 # staged 8x4-tile die.
 # Only test_optional_local_pdk_consistency reads an installed PDK.
+# Macro elaboration tests skip when Verilator is unavailable.
 # Run from the repo root:
 # python3 -B -m unittest discover -s test -p test_physical_config.py
 
@@ -842,6 +843,28 @@ def check_config(config: Config) -> None:
         )
 
 
+def run_macro_lint(name: str, override: str) -> tuple[int, str]:
+    verilator = shutil.which("verilator")
+    assert verilator is not None, "Verilator is required for macro lint"
+    result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] -- fixed argv
+        [
+            verilator,
+            "--lint-only",
+            "-Wall",
+            "--Wno-fatal",
+            "--top-module",
+            name,
+            override,
+            str(SOURCE / "macros" / name / f"{name}.vh"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+        timeout=10,
+    )
+    return result.returncode, result.stdout + result.stderr
+
+
 def run_fixture(bench: str, script: str, case: str) -> tuple[int, str]:
     tclsh = shutil.which("tclsh")
     assert tclsh is not None, "Tcl is required for the hook fixtures"
@@ -901,6 +924,134 @@ class SourceHierarchyTests(unittest.TestCase):
                     ROOT / "systemverilog" / directory / name,
                     "shuttle aliases must use the actual production sources",
                 )
+
+    def test_physical_and_behavioral_source_manifests(self) -> None:
+        physical_text = (ROOT / "tiny_tapeout/info.yaml").read_text(
+            encoding="utf-8"
+        )
+        physical = tuple(
+            re.findall(
+                r'^    - "([A-Za-z0-9_]+[.]sv)"$', physical_text, re.MULTILINE
+            )
+        )
+        behavioral = tuple(
+            line
+            for line in (ROOT / "tiny_tapeout/behavioral_sources.f")
+            .read_text(encoding="utf-8")
+            .splitlines()
+            if line and not line.startswith("#")
+        )
+        self.assertEqual(
+            physical,
+            (
+                "pe_pkg.sv",
+                "protocol_emulator.sv",
+                "pe_cpu32.sv",
+                "br_cpu_sram_client.sv",
+                "br_efpga_client.sv",
+                "br_sram_arbiter.sv",
+                "br_sram_macro.sv",
+                "br_brick.sv",
+                "tt_um_protocol_emulator.sv",
+            ),
+        )
+        self.assertEqual(
+            behavioral,
+            (
+                "pe_pkg.sv",
+                "pe_alu_slice.sv",
+                "pe_nibble.sv",
+                "pe_instruction_memory_bank.sv",
+                "pe_instruction_memory.sv",
+                "protocol_emulator.sv",
+                "pe_cpu32.sv",
+                "br_cpu_sram_client.sv",
+                "br_efpga.sv",
+                "br_efpga_client.sv",
+                "br_sram_arbiter.sv",
+                "br_sram_macro.sv",
+                "etpu.sv",
+                "etpu_port.sv",
+                "etpu_single.sv",
+                "br_brick.sv",
+                "tt_um_protocol_emulator.sv",
+            ),
+        )
+        self.assertEqual(
+            tuple(name for name in behavioral if name in physical), physical
+        )
+        self.assertEqual(
+            set(behavioral) - set(physical),
+            {
+                "pe_alu_slice.sv",
+                "pe_nibble.sv",
+                "pe_instruction_memory_bank.sv",
+                "pe_instruction_memory.sv",
+                "br_efpga.sv",
+                "etpu.sv",
+                "etpu_port.sv",
+                "etpu_single.sv",
+            },
+        )
+        for name in behavioral:
+            with self.subTest(source=name):
+                self.assertTrue((SOURCE / name).is_file())
+        config = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        for name in HARDENED:
+            with self.subTest(macro=name):
+                self.assertNotIn(f"{name}.sv", physical)
+                self.assertEqual(
+                    config["MACROS"][name]["vh"],
+                    [f"dir::macros/{name}/{name}.vh"],
+                )
+
+    def test_macro_parameters_reject_unsupported_overrides(self) -> None:
+        cases = {
+            "br_efpga": ("N_EXT", "N_LUT", "N_OUT", "N_INT_IN", "N_INT_OUT"),
+            "etpu_single": ("ACC_W",),
+        }
+        for name, parameters in cases.items():
+            with self.subTest(macro=name):
+                text = (SOURCE / "macros" / name / f"{name}.vh").read_text(
+                    encoding="utf-8"
+                )
+                pattern = r"if \((.*?)\) begin : g_unsupported_config"
+                match = re.search(pattern, text, re.DOTALL)
+                assert match is not None
+                for parameter in parameters:
+                    self.assertIn(parameter, match.group(1))
+                self.assertIn(
+                    f"{name}_unsupported_parameter_override "
+                    "u_unsupported_parameter_override ();",
+                    text,
+                )
+
+    @unittest.skipIf(
+        shutil.which("verilator") is None,
+        "Verilator is required for macro elaboration checks",
+    )
+    def test_macro_parameter_override_fails_with_nonfatal_warnings(
+        self,
+    ) -> None:
+        cases = (
+            ("br_efpga", "-GN_EXT=7"),
+            ("br_efpga", "-GN_LUT=3"),
+            ("br_efpga", "-GN_OUT=7"),
+            ("br_efpga", "-GN_INT_IN=1"),
+            ("br_efpga", "-GN_INT_OUT=2"),
+            ("etpu_single", "-GACC_W=16"),
+        )
+        for name, override in cases:
+            with self.subTest(macro=name, override=override):
+                returncode, output = run_macro_lint(name, override)
+                self.assertNotEqual(
+                    returncode,
+                    0,
+                    "an unsupported macro parameter must fail elaboration "
+                    "even when warnings are non-fatal",
+                )
+                self.assertIn("%Error", output)
+                self.assertIn(f"{name}_unsupported_parameter_override", output)
 
     def test_actual_single_macro_source_hierarchy(self) -> None:
         check_source_hierarchy(self.wrapper, self.brick, self.macro_wrapper)

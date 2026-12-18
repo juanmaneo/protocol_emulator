@@ -51,33 +51,29 @@ checked mapped-compile iverilog -g2012 -Wall -c systemverilog/tools/timescale.f 
     "$out/usb_cpu_tx_netlist.v" systemverilog/testbench/rtl/tb_usb_cpu_tx.sv
 checked mapped-sim vvp -n "$out/mapped.vvp"
 cmp "$out/standalone-sim.log" "$out/mapped-sim.log"
-# One-quoted-filename-per-line production manifest; reject unrecognized entries.
+# One-filename-per-line behavioral production manifest; reject unrecognized entries.
 manifest_sources() {
     awk '
-    /^  source_files:[[:space:]]*$/ { active = 1; sections++; next }
-    active && /^[^ ]/ { active = 0 }
-    active && /^[[:space:]]*(#.*)?$/ { next }
-    active {
-        if ($0 !~ /^    - "[A-Za-z0-9_]+[.]sv"[[:space:]]*(#.*)?$/) {
-            print "FAIL: unsupported source_files entry" > "/dev/stderr"
+    /^[[:space:]]*(#.*)?$/ { next }
+    {
+        if ($0 !~ /^[A-Za-z0-9_]+[.]sv$/) {
+            print "FAIL: unsupported behavioral source" > "/dev/stderr"
             failed = 1
             exit 1
         }
-        filename = $0
-        sub(/^    - "/, "", filename)
-        sub(/".*$/, "", filename)
-        print "tiny_tapeout/src/" filename
+        print "tiny_tapeout/src/" $0
         count++
     }
     END {
-        if (!failed && (sections != 1 || count == 0)) exit 1
+        if (!failed && count == 0) exit 1
     }
-' tiny_tapeout/info.yaml
+' tiny_tapeout/behavioral_sources.f
 }
 checked manifest manifest_sources
 set --
 while IFS= read -r source; do set -- "$@" "$source"; done < "$out/manifest.log"
-sha256sum "$@" tiny_tapeout/info.yaml systemverilog/rtl/usb_cpu_tx.sv \
+sha256sum "$@" tiny_tapeout/behavioral_sources.f tiny_tapeout/info.yaml \
+    systemverilog/rtl/usb_cpu_tx.sv \
     systemverilog/testbench/rtl/tb_usb_cpu_tx_tt.sv \
     "$out/program.hex" "$out/vectors.txt" \
     "$pdk/RM_IHPSG13_1P_64x16_c2.v" "$pdk/RM_IHPSG13_1P_core_behavioral.v" \

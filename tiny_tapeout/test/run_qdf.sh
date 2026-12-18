@@ -48,33 +48,28 @@ run_checked() {
     fi
 }
 
-# Read the manifest's one-quoted-filename-per-line source_files block, not a parallel list.
-# Reject unsupported entries instead of silently skipping them if the manifest layout changes.
-# The wrapper hides awk from ShellCheck; these field expressions must not expand in the shell.
+# Simulations need the behavioral hard-macro implementations that the physical info.yaml manifest
+# deliberately replaces with MACROS.vh views. Reject unsupported entries rather than skipping them.
+# The awk program is intentionally single-quoted so the shell cannot expand its field references.
 # shellcheck disable=SC2016
 run_checked manifest-sources awk '
-    /^  source_files:[[:space:]]*$/ { active = 1; sections++; next }
-    active && /^[^ ]/ { active = 0 }
-    active && /^[[:space:]]*(#.*)?$/ { next }
-    active {
-        if ($0 !~ /^    - "[A-Za-z0-9_]+[.]sv"[[:space:]]*(#.*)?$/) {
-            print "FAIL: unsupported source_files entry at line " NR > "/dev/stderr"
+    /^[[:space:]]*(#.*)?$/ { next }
+    {
+        if ($0 !~ /^[A-Za-z0-9_]+[.]sv$/) {
+            print "FAIL: unsupported behavioral source at line " NR > "/dev/stderr"
             failed = 1
             exit 1
         }
-        filename = $0
-        sub(/^    - "/, "", filename)
-        sub(/".*$/, "", filename)
-        print "tiny_tapeout/src/" filename
+        print "tiny_tapeout/src/" $0
         count++
     }
     END {
-        if (!failed && (sections != 1 || count == 0)) {
-            print "FAIL: expected one nonempty source_files block" > "/dev/stderr"
+        if (!failed && count == 0) {
+            print "FAIL: empty behavioral source manifest" > "/dev/stderr"
             exit 1
         }
     }
-' tiny_tapeout/info.yaml
+' tiny_tapeout/behavioral_sources.f
 # Icarus reads command-file sources before positional files. Keep timeunit.sv first by
 # passing the extracted filenames as ordinary arguments, preserving manifest order.
 set --

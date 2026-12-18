@@ -175,11 +175,11 @@ Both resets retain committed SRAM contents; neither undoes an accepted halfword 
 The real SRAM is **128 B** (32 CPU words), not the ISA's full encoded address range. A complete 512-byte packet cannot reside there. One uncompressed ten-level quaternion book already needs 160 B before definitions/metadata; separate published and pending copies need 320 B. Autonomous **on-chip** many-instrument publishing or transactional receiving therefore still needs more/external memory or a reduced/compressed scope, plus scheduling and processing hardware/firmware. The implemented Rust publisher and receiver keep that state on the **HOST**; they do not enlarge CPU SRAM or change the CPU, ISA, or nested topology.
 
 The new host RTL is functionally verified, **not physically signed off**. Root `info.yaml` points
-to the canonical `tiny_tapeout/info.yaml`, now fixed to list the 17 current one-brick dependencies,
-including `br_cpu_sram_client.sv` and `etpu_single.sv`, with obsolete cache/bridge/grid sources
-removed. Its description and labels now cover the serial host and independent QDF pins. The
-runner reads that source list directly: it gates standalone production-top elaboration, then both
-pin benches, against the same manifest-listed design sources and real SRAM model. There is no
+to the canonical `tiny_tapeout/info.yaml`, whose nine physical sources use the hardened `MACROS.vh`
+views instead of duplicate behavioral modules. `tiny_tapeout/behavioral_sources.f` lists the 17
+sources used by RTL simulations, including `br_cpu_sram_client.sv` and `etpu_single.sv`. The
+runner reads that behavioral list directly: it gates standalone production-top elaboration, then
+both pin benches, against the same manifest-listed design sources and real SRAM model. There is no
 parallel hardcoded design source list in the runner.
 
 Physical follow-up has fixed `tiny_tapeout/src/config.json` to the single

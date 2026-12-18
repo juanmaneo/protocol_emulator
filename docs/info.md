@@ -213,9 +213,11 @@ sh tiny_tapeout/test/run_qdf.sh
 cargo xtask sv-check
 ```
 
-It reads `project.source_files` directly from `tiny_tapeout/info.yaml`, first elaborates, lints
-and synthesizes the production TT top without a bench, then compiles the pin benches with that
-same source list. It also lints, synthesizes and simulates six legal Brick width configurations
+Physical builds read the soft `project.source_files` list from `tiny_tapeout/info.yaml` and take
+each hardened block from its `MACROS.vh` view. RTL runners instead read
+`tiny_tapeout/behavioral_sources.f`, which adds the behavioral macro implementations to those same
+soft sources. The QDF runner first elaborates, lints and synthesizes the production TT top without
+a bench, then compiles the pin benches with the behavioral list. It also lints, synthesizes and simulates six legal Brick width configurations
 (host off: `1/1`, `3/1`, `4/1`; host on: `4/2`, `4/3`, `8/2`, written as `N_EXT/N_OUT`).
 `tb_br_sram_host_params.sv` loads IMEM through public Brick ports, checks CPU store/load through
 the real SRAM, and checks host preload/readback at minimum and wider widths. Enabled `3/2`,
@@ -238,14 +240,13 @@ pin access.
 
 ## Build and verification limits
 
-- Root `info.yaml` is a symlink to the canonical `tiny_tapeout/info.yaml`. Its source list now
-  contains only the 17 current one-brick design dependencies, including `br_cpu_sram_client.sv`
-  and `etpu_single.sv`, with no obsolete cache/bridge/grid modules. Its description and labels
-  include the optional host and QDF pin assignments. The runner derives its compiler input list
-  from that manifest, so production-top elaboration and both pin benches gate the actual listed
-  sources rather than a divergent hardcoded list. The reader accepts the manifest's current
-  double-quoted, one-filename-per-line layout and fails on unsupported entries or an empty list;
-  it is not a general YAML parser.
+- Root `info.yaml` is a symlink to the canonical `tiny_tapeout/info.yaml`. Its nine physical
+  sources exclude the four hardened behavioral modules and their private dependencies;
+  `src/config.json` supplies their `MACROS.vh` views instead, preventing duplicate module
+  declarations. `tiny_tapeout/behavioral_sources.f` lists all 17 RTL simulation sources in compile
+  order, and the runners derive their compiler inputs from that file. Both manifests reject
+  unsupported entries or an empty list; the physical reader accepts the current double-quoted,
+  one-filename-per-line YAML layout and is not a general YAML parser.
 - Physical follow-up has aligned `tiny_tapeout/src/config.json` to the single
   `brick/data_sram/u_macro`; its static configuration-contract tests pass. This is **not physical
   signoff**: static contracts
