@@ -1,3 +1,47 @@
+# Production wrapper closure — 2026-12-18
+
+Source `cd0a95b`. `TT_BUILD_DIR=target/harden-20261218a scripts/tt_precheck.sh`, tools
+`53ac72e47ea11d042505263ca35e0a7683d12a86`, LibreLane 3.1.0.dev8, PDK
+`e73adb4045731ddec21634146d536380057f6a26`. The harden and the precheck both exit 0; the
+precheck passes all 10 checks. The staging repository records its own snapshot commit
+`fa5d7b92` in `tt_submission/commit_id.json`.
+
+| Corner | Setup WNS | Hold WNS |
+| --- | ---: | ---: |
+| `nom_slow_1p08V_125C` | +0.4501 ns | +0.5646 ns |
+| `nom_typ_1p20V_25C` | +3.2377 ns | +0.2545 ns |
+| `nom_fast_1p32V_m40C` | +4.8577 ns | +0.0807 ns |
+
+Routing DRC 0, Magic DRC 0, LVS clean, antenna 0 nets, max slew 0, max capacitance 0,
+96,599 instances, utilization 32.5%, wirelength 1,004,294 µm. One max-fanout violation
+remains: `wire470` (`sg13cmos5l_buf_4`, created by post-GPL repair) drives four
+instruction-memory buffers plus the five `ANTENNA_10`–`ANTENNA_14` diodes that antenna repair
+added, a fanout of 9 against 8. Signoff STA lists 26 unannotated drivers: unused inputs and
+CTS dummy loads (`clkload*`). Detailed routing prints `DRT-0349` seven times.
+
+## How the congestion was found
+
+On the previous configuration (fences kept through legalization), the full global route after
+antenna repair overflowed Metal3 in one gcell column, x 1310.4–1317.6 µm, y 100–600 µm: the
+eTPU fence's west edge. About 300 hold buffers were not group members and were legalized just
+west of it, so eTPU-internal paths crossed the edge twice. Fifty congestion iterations detoured
+about 258 nets by more than 100 µm, and mid-PNR typical-corner setup fell to −2.69 ns.
+
+Experiments on the same RTL, under `target/fp-exp/`:
+
+| Run | Change | Result |
+| --- | --- | --- |
+| `nf` | no fences | flow exit 0, slow setup +0.4035 ns, 2 slew violations; eTPU centroid (774, 134) µm, eFPGA (699, 418) µm: floorplan lost |
+| `wf` | wider fences | 1248 overflows at the first global route; stopped |
+| `sug` | fences of type `SUGGESTED` | Metal3 overflow 9 after antenna repair; stopped |
+| `ga25` | `GRT_ADJUSTMENT` 0.25 | 0 overflow, slow setup −0.0300 ns (2 endpoints) |
+| `gpf` | fences dropped after global placement | 0 overflow, flow exit 0, slow setup +0.4501 ns |
+
+`gpf` became the production configuration: `PAD_CFG` = `pe_drop_regions.tcl` in a PadRing
+step inserted after `OpenROAD.GlobalPlacement`. Its placement keeps the eTPU centroid at
+(1426, 325) µm and the eFPGA at (258, 498) µm. The production harden reproduced its numbers
+exactly.
+
 # Physical audit — 2026-12-16
 
 **Artifact loss:** the repository `target/` tree was removed on 2026-12-16 (19:28 CET) to

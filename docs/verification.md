@@ -393,6 +393,22 @@ See [development](development.md#tiny-tapeout-flow) for the commands and [physic
 validation](STATUS.md#physical) for the required reports. Run precheck on the final streamout;
 passing static config tests is not evidence of timing closure or precheck.
 
+Current result, 2026-12-18: `TT_BUILD_DIR=target/harden-20261218a scripts/tt_precheck.sh` on
+commit `cd0a95b` (tools `53ac72e`, LibreLane 3.1.0.dev8, PDK `e73adb40`) exits 0.
+
+| Check | Result |
+| --- | --- |
+| Setup WNS, slow / typical / fast corner | +0.450 / +3.238 / +4.858 ns at 10.4 ns, TNS 0 |
+| Hold WNS, slow / typical / fast corner | +0.565 / +0.255 / +0.081 ns, TNS 0 |
+| Routing DRC, Magic DRC, LVS, antenna | 0, 0, clean, 0 violating nets |
+| Max slew, max capacitance | 0, 0 |
+| Max fanout | 1: `wire470` drives four buffers and five antenna diodes (9 > 8) |
+| Tiny Tapeout precheck | all 10 checks pass |
+
+The eFPGA and eTPU fences steer global placement and are dropped before detailed placement
+([staged README](../scripts/librelane/staged/README.md)); the CPU is not placed in the U. The
+paragraphs below are earlier candidates, kept as history.
+
 The current single-brick U flow is separate from the legacy `br_stage` capacity experiment:
 
 ```sh

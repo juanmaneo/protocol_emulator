@@ -7,7 +7,7 @@ the cycles one bit takes: `rate = f_clk / cycles_per_bit`.
 
 | Target | Clock | State |
 | --- | --- | --- |
-| Tiny Tapeout brick (32-bit CPU) | 10.4 ns, 96.15 MHz (`tiny_tapeout/src/config.json`) | Target. Slow-corner timing closure is still open; see [status](STATUS.md#physical). |
+| Tiny Tapeout brick (32-bit CPU) | 10.4 ns, 96.15 MHz (`tiny_tapeout/src/config.json`) | Met on all three corners in the routed Tiny Tapeout build (slow-corner setup +0.450 ns); see [verification](verification.md#tiny-tapeout). |
 | Arty A7 demo | 10.0 ns, 100 MHz board clock (E3, no MMCM) | Vivado timing has not run; see [Arty A7](arty_a7.md#clock-and-timing). |
 
 No clock is constrained or measured for 2 or 4 slices. The rates below therefore use the two

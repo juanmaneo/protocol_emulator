@@ -41,16 +41,17 @@ RTL simulation, synthesis and component results are not physical signoff.
 
 ## Physical
 
-- Harden the committed RTL again. The best earlier candidate (CQ: one slow setup endpoint at
-  **−0.326676 ns**, the CPU zero flag; native DRC, antenna, slew, capacitance, fanout and hold
-  clean) was lost with `target/`, together with its target-only ECO scripts
-  ([physical record](../scripts/librelane/staged/RESULTS.md)). The carry-independent zero
-  path now in the RTL targets that endpoint; its timing gain is not yet measured.
-- Close setup at 10.4 ns without relaxing the fixed 1724.16 × 710.64 µm die, U placement or
-  original displacement/capacity bounds, then run fill, foundry DRC/LVS, final antenna/timing
-  and a fresh Tiny Tapeout precheck on that same candidate. Historical BL precheck is separate.
-- Qualify standalone component/corridor results and final PDN/`DRT-0349` disposition. Preserve
-  source/tool/PDK/config/report evidence ([physical record](../scripts/librelane/staged/RESULTS.md)).
+The production Tiny Tapeout flow closes at 10.4 ns on all corners and passes precheck
+([verification](verification.md#tiny-tapeout)). Still open:
+
+- The production flow does not place the CPU nibbles in the U. Only the eFPGA (west) and eTPU
+  (east) fences steer global placement; the staged U flow has no routed signoff result.
+- One max-fanout check fails: buffer `wire470`, an instruction-memory write net, drives four
+  loads plus five antenna diodes, a fanout of 9 against the limit of 8. Its slew and capacitance
+  pass.
+- Standalone component and corridor qualification, and the `DRT-0349` disposition (seven
+  `LEF58_ENCLOSURE` rules without a cut class are skipped by detailed routing; Magic and KLayout
+  DRC are clean).
 
 
 ## Multi-brick

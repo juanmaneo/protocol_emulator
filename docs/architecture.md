@@ -176,7 +176,9 @@ is a new revision: production synthesis and three-corner linked-view checks pass
 U/ownership/capacity hooks and fresh physical qualification are still required. The production tool
 pin and guards are unchanged. The older rectangular `br_stage` runs are not evidence for this
 topology. The U has **no routed signoff result**; [status](STATUS.md#physical) and the [run evidence](../scripts/librelane/staged/RESULTS.md)
-distinguish accepted stages from failed repair attempts.
+distinguish accepted stages from failed repair attempts. The production Tiny Tapeout flow routes
+and passes precheck with the eFPGA west and the eTPU east, but without U regions for the CPU
+([verification](verification.md#tiny-tapeout)).
 
 ## Target
 

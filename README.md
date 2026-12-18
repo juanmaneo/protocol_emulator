@@ -81,8 +81,8 @@ Checklist:
 - [x] Assembler and toolchain, with examples: UART, SPI, I2C and USB 1.1 low-speed ACK
 - [x] SystemVerilog RTL and tests
 - [x] Verification write-up
-- [ ] Tiny Tapeout CMOS5L production hardening and signoff. An experimental streamout passes
-  precheck, but integrated setup timing and final filled production signoff remain open.
+- [x] Tiny Tapeout CMOS5L hardening and precheck: 10.4 ns met on all corners, DRC, LVS and
+  antenna clean, precheck passed. One fanout check and U placement remain open.
 - [x] Public repository
 
 ## Quick start
@@ -121,10 +121,11 @@ the single-brick topology, and Veryl and Spade translations are checked against 
 including coordinated cascades. Standalone USB peripherals and host-side USB3/USB4 processing
 are implemented, not a physically qualified USB4 controller. The last full Rust snapshot passed
 1,204 tests; final reviewed corrections pass focused tests, while fresh aggregate coverage and
-full acceptance reruns are disk-blocked. The latest routed physical
-candidate has no native DRC, antenna, electrical or hold violations but still misses setup by
-0.514 ns. Its fill/signoff/precheck are unfinished; a different historical candidate's precheck
-pass does not qualify it. See [verification](docs/verification.md) for exact scopes and tools.
+full acceptance reruns are disk-blocked. The committed Tiny Tapeout wrapper routes at 10.4 ns
+with setup and hold met on all three corners, clean DRC, LVS and antenna, and passes the pinned
+Tiny Tapeout precheck. One fanout check still fails (a buffer that also drives antenna diodes),
+and the CPU is not yet placed in the U. See [verification](docs/verification.md) for exact scopes
+and tools.
 
 ## AI usage
 
