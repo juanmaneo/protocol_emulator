@@ -70,6 +70,8 @@ tasks, and `cargo xtask examples` regenerates the `.hex` listings from the `.asm
   events; a separate test checks out-of-range accesses.
 - `crates/protocol_emulator/tests/proto_*.rs`: one file per protocol, checked cycle by cycle
   (see [protocols.md](protocols.md)).
+- `crates/protocol_emulator/tests/bit_rates.rs`: the UART, SPI, I2C and USB examples give the same
+  trace at 2, 4 and 8 slices, with the cycles per bit listed in [rate_ceiling.md](rate_ceiling.md).
 - Public-contract suites exercise defaults, arbitration, Full-Speed/High-Speed endpoints,
   firmware errors, Polling transitions and USB4 routing without private-item access or production hooks.
 

@@ -102,6 +102,7 @@ check list is in [docs/verification.md](docs/verification.md).
 
 - [Instruction set](docs/isa.md): instructions, pipeline, trace format and assembly syntax.
 - [Protocols](docs/protocols.md): pin maps and timing for each example.
+- [Bit-banging rates](docs/rate_ceiling.md): cycles per bit and maximum line rate per example.
 - [QDF/1 depth feed](docs/qdf.md): bit-banged examples, host publisher and Arty pin driver.
 - [Standalone ULPI USB device](docs/usb_ulpi.md): FS enumeration, bulk transfers and integration limits.
 - [CPU-fed USB serializer](examples/usb_cpu_tx.md): production-wrapper pin tests and safe underrun.
