@@ -243,6 +243,10 @@ EOF
 
 // Run each scenario in a child to isolate PATH and the mock tools' environment from other tests.
 fn invoke(root: &Scratch, task: &str, mode: &str) -> Output {
+    invoke_with(root, task, mode, &[])
+}
+
+fn invoke_with(root: &Scratch, task: &str, mode: &str, vars: &[(&str, &str)]) -> Output {
     let paths = [root.root().join("tools"), "/usr/bin".into(), "/bin".into()];
     Command::new(env::current_exe().expect("test executable"))
         .args(["--exact", "workflow_child", "--nocapture"])
@@ -250,6 +254,7 @@ fn invoke(root: &Scratch, task: &str, mode: &str) -> Output {
         .env("XTASK_TEST_ROOT", root.root())
         .env("XTASK_TEST_COMMAND", task)
         .env("TEST_MODE", mode)
+        .envs(vars.iter().copied())
         .output()
         .expect("run isolated test")
 }
@@ -259,8 +264,12 @@ fn workflow_child() {
     let Some(root) = env::var_os("XTASK_TEST_ROOT") else {
         return;
     };
-    let task =
-        Task::parse(&[env::var("XTASK_TEST_COMMAND").expect("task name")]).expect("parse task");
+    let words = env::var("XTASK_TEST_COMMAND")
+        .expect("task name")
+        .split_whitespace()
+        .map(str::to_owned)
+        .collect::<Vec<_>>();
+    let task = Task::parse(&words).expect("parse task");
     if let Err(error) = task.run(Path::new(&root)) {
         panic!("{:#}", anyhow::Error::new(error));
     }
@@ -783,4 +792,97 @@ fn hdl_check_rejects_tool_warnings_and_negedge_output() {
         assert!(!output.status.success(), "{mode} unexpectedly passed");
         assert!(stderr.contains(expected), "{mode}: {stderr}");
     }
+}
+
+// The mock python3 creates a venv whose pip and ciel log their calls; ciel fetch installs the
+// version directory that marks the PDK as present.
+fn pdk_tools(root: &Scratch) {
+    tool(
+        root,
+        "python3",
+        r#"
+        if [ "$TEST_MODE" = venv-fails ]; then exit 23; fi
+        test "$1 $2" = "-m venv"
+        mkdir -p "$3/bin"
+        cat > "$3/bin/python" <<'EOF'
+#!/bin/sh
+set -eu
+echo "pip $*" >> "$XTASK_TEST_ROOT/calls.log"
+EOF
+        cat > "$3/bin/ciel" <<'EOF'
+#!/bin/sh
+set -eu
+echo "ciel $* PDK_ROOT=$PDK_ROOT" >> "$XTASK_TEST_ROOT/calls.log"
+if [ "$TEST_MODE" = ciel-fails ]; then exit 31; fi
+if [ "$1" = fetch ]; then mkdir -p "$PDK_ROOT/ciel/ihp-sg13/versions/$6"; fi
+EOF
+        chmod +x "$3/bin/python" "$3/bin/ciel"
+        echo "venv $3" >> "$XTASK_TEST_ROOT/calls.log"
+        "#,
+    );
+}
+
+#[test]
+fn tt_precheck_pdk_installs_the_pinned_pdk_once_with_ciel_from_its_own_venv() {
+    let root = Scratch::new("tt-pdk").expect("create repository");
+    pdk_tools(&root);
+    let pin = [("TT_PDK_VERSION", "pin")];
+    let output = invoke_with(&root, "tt-precheck pdk", "ok", &pin);
+    assert!(
+        output.status.success(),
+        "the PDK stage should install the PDK: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let base = root.root().display().to_string();
+    let pdk = format!(
+        "--pdk-root {base}/target/pdk --pdk-family ihp-sg13 pin PDK_ROOT={base}/target/pdk"
+    );
+    let expected = format!(
+        "venv {base}/target/ciel-venv\npip -m pip install -q ciel>=3.2.0,<4\nciel fetch {pdk}\nciel enable {pdk}\n"
+    );
+    let calls = fs::read_to_string(root.root().join("calls.log")).expect("tool calls");
+    assert_eq!(
+        calls, expected,
+        "ciel should fetch then enable the pinned version"
+    );
+
+    let again = invoke_with(&root, "tt-precheck pdk", "ok", &pin);
+    assert!(again.status.success(), "an installed PDK should pass");
+    let unchanged = fs::read_to_string(root.root().join("calls.log")).expect("tool calls");
+    assert_eq!(unchanged, expected, "an installed PDK should run no tool");
+}
+
+#[test]
+fn tt_precheck_pdk_propagates_venv_and_ciel_failures() {
+    for (mode, expected) in [
+        ("venv-fails", "exit status: 23"),
+        ("ciel-fails", "exit status: 31"),
+    ] {
+        let root = Scratch::new(&format!("tt-pdk-{mode}")).expect("create repository");
+        pdk_tools(&root);
+        let output = invoke_with(&root, "tt-precheck pdk", mode, &[("TT_PDK_VERSION", "pin")]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success(), "{mode} should fail the PDK stage");
+        assert!(
+            stderr.contains(expected),
+            "{mode} should report {expected}: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn tt_precheck_pdk_rejects_a_ciel_venv_without_python() {
+    let root = Scratch::new("tt-pdk-bad-venv").expect("create repository");
+    pdk_tools(&root);
+    fs::create_dir_all(root.root().join("target/ciel-venv")).expect("broken venv");
+    let output = invoke_with(&root, "tt-precheck pdk", "ok", &[("TT_PDK_VERSION", "pin")]);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        !output.status.success(),
+        "a venv without Python should fail"
+    );
+    assert!(
+        stderr.contains("venv exists without an executable Python"),
+        "the error should name the broken venv: {stderr}"
+    );
 }

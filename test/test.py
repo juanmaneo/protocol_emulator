@@ -29,6 +29,8 @@
 # USB_CPU_TX_PROGRAMS need an external serializer and SRAM producer;
 # their dedicated suite includes the production TT/PDK pin-only test.
 # The CLI and dedicated tests build with locked Cargo dependencies.
+# The dedicated suites simulate the RTL, not the DUT, so a gate-level
+# run (GATES=yes) skips them; the RTL job runs them.
 
 import os
 import shutil
@@ -64,6 +66,7 @@ EVENT_CYCLES = 2000
 EVENT_BUDGET = 20000
 # Cycles to watch after the expected pin changes, for extra output.
 QUIET_CYCLES = 300
+GATE_LEVEL = os.environ.get("GATES") == "yes"
 
 # CPU words 0..31 map to pairs of SRAM halfwords; 32..127 read zero
 # and ignore writes (br_cpu_sram_client.sv). These events follow from
@@ -600,7 +603,7 @@ async def memory_programs_match_rust_events(dut: HierarchyObject) -> None:
             await check_events(ports, memory[name], pins)
 
 
-@cocotb.test()
+@cocotb.test(skip=GATE_LEVEL)
 # ruff: ignore[unused-async] -- cocotb requires an async test entry point.
 async def prerequisite_programs_match_dedicated_tests(
     dut: HierarchyObject,

@@ -208,7 +208,7 @@ The new pin-only test runner also executes that legacy self-test:
 
 ```sh
 # Requires Icarus (iverilog/vvp), Verilator, Yosys, timeout and the installed IHP PDK models.
-# cargo xtask sv-check 1 installs/prepares the PDK if needed.
+# cargo xtask tt-precheck pdk installs the pinned PDK if needed.
 sh tiny_tapeout/test/run_qdf.sh
 cargo xtask sv-check
 ```

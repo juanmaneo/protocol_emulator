@@ -229,7 +229,7 @@ Still required for physical operation:
 ```sh
 # Manifest-driven production TT elaboration + pin-only QDF/legacy tests with real SRAM:
 # Requires iverilog/vvp, timeout and the project's IHP PDK models.
-# Run cargo xtask sv-check 1 first if the PDK is not installed.
+# Run cargo xtask tt-precheck pdk first if the PDK is not installed.
 sh tiny_tapeout/test/run_qdf.sh
 
 # Full generic RTL lint/synthesis/simulation/trace gate:

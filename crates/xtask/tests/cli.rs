@@ -128,6 +128,10 @@ fn tt_precheck_takes_no_stage_or_one_stage() {
         Some(Task::TtPrecheck(Stage::All))
     );
     assert_eq!(
+        Task::parse(&words(&["tt-precheck", "pdk"])),
+        Some(Task::TtPrecheck(Stage::Pdk))
+    );
+    assert_eq!(
         Task::parse(&words(&["tt-precheck", "build"])),
         Some(Task::TtPrecheck(Stage::Build))
     );
@@ -203,7 +207,7 @@ fn usage_lists_every_command() {
         "sv-check [cycles]",
         "compiler-matrix [row...]",
         "systemc [action]",
-        "tt-precheck [build|precheck]",
+        "tt-precheck [pdk|build|precheck]",
         "build-libstdcxx-backtrace <gcc-source-root> <output-dir>",
     ] {
         assert!(USAGE.contains(name), "usage lacks {name}");

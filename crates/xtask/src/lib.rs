@@ -78,7 +78,7 @@ pub const USAGE: &str = "usage: cargo xtask <command>
   test-veryl-checks    verify parameter diagnostics and mutation sensitivity
   compiler-matrix [row...] qualify SystemC compiler-version gates in containers
   systemc [action]       build, test, format or lint the SystemC model
-  tt-precheck [build|precheck] harden the Tiny Tapeout project and run its precheck
+  tt-precheck [pdk|build|precheck] harden the Tiny Tapeout project and run its precheck
   sv-check [cycles]      lint, synthesize and simulate RTL against the Rust model
   build-libstdcxx-backtrace <gcc-source-root> <output-dir> build stacktrace support
   compiler-matrix-row <row> <cxx> <package> internal container row runner";

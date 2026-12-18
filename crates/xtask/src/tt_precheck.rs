@@ -3,7 +3,8 @@
 //! The Tiny Tapeout flow for the IHP CMOS5L shuttle, in two stages. `build` hardens the project
 //! with LibreLane and writes the submission. `precheck` runs the TinyTapeout precheck on that
 //! submission, in the Nix environment that the TinyTapeout action uses. The project is generated
-//! under `target/tt-build` from `tiny_tapeout/`, so the RTL is never copied into git.
+//! under `target/tt-build` from `tiny_tapeout/`, so the RTL is never copied into git. `pdk` only
+//! installs the pinned PDK under `target/pdk`, for the simulations that read its SRAM models.
 
 use std::env;
 use std::ffi::{OsStr, OsString};
@@ -26,6 +27,7 @@ const TEST_PYTHON_VERSION: &str = "3.11.14";
 const TOOLS_COMMIT: &str = "53ac72e47ea11d042505263ca35e0a7683d12a86";
 const PDK_COMMIT: &str = "e73adb4045731ddec21634146d536380057f6a26";
 const LIBRELANE_VERSION: &str = "3.1.0.dev8";
+const CIEL_REQUIREMENT: &str = "ciel>=3.2.0,<4";
 // The base nixpkgs of precheck/default.nix. Python comes from the same pin, so it matches the
 // magic and klayout that the precheck runs.
 const NIXPKGS_URL: &str =
@@ -48,9 +50,11 @@ libstdcxx=$(nix-build --no-out-link '<nixpkgs>' -A stdenv.cc.cc.lib)
 nix-shell --run "LD_LIBRARY_PATH='$libstdcxx/lib' python precheck.py --gds '$BUILD'/tt_submission/*.gds* --tech $PDK"
 "##;
 
-/// Which part of the flow to run. Without an argument, both run.
+/// Which part of the flow to run. Without an argument, both build and precheck run. `Pdk` installs
+/// the pinned PDK and nothing else.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Stage {
+    Pdk,
     Build,
     Precheck,
     All,
@@ -60,6 +64,7 @@ impl Stage {
     pub fn from_args(args: &[String]) -> Option<Self> {
         match args {
             [] => Some(Self::All),
+            [stage] if stage == "pdk" => Some(Self::Pdk),
             [stage] if stage == "build" => Some(Self::Build),
             [stage] if stage == "precheck" => Some(Self::Precheck),
             _ => None,
@@ -81,6 +86,7 @@ struct Settings {
     target: PathBuf,
     tools: PathBuf,
     pdk_root: PathBuf,
+    ciel_venv: PathBuf,
     uv_python_dir: PathBuf,
     venv: PathBuf,
     precheck_venv: PathBuf,
@@ -108,6 +114,7 @@ impl Settings {
             root: root.to_path_buf(),
             tools: target.join("tt-support-tools"),
             pdk_root: target.join("pdk"),
+            ciel_venv: target.join("ciel-venv"),
             uv_python_dir: target.join(format!("tt-python-{test_python_version}")),
             venv: root.join(setting(
                 "TT_VENV_DIR",
@@ -136,6 +143,9 @@ impl Settings {
 
 pub(crate) fn run(root: &Path, stage: Stage) -> Result<()> {
     let settings = Settings::from_env(root);
+    if stage == Stage::Pdk {
+        return setup_pdk(&settings);
+    }
     setup(&settings)?;
     if stage.builds() {
         build_submission(&settings)?;
@@ -194,28 +204,62 @@ fn setup(s: &Settings) -> Result<()> {
             .arg("-r")
             .arg(s.tools.join("requirements.txt"))
             .arg(format!("librelane=={}", s.librelane_version))
-            .arg("ciel>=3.2.0,<4"),
+            .arg(CIEL_REQUIREMENT),
     )?;
+    install_pdk(s, &s.venv.join("bin/ciel"))
+}
 
-    // ciel stores the CMOS5L variant under the ihp-sg13 family.
-    let installed = s
-        .pdk_root
+/// Installs the pinned PDK with ciel from a small venv of its own, without the hardening tools.
+/// CI uses it before the simulations that read the PDK SRAM models.
+fn setup_pdk(s: &Settings) -> Result<()> {
+    if pdk_installed(s) {
+        return Ok(());
+    }
+    if s.ciel_venv.exists() {
+        if !(s.ciel_venv.join("bin/python").is_file()) {
+            return Err(Error::InvalidVenv {
+                path: s.ciel_venv.clone(),
+            });
+        }
+    } else {
+        tools::run(
+            Command::new("python3")
+                .args(["-m", "venv"])
+                .arg(&s.ciel_venv),
+        )?;
+    }
+    tools::run(
+        Command::new(s.ciel_venv.join("bin/python"))
+            .args(["-m", "pip", "install", "-q"])
+            .arg(CIEL_REQUIREMENT),
+    )?;
+    install_pdk(s, &s.ciel_venv.join("bin/ciel"))
+}
+
+// ciel stores the CMOS5L variant under the ihp-sg13 family.
+fn pdk_installed(s: &Settings) -> bool {
+    s.pdk_root
         .join("ciel")
         .join(PDK_FAMILY)
         .join("versions")
-        .join(&s.pdk_commit);
-    if !installed.is_dir() {
-        for verb in ["fetch", "enable"] {
-            tools::run(
-                Command::new(s.venv.join("bin/ciel"))
-                    .env("PDK_ROOT", &s.pdk_root)
-                    .arg(verb)
-                    .arg("--pdk-root")
-                    .arg(&s.pdk_root)
-                    .args(["--pdk-family", PDK_FAMILY])
-                    .arg(&s.pdk_commit),
-            )?;
-        }
+        .join(&s.pdk_commit)
+        .is_dir()
+}
+
+fn install_pdk(s: &Settings, ciel: &Path) -> Result<()> {
+    if pdk_installed(s) {
+        return Ok(());
+    }
+    for verb in ["fetch", "enable"] {
+        tools::run(
+            Command::new(ciel)
+                .env("PDK_ROOT", &s.pdk_root)
+                .arg(verb)
+                .arg("--pdk-root")
+                .arg(&s.pdk_root)
+                .args(["--pdk-family", PDK_FAMILY])
+                .arg(&s.pdk_commit),
+        )?;
     }
     Ok(())
 }

@@ -76,7 +76,9 @@ docker run --rm -it --user "$(id -u):$(id -g)" \
 ```
 
 Run `scripts/tt_precheck.sh build` to harden locally, `scripts/tt_precheck.sh precheck` to run the
-Tiny Tapeout precheck, or omit the argument to run both. If a build or venv setup is interrupted,
+Tiny Tapeout precheck, or omit the argument to run both. `scripts/tt_precheck.sh pdk` only installs
+the pinned PDK under `target/pdk`, with ciel in `target/ciel-venv`; the RTL tests that read its SRAM
+models need it, and CI runs it before the cocotb suite. If a build or venv setup is interrupted,
 preserve its artifacts and retry with separate paths, for example:
 
 ```sh

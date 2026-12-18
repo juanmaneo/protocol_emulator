@@ -58,6 +58,22 @@ jobs:
         with:
           python-version: '3.11'
 
+      # The dedicated RTL suites that test.py requires simulate the production top with the IHP
+      # SRAM models and lint and synthesize with Verilator and Yosys. The cache key follows the
+      # PDK pin in tt_precheck.rs; the xtask skips an installed PDK.
+      - name: Restore the pinned IHP PDK
+        uses: actions/cache@v6
+        with:
+          path: target/pdk
+          key: pdk-${{ runner.os }}-${{ hashFiles('crates/xtask/src/tt_precheck.rs') }}
+
+      - name: Install the pinned IHP PDK, Verilator and Yosys
+        shell: bash
+        run: |
+          cargo xtask tt-precheck pdk
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends verilator yosys
+
       - name: Check SRAM integration and rotation pin contracts
         shell: bash
         run: |

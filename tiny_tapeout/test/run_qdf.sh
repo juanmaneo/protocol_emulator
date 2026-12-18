@@ -19,7 +19,7 @@ for tool in iverilog vvp verilator yosys timeout awk; do
 done
 for model in RM_IHPSG13_1P_64x16_c2.v RM_IHPSG13_1P_core_behavioral.v; do
     if [ ! -r "$pdk/$model" ]; then
-        printf 'FAIL: missing %s/%s; install the project PDK with cargo xtask sv-check 1\n' "$pdk" "$model" >&2
+        printf 'FAIL: missing %s/%s; install the project PDK with cargo xtask tt-precheck pdk\n' "$pdk" "$model" >&2
         exit 1
     fi
 done
