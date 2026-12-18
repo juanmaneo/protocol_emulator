@@ -38,6 +38,9 @@ VERILOG_SOURCES += $(CURDIR)/gate_level_netlist.v
 # The netlist keeps the data SRAM as a hard macro instance, so it needs the PDK's model of it.
 PDK_SRAM_VERILOG = $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_sram/verilog
 VERILOG_SOURCES += $(PDK_SRAM_VERILOG)/RM_IHPSG13_1P_64x16_c2.v $(PDK_SRAM_VERILOG)/RM_IHPSG13_1P_core_behavioral.v
+# The nibbles, instruction memory, eFPGA and eTPU are hardened blocks; the top netlist instantiates
+# them, so the run needs their unpowered gate-level netlists too.
+VERILOG_SOURCES += $(wildcard $(CURDIR)/../tiny_tapeout/src/macros/*/*.nl.v)
 
 endif
 

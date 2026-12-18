@@ -3,107 +3,86 @@
 if {[llength $argv] != 2} { error "expected helper path and case" }
 lassign $argv helper case
 source $helper
+# The twelve hard blocks under their exact OpenDB names: deferred flatten keeps
+# the dotted hierarchy and OpenDB escapes the generate-loop brackets.
 set entries [dict create \
-    brick.data_sram.u_macro {RM_IHPSG13_1P_64x16_c2 1 236800 64360} \
-    {brick.fabric.g_lut[0]._1_} {sg13cmos5l_buf_1 0 1920 3780} \
-    brick.efpga_memory._2_ {sg13cmos5l_buf_1 0 1920 3780} \
-    brick.accelerator.matrix._3_ {sg13cmos5l_buf_1 0 1920 3780} \
-    {brick.cpu.u_core.g_nib[0].u_nib._4_} {sg13cmos5l_buf_1 0 1920 3780} \
-    brick.fabric_extra._5_ {sg13cmos5l_buf_1 0 1920 3780} \
-    other.brick.accelerator._6_ {sg13cmos5l_buf_1 0 1920 3780} \
-    accelerator._7_ {sg13cmos5l_buf_1 0 1920 3780} \
-    brick/fabric/_8_ {sg13cmos5l_buf_1 0 1920 3780}]
-set rows {row}
-set core_x1 1721280
-set made_regions {}
-set made_members {}
-set made_boxes {}
+    brick.data_sram.u_macro {RM_IHPSG13_1P_64x16_c2 1} \
+    brick.cpu.u_core.u_imem {pe_instruction_memory 1} \
+    brick.fabric {br_efpga 1} \
+    brick.accelerator {etpu_single 1}]
+for {set k 0} {$k < 8} {incr k} {
+    dict set entries "brick.cpu.u_core.g_nib\\\[$k\\\].u_nib" {pe_nibble 1}
+}
+set blocks [dict keys $entries]
+set nib0 {brick.cpu.u_core.g_nib\[0\].u_nib}
+set nib3 {brick.cpu.u_core.g_nib\[3\].u_nib}
+# Glue standard cells, some named like a block prefix, are not blocks.
+foreach glue [list brick.fabric._1_ brick.accelerator.matrix._2_ brick.cpu.u_core._3_ \
+        "${nib0}_buf" brick.data_sram.u_macro_hold] {
+    dict set entries $glue {sg13cmos5l_buf_1 0}
+}
+set duplicate ""
+set made {}
 set grid_seen 0
+set inventory_seen 0
+set grid_after_inventory 0
 set expected_error ""
 switch -- $case {
-    members - create - entrypoint {}
-    missing-macro {
+    inventory - members - entrypoint {}
+    missing-sram {
         dict unset entries brick.data_sram.u_macro
-        set expected_error {expected exactly one}
+        set expected_error {missing macro brick.data_sram.u_macro (RM_IHPSG13_1P_64x16_c2)}
+    }
+    missing-nibble {
+        dict unset entries $nib3
+        set expected_error "missing macro $nib3 (pe_nibble)"
+    }
+    missing-imem - entrypoint-missing-block {
+        dict unset entries brick.cpu.u_core.u_imem
+        set expected_error {missing macro brick.cpu.u_core.u_imem (pe_instruction_memory)}
+    }
+    missing-efpga {
+        dict unset entries brick.fabric
+        set expected_error {missing macro brick.fabric (br_efpga)}
+    }
+    missing-etpu {
+        dict unset entries brick.accelerator
+        set expected_error {missing macro brick.accelerator (etpu_single)}
     }
     extra-macro {
-        dict set entries brick.extra.u_macro {RM_IHPSG13_1P_64x16_c2 1 236800 64360}
-        set expected_error {unexpected macro}
+        dict set entries brick.extra.u_nib {pe_nibble 1}
+        set expected_error {unexpected macro brick.extra.u_nib (pe_nibble)}
     }
-    wrong-macro-path {
-        dict set entries data_sram.u_macro [dict get $entries brick.data_sram.u_macro]
-        dict unset entries brick.data_sram.u_macro
-        set expected_error {unexpected macro}
+    unescaped-nibble {
+        dict set entries {brick.cpu.u_core.g_nib[0].u_nib} [dict get $entries $nib0]
+        dict unset entries $nib0
+        set expected_error {unexpected macro brick.cpu.u_core.g_nib[0].u_nib (pe_nibble)}
     }
     slash-macro-path {
         dict set entries brick/data_sram/u_macro [dict get $entries brick.data_sram.u_macro]
         dict unset entries brick.data_sram.u_macro
-        set expected_error {unexpected macro}
+        set expected_error {unexpected macro brick/data_sram/u_macro (RM_IHPSG13_1P_64x16_c2)}
     }
     wrong-master {
-        dict set entries brick.data_sram.u_macro {other_sram 1 236800 64360}
-        set expected_error {unexpected macro}
+        dict set entries $nib3 {pe_instruction_memory 1}
+        set expected_error "unexpected macro $nib3 (pe_instruction_memory)"
     }
     soft-macro {
-        dict set entries brick.data_sram.u_macro {RM_IHPSG13_1P_64x16_c2 0 236800 64360}
-        set expected_error {unexpected macro}
+        dict set entries brick.fabric {br_efpga 0}
+        set expected_error {unexpected macro brick.fabric (br_efpga)}
     }
-    missing-efpga {
-        dict unset entries {brick.fabric.g_lut[0]._1_}
-        dict unset entries brick.efpga_memory._2_
-        set expected_error {no efpga instances}
-    }
-    missing-etpu - entrypoint-missing-etpu {
-        dict unset entries brick.accelerator.matrix._3_
-        set expected_error {no etpu instances}
-    }
-    no-rows {
-        set rows {}
-        set expected_error {no placement rows}
-    }
-    too-full {
-        dict set entries brick.accelerator.matrix._3_ {sg13cmos5l_buf_1 0 2000000 1000000}
-        set expected_error {etpu region is}
-    }
-    outside-core {
-        set core_x1 1600000
-        set expected_error {etpu region 1310 40 1694 670 is outside the core}
+    duplicate {
+        set duplicate brick.accelerator
+        set expected_error {duplicate macro brick.accelerator}
     }
     default { error "unknown test case $case" }
 }
 namespace eval ord { proc get_db_block {} { return block } }
-proc tech {method} {
-    if {$method eq "getDbUnitsPerMicron"} { return 1000 }
-    error "unexpected technology method $method"
-}
+# Only the instance list may be read: no rows, core area or regions.
 proc block {method} {
-    switch -- $method {
-        getTech { return tech }
-        getInsts { return $::instances }
-        getRows { return $::rows }
-        getCoreArea { return core }
-        default { error "unexpected block method $method" }
-    }
-}
-proc core {method} {
-    switch -- $method {
-        xMin { return 2880 }
-        yMin { return 3780 }
-        xMax { return $::core_x1 }
-        yMax { return 706860 }
-        default { error "unexpected core method $method" }
-    }
-}
-proc row {method} {
-    if {$method eq "getSite"} { return site }
-    error "unexpected row method $method"
-}
-proc site {method} {
-    switch -- $method {
-        getWidth { return 480 }
-        getHeight { return 3780 }
-        default { error "unexpected site method $method" }
-    }
+    if {$method ne "getInsts"} { error "unexpected block method $method" }
+    set ::inventory_seen 1
+    return $::instances
 }
 proc instance {name master method} {
     switch -- $method {
@@ -116,8 +95,6 @@ proc master {fields method} {
     switch -- $method {
         getName { return [lindex $fields 0] }
         isBlock { return [lindex $fields 1] }
-        getWidth { return [lindex $fields 2] }
-        getHeight { return [lindex $fields 3] }
         default { error "unexpected master method $method" }
     }
 }
@@ -129,21 +106,27 @@ dict for {name fields} $entries {
     lappend instances i$index
     incr index
 }
+if {$duplicate ne ""} {
+    interp alias {} i$index {} instance $duplicate m$index
+    interp alias {} m$index {} master [dict get $entries $duplicate]
+    lappend instances i$index
+}
 namespace eval odb {
-    proc dbRegion_create {block name} { lappend ::made_regions $name; return region }
-    proc dbBox_create {region args} { lappend ::made_boxes $args }
-    proc dbGroup_create {region name} { return group }
+    foreach command {dbRegion_create dbGroup_create dbBox_create} {
+        proc $command {args} "lappend ::made $command"
+    }
 }
-proc group {method inst} {
-    if {$method ne "addInst"} { error "unexpected group method $method" }
-    lappend ::made_members [$inst getName]
+if {$case eq "inventory"} {
+    # Printed for the static config.json cross-check, then checked as members.
+    dict for {name master} $pe_regions::blocks { puts "BLOCK $name $master" }
 }
-if {$case in {entrypoint entrypoint-missing-etpu}} {
-    # Intercept only the OpenROAD grid script, not the region procedures.
+if {$case in {entrypoint entrypoint-missing-block}} {
+    # Intercept only the OpenROAD grid script, not the inventory procedures.
     rename source source_real
     proc source {path} {
         if {$path eq [file join [file dirname $::helper] pdn_sram.tcl]} {
             set ::grid_seen 1
+            set ::grid_after_inventory $::inventory_seen
             return
         }
         if {[string match /fixture/* $path]} { error "stock grid script sourced: $path" }
@@ -151,41 +134,31 @@ if {$case in {entrypoint entrypoint-missing-etpu}} {
     }
     set ::env(SCRIPTS_DIR) /fixture
     set code [catch {source [file join [file dirname $helper] pdn_regions.tcl]} message]
-} elseif {$case in {create no-rows too-full outside-core}} {
-    set code [catch {pe_regions::create} message]
 } else {
     set code [catch {pe_regions::members} message]
 }
+if {$made ne {}} { error "the inventory created a region, group or box: $made" }
 if {$expected_error ne ""} {
-    if {!$code || ![string match "*${expected_error}*" $message]} {
+    if {!$code || [string first $expected_error $message] < 0} {
         error "expected '$expected_error', got code=$code: $message"
     }
-    if {$made_regions ne {} || $made_members ne {} || $grid_seen != 0} {
-        error "failed guard changed grid/group"
-    }
+    if {$grid_seen} { error "a failed inventory still built the grid" }
 } else {
     if {$code} { error $message }
-    lassign [pe_regions::members] insts area
-    set efpga [list {brick.fabric.g_lut[0]._1_} brick.efpga_memory._2_]
-    set etpu [list brick.accelerator.matrix._3_]
-    foreach {key expected} [list efpga $efpga etpu $etpu] {
-        set actual [lmap inst [dict get $insts $key] { $inst getName }]
-        if {$actual ne $expected} { error "incorrect literal wrapper $key selection: $actual" }
-    }
-    if {[dict exists $insts cpu]} { error "the CPU must stay unfenced" }
-    if {abs([dict get $area efpga] - 14.5152) > 0.00001} { error "lost eFPGA area" }
-    if {abs([dict get $area etpu] - 7.2576) > 0.00001} { error "lost eTPU area" }
-    if {$case in {create entrypoint}} {
-        if {$made_regions ne {efpga etpu} || $made_members ne [concat $efpga $etpu]} {
-            error "missing block fence: $made_regions / $made_members"
+    if {$case eq "entrypoint"} {
+        if {!$grid_seen || !$grid_after_inventory} {
+            error "pdn_sram.tcl was not sourced after the inventory check"
         }
-        set boxes {{29760 389340 399840 669060} {1309920 37800 1693920 669060}}
-        if {$made_boxes ne $boxes} { error "fence boxes are not site-snapped plan rectangles: $made_boxes" }
+        set message [pe_regions::members]
     }
-    if {$case eq "entrypoint" && !$grid_seen} { error "pdn_sram.tcl grid was not sourced" }
-    if {$pe_regions::limit != 0.85 ||
-        $pe_regions::rects ne {efpga {30 390 400 670} etpu {1310 40 1694 670}}} {
-        error "changed region geometry policy"
+    if {[lsort [dict keys $message]] ne [lsort $blocks]} {
+        error "inventory found [dict keys $message], expected $blocks"
+    }
+    dict for {name inst} $message {
+        if {[$inst getName] ne $name ||
+            [[$inst getMaster] getName] ne [lindex [dict get $entries $name] 0]} {
+            error "inventory maps $name to the wrong instance $inst"
+        }
     }
 }
 puts "PASS $case"

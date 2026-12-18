@@ -520,6 +520,18 @@ def _apply_wrapper(
     ):
         message = "TT sources must contain the complete current wrapper"
         raise PhysicalConfigError(message)
+    # physical.tcl and floorplan.tcl own one SRAM plus fenced soft
+    # logic; hardened blocks need a hierarchical port of those hooks.
+    hard_blocks = sorted(
+        set(_object(config.get("MACROS"))) - {target.plan["sram_master"]}
+    )
+    if hard_blocks:
+        message = (
+            "TT config.json has hardened blocks "
+            f"({', '.join(hard_blocks)}); the staged physical flow only "
+            "supports the single-SRAM soft-fence floorplan"
+        )
+        raise PhysicalConfigError(message)
     config.update(harness)
     config["DIE_AREA"] = target.plan["die"]
     config["meta"] = {"version": 2, "flow": "PhysicalClassic"}

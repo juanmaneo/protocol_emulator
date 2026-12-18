@@ -218,6 +218,12 @@ standalone characterization `AREA 0` strategy: the current wrapper keeps the
 production `DELAY 4` default. Explicit canonical wrapper strategy overrides are
 preserved.
 
+The generator only supports the single-SRAM soft-fence floorplan. Since
+`tiny_tapeout/src/config.json` places the nibbles, instruction memory, eFPGA
+and eTPU as hardened blocks, `--tt-config` now stops with an error that names
+them. The production floorplan is built by the Tiny Tapeout flow from
+`config.json` directly.
+
 Fresh generated configs explicitly select every corner for native
 `MAX_SLEW_VIOLATION_CORNERS` and `MAX_CAP_VIOLATION_CORNERS`, after merging
 external harness settings. The pinned checkers otherwise default to empty

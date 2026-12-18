@@ -5,7 +5,9 @@
 # supply fingers and no grid layer above Metal4 may be used, so each finger is
 # extended through the macro halo to the nearest same-net Metal1 rail and tied
 # to it with the via stack pdngen itself uses for strap/rail crossings.
+# pdn_macros.tcl ties the hardened blocks the same way.
 source $::env(SCRIPTS_DIR)/openroad/common/io.tcl
+source [file join [file dirname [info script]] pdn_macros.tcl]
 source $::env(SCRIPTS_DIR)/openroad/common/set_global_connections.tcl
 set_global_connections
 
@@ -217,12 +219,23 @@ namespace eval pe_pdn_sram {
     }
 
     # Precheck needs each exported power rectangle within 10 um of both the
-    # bottom and the top die edge.  Straps cut by the SRAM stay in the grid, but
-    # only full-height rectangles are exported.
+    # bottom and the top die edge.  Straps cut by the SRAM or a hardened block
+    # stay in the grid, but only full-height rectangles are exported.
     proc export_full_height_pins {} {
         variable band_box
         set block [ord::get_db_block]
         lassign [coords [$block getDieArea]] -> die_y0 -> die_y1
+        # A block LEF obstructs Metal4 only where the block uses it, so a strap
+        # may stop in the halo or over an unused block edge: it is cut by a
+        # block if it touches the block widened by its halo.  pdngen stops a
+        # strap at metal spacing from a cut, so every cut is widened by 1 um.
+        lassign $band_box bx0 by0 bx1 by1
+        set cuts [list [list $bx0 [expr {$by0 - 1000}] $bx1 [expr {$by1 + 1000}]]]
+        set h [expr {$pe_pdn_macros::halo + 1000}]
+        foreach box [pe_pdn_macros::footprints] {
+            lassign $box x0 y0 x1 y1
+            lappend cuts [list [expr {$x0 - $h}] [expr {$y0 - $h}] [expr {$x1 + $h}] [expr {$y1 + $h}]]
+        }
         foreach net_name {VPWR VGND} {
             set bterm [$block findBTerm $net_name]
             require {$bterm != "NULL"} "missing BTerm $net_name"
@@ -239,21 +252,24 @@ namespace eval pe_pdn_sram {
                 if {$y0 - $die_y0 <= 10000 && $die_y1 - $y1 <= 10000} {
                     lappend keep [list $layer $x0 $y0 $x1 $y1]
                 } else {
-                    require {$x0 >= [lindex $band_box 0] && $x1 <= [lindex $band_box 2] && \
-                        ($y1 <= [lindex $band_box 1] || $y0 >= [lindex $band_box 3])} \
-                        "$net_name partial pin $x0 $y0 $x1 $y1 is not cut by the SRAM band"
+                    set cut 0
+                    foreach c $cuts {
+                        lassign $c cx0 cy0 cx1 cy1
+                        if {$x0 < $cx1 && $x1 > $cx0 && $y0 <= $cy1 && $y1 >= $cy0} { set cut 1 }
+                    }
+                    require {$cut} "$net_name partial pin $x0 $y0 $x1 $y1 is not cut by the SRAM band or a block"
                     incr drop
                 }
             }
-            require {$drop % 2 == 0 && $drop > 0} "$net_name has $drop SRAM-cut pin fragments"
-            require {[llength $keep] >= 25} "$net_name keeps only [llength $keep] full-height pins"
+            require {$drop > 0} "$net_name has no cut pin fragments"
+            require {[llength $keep] >= 4} "$net_name keeps only [llength $keep] full-height pins"
             set new [odb::dbBPin_create $bterm]
             foreach k $keep {
                 odb::dbBox_create $new {*}$k
             }
             $new setPlacementStatus [$old getPlacementStatus]
             odb::dbBPin_destroy $old
-            puts "pe_pdn_sram: $net_name exports [llength $keep] full-height Metal4 pins, not $drop SRAM-cut fragments"
+            puts "pe_pdn_sram: $net_name exports [llength $keep] full-height Metal4 pins, not $drop cut fragments"
         }
     }
 
@@ -282,6 +298,7 @@ namespace eval pe_pdn_sram {
         release
         collect_fingers
         add_extensions
+        pe_pdn_macros::post
         export_full_height_pins
         audit_layers
     }

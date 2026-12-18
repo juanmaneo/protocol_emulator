@@ -37,18 +37,91 @@
   "CLOCK_PORT": "clk",
 
   "//": "Optimize hierarchically, then flatten with the supported LibreLane deferred_flatten mode.",
-  "//": "Flattened instance names retain dotted block prefixes. pdn_regions.tcl fences brick.fabric",
-  "//": "and brick.efpga_memory to the west and brick.accelerator to the east; the CPU is not fenced.",
-  "//": "pdn_sram.tcl builds the template's single-layer grid and ties the SRAM to it.",
+  "//": "Flattened instance names retain dotted block prefixes. The eight nibbles, the instruction",
+  "//": "memory, the eFPGA and the eTPU are hardened rectangular macros (scripts/librelane/tt_*.json);",
+  "//": "only the glue between them is placed as standard cells. pdn_regions.tcl checks the macro",
+  "//": "inventory, and pdn_sram.tcl builds the template's single-layer grid and ties every macro to it.",
   "SYNTH_HIERARCHY_MODE": "deferred_flatten",
   "ERROR_ON_UNMAPPED_CELLS": true,
   "ERROR_ON_SYNTH_CHECKS": true,
   "PDN_CFG": "dir::pdn_regions.tcl",
   "ERROR_ON_PDN_VIOLATIONS": true,
 
-  "//": "One br_brick data SRAM: exact post-flatten brick.data_sram.u_macro with the wrapper prefix.",
-  "//": "The vh file is a port-only blackbox for the linter and synthesis; the PDK model is not used.",
+  "//": "Floorplan, west to east: the SRAM (bottom) and eFPGA (top), the instruction memory, the",
+  "//": "four tiny CPUs as a 2 x 2 U of nibble pairs (tiny CPU 0 and 1 on top, 3 and 2 below, the",
+  "//": "bottom row mirrored so every nibble's pins face the control channel between the rows), then",
+  "//": "the eTPU. Every block x is a multiple of the 0.48 um Metal2 pitch with x mod 50 between 10",
+  "//": "and 41 um, so its Metal4 straps clear the top grid's, and every y is on the 3.78 um row grid.",
+  "//": "Channels between blocks are either closed by overlapping halos or hold a full-height strap pair.",
+  "//": "The vh files are port-only blackboxes for the linter and synthesis.",
   "MACROS": {
+    "pe_nibble": {
+      "gds": ["dir::macros/pe_nibble/pe_nibble.gds"],
+      "lef": ["dir::macros/pe_nibble/pe_nibble.lef"],
+      "vh": ["dir::macros/pe_nibble/pe_nibble.vh"],
+      "nl": ["dir::macros/pe_nibble/pe_nibble.nl.v"],
+      "pnl": ["dir::macros/pe_nibble/pe_nibble.pnl.v"],
+      "instances": {
+        "brick.cpu.u_core.g_nib[0].u_nib": {"location": [729.12, 427.14], "orientation": "N"},
+        "brick.cpu.u_core.g_nib[1].u_nib": {"location": [830.88, 427.14], "orientation": "N"},
+        "brick.cpu.u_core.g_nib[2].u_nib": {"location": [936.48, 427.14], "orientation": "N"},
+        "brick.cpu.u_core.g_nib[3].u_nib": {"location": [1038.24, 427.14], "orientation": "N"},
+        "brick.cpu.u_core.g_nib[4].u_nib": {"location": [1038.24, 52.92], "orientation": "FS"},
+        "brick.cpu.u_core.g_nib[5].u_nib": {"location": [936.48, 52.92], "orientation": "FS"},
+        "brick.cpu.u_core.g_nib[6].u_nib": {"location": [830.88, 52.92], "orientation": "FS"},
+        "brick.cpu.u_core.g_nib[7].u_nib": {"location": [729.12, 52.92], "orientation": "FS"}
+      },
+      "lib": {
+        "nom_typ_1p20V_25C": ["dir::macros/pe_nibble/pe_nibble__nom_typ_1p20V_25C.lib"],
+        "nom_fast_1p32V_m40C": ["dir::macros/pe_nibble/pe_nibble__nom_fast_1p32V_m40C.lib"],
+        "nom_slow_1p08V_125C": ["dir::macros/pe_nibble/pe_nibble__nom_slow_1p08V_125C.lib"]
+      }
+    },
+    "pe_instruction_memory": {
+      "gds": ["dir::macros/pe_instruction_memory/pe_instruction_memory.gds"],
+      "lef": ["dir::macros/pe_instruction_memory/pe_instruction_memory.lef"],
+      "vh": ["dir::macros/pe_instruction_memory/pe_instruction_memory.vh"],
+      "nl": ["dir::macros/pe_instruction_memory/pe_instruction_memory.nl.v"],
+      "pnl": ["dir::macros/pe_instruction_memory/pe_instruction_memory.pnl.v"],
+      "instances": {
+        "brick.cpu.u_core.u_imem": {"location": [379.68, 75.6], "orientation": "N"}
+      },
+      "lib": {
+        "nom_typ_1p20V_25C": ["dir::macros/pe_instruction_memory/pe_instruction_memory__nom_typ_1p20V_25C.lib"],
+        "nom_fast_1p32V_m40C": ["dir::macros/pe_instruction_memory/pe_instruction_memory__nom_fast_1p32V_m40C.lib"],
+        "nom_slow_1p08V_125C": ["dir::macros/pe_instruction_memory/pe_instruction_memory__nom_slow_1p08V_125C.lib"]
+      }
+    },
+    "br_efpga": {
+      "gds": ["dir::macros/br_efpga/br_efpga.gds"],
+      "lef": ["dir::macros/br_efpga/br_efpga.lef"],
+      "vh": ["dir::macros/br_efpga/br_efpga.vh"],
+      "nl": ["dir::macros/br_efpga/br_efpga.nl.v"],
+      "pnl": ["dir::macros/br_efpga/br_efpga.pnl.v"],
+      "instances": {
+        "brick.fabric": {"location": [60.48, 389.34], "orientation": "N"}
+      },
+      "lib": {
+        "nom_typ_1p20V_25C": ["dir::macros/br_efpga/br_efpga__nom_typ_1p20V_25C.lib"],
+        "nom_fast_1p32V_m40C": ["dir::macros/br_efpga/br_efpga__nom_fast_1p32V_m40C.lib"],
+        "nom_slow_1p08V_125C": ["dir::macros/br_efpga/br_efpga__nom_slow_1p08V_125C.lib"]
+      }
+    },
+    "etpu_single": {
+      "gds": ["dir::macros/etpu_single/etpu_single.gds"],
+      "lef": ["dir::macros/etpu_single/etpu_single.lef"],
+      "vh": ["dir::macros/etpu_single/etpu_single.vh"],
+      "nl": ["dir::macros/etpu_single/etpu_single.nl.v"],
+      "pnl": ["dir::macros/etpu_single/etpu_single.pnl.v"],
+      "instances": {
+        "brick.accelerator": {"location": [1370.4, 83.16], "orientation": "N"}
+      },
+      "lib": {
+        "nom_typ_1p20V_25C": ["dir::macros/etpu_single/etpu_single__nom_typ_1p20V_25C.lib"],
+        "nom_fast_1p32V_m40C": ["dir::macros/etpu_single/etpu_single__nom_fast_1p32V_m40C.lib"],
+        "nom_slow_1p08V_125C": ["dir::macros/etpu_single/etpu_single__nom_slow_1p08V_125C.lib"]
+      }
+    },
     "RM_IHPSG13_1P_64x16_c2": {
       "gds": ["pdk_dir::libs.ref/sg13cmos5l_sram/gds/RM_IHPSG13_1P_64x16_c2.gds"],
       "lef": ["pdk_dir::libs.ref/sg13cmos5l_sram/lef/RM_IHPSG13_1P_64x16_c2.lef"],
@@ -63,14 +136,16 @@
       }
     }
   },
-  "//": "Fixed staged macro origin/halo; this legacy wrapper is NOT a validated placement or signoff result.",
-  "//": "Host-enabled RTL is a new revision, not qualified by accepted stage m or its diagnostics.",
   "FP_MACRO_HORIZONTAL_HALO": 10,
   "FP_MACRO_VERTICAL_HALO": 10,
-  "//": "Connect both SRAM power bands and ground on the exact dotted single-macro path only.",
+  "//": "Connect both SRAM power bands and ground, and each hardened block's VPWR and VGND.",
   "PDN_MACRO_CONNECTIONS": [
     "^brick[.]data_sram[.]u_macro$ VPWR VGND VDD! VSS!",
-    "^brick[.]data_sram[.]u_macro$ VPWR VGND VDDARRAY! VSS!"
+    "^brick[.]data_sram[.]u_macro$ VPWR VGND VDDARRAY! VSS!",
+    "^brick[.]cpu[.]u_core[.]g_nib.*[.]u_nib$ VPWR VGND VPWR VGND",
+    "^brick[.]cpu[.]u_core[.]u_imem$ VPWR VGND VPWR VGND",
+    "^brick[.]fabric$ VPWR VGND VPWR VGND",
+    "^brick[.]accelerator$ VPWR VGND VPWR VGND"
   ],
   "//": "Magic checks the SRAM against this abstract view, which keeps its pins and blocks its",
   "//": "interior. Signal routes stay 0.7 um off the macro sides on Metal2 and Metal3, and Metal2",
@@ -114,15 +189,12 @@
   },
   "//": "Repair timing again on the global-route parasitics, then global-route the result.",
   "RUN_POST_GRT_RESIZER_TIMING": true,
-  "//": "The wrapper has no pads: the PadRing step after global placement only runs PAD_CFG, which drops the block fences before legalization and CTS.",
-  "PAD_CFG": "dir::pe_drop_regions.tcl",
   "meta": {
     "version": 1,
     "flow": "Classic",
     "substituting_steps": {
       "+OpenROAD.RepairAntennas": "OpenROAD.GlobalRouting",
-      "+OpenROAD.ResizerTimingPostGRT": "OpenROAD.GlobalRouting",
-      "+OpenROAD.GlobalPlacement": "OpenROAD.PadRing"
+      "+OpenROAD.ResizerTimingPostGRT": "OpenROAD.GlobalRouting"
     }
   },
 

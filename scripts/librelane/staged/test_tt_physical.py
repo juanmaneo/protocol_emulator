@@ -5,11 +5,21 @@ from __future__ import annotations
 
 import importlib
 import json
+import re
 import shutil
+from copy import deepcopy
 from pathlib import Path
+from typing import Any, cast
 
 from scripts.librelane.staged import configure, physical_config
 from scripts.librelane.staged.test_physical_config import PhysicalFixture
+
+HARD_BLOCKS = (
+    "br_efpga",
+    "etpu_single",
+    "pe_instruction_memory",
+    "pe_nibble",
+)
 
 
 class WrapperPhysicalTests(PhysicalFixture):
@@ -36,6 +46,10 @@ class WrapperPhysicalTests(PhysicalFixture):
             shutil.copyfile(
                 configure.ROOT / "tiny_tapeout/src" / name, source / name
             )
+        # Hardened block views that config.json names as dir::macros/.
+        shutil.copytree(
+            configure.ROOT / "tiny_tapeout/src/macros", source / "macros"
+        )
         (source.parent / "info.yaml").write_text("fixture\n", encoding="utf-8")
         self.template = self.root / "target/harness.def"
         self.template.write_text("fixture\n", encoding="utf-8")
@@ -70,94 +84,96 @@ class WrapperPhysicalTests(PhysicalFixture):
             tt_config=self.tt_config,
         )
 
-    def test_wrapper_preserves_guards_and_harness(self) -> None:
-        """Integrate constraints without using the legacy fence."""
-        path = self.generate()
-        physical_config.verify_inputs(path)
-        config = json.loads(path.read_text(encoding="utf-8"))
-        self.assertEqual(config["DESIGN_NAME"], self.harness["DESIGN_NAME"])
-        self.assertEqual(config["FP_DEF_TEMPLATE"], str(self.template))
-        self.assertEqual(config["RT_MAX_LAYER"], "Metal4")
-        self.assertEqual(config["SYNTH_PARAMETERS"], [])
-        self.assertNotIn("PDN_CFG", config)
-        self.assertNotIn("PAD_CFG", config)
-        self.assertNotIn("SYNTH_STRATEGY", config)
-        self.assertEqual(config["DIE_AREA"], [0, 0, 1724.16, 710.64])
-        self.assertEqual(config["CLOCK_PERIOD"], 10.4)
-        self.assertEqual(config["PL_MAX_DISPLACEMENT_X"], 500)
-        self.assertEqual(config["PL_MAX_DISPLACEMENT_Y"], 100)
-        for key in (
-            "ERROR_ON_UNMAPPED_CELLS",
-            "ERROR_ON_SYNTH_CHECKS",
-            "ERROR_ON_PDN_VIOLATIONS",
-            "RUN_KLAYOUT_DRC",
-            "RUN_KLAYOUT_XOR",
-            "RUN_MAGIC_DRC",
-        ):
-            self.assertTrue(config[key], f"{key} must remain enabled")
-        self.assertEqual(
-            list(config["MACROS"][configure.SRAM]["instances"]),
-            ["brick.data_sram.u_macro"],
-        )
-        self.assertEqual(
-            config["PDN_MACRO_CONNECTIONS"],
-            [
-                "^brick[.]data_sram[.]u_macro$ VPWR VGND VDD! VSS!",
-                "^brick[.]data_sram[.]u_macro$ VPWR VGND VDDARRAY! VSS!",
-            ],
+    def edit_canonical(self, config: dict[str, Any]) -> None:
+        """Replace the copied canonical wrapper configuration."""
+        canonical = self.root / "tiny_tapeout/src/config.json"
+        canonical.write_text(json.dumps(config), encoding="utf-8")
+
+    def canonical(self) -> dict[str, Any]:
+        """Load the copied canonical wrapper configuration."""
+        canonical = self.root / "tiny_tapeout/src/config.json"
+        return cast(
+            "dict[str, Any]",
+            json.loads(canonical.read_text(encoding="utf-8")),
         )
 
-    def test_harness_cannot_disable_electrical_corner_checks(self) -> None:
-        """External defaults cannot hide electrical failures."""
+    def assert_hard_blocks_rejected(
+        self, masters: tuple[str, ...] = HARD_BLOCKS
+    ) -> None:
+        """Reject hardened blocks before writing any physical output."""
+        with self.assertRaisesRegex(
+            physical_config.PhysicalConfigError,
+            re.escape(
+                f"TT config.json has hardened blocks ({', '.join(masters)}); "
+                "the staged physical flow only supports the single-SRAM "
+                "soft-fence floorplan"
+            ),
+        ):
+            self.generate()
+        self.assertFalse(
+            (self.root / "target/physical-brick").exists(),
+            "a rejected wrapper must not leave physical output",
+        )
+
+    def test_hardened_tt_config_is_rejected(self) -> None:
+        """The hierarchical floorplan has no staged physical port."""
+        self.assertEqual(
+            sorted(self.canonical()["MACROS"]),
+            sorted((*HARD_BLOCKS, configure.SRAM)),
+        )
+        self.assert_hard_blocks_rejected()
+
+    def test_each_hardened_master_is_rejected(self) -> None:
+        """Any single block beside the SRAM is enough to reject."""
+        canonical = self.canonical()
+        for master in HARD_BLOCKS:
+            with self.subTest(master=master):
+                config = deepcopy(canonical)
+                config["MACROS"] = {
+                    name: view
+                    for name, view in canonical["MACROS"].items()
+                    if name in {configure.SRAM, master}
+                }
+                self.edit_canonical(config)
+                self.assert_hard_blocks_rejected((master,))
+
+    def test_harness_overrides_do_not_bypass_rejection(self) -> None:
+        """Harness defaults, even an empty MACROS, cannot bypass it."""
         for key in (
             "MAX_SLEW_VIOLATION_CORNERS",
             "MAX_CAP_VIOLATION_CORNERS",
         ):
             self.harness[key] = [""]
-        self.save_harness()
-        config = json.loads(self.generate().read_text(encoding="utf-8"))
-        for key in (
-            "MAX_SLEW_VIOLATION_CORNERS",
-            "MAX_CAP_VIOLATION_CORNERS",
-        ):
-            self.assertEqual(
-                config[key],
-                ["*"],
-                "harness defaults must not disable electrical corner checks",
-            )
+        self.tt_config.write_text(
+            json.dumps({**self.harness, "MACROS": {}}), encoding="utf-8"
+        )
+        self.assert_hard_blocks_rejected()
 
-    def test_row_reservation_is_explicit_opt_in(self) -> None:
-        """Carry the qualified policy without changing PDN or timing."""
+    def test_row_reservation_does_not_bypass_rejection(self) -> None:
+        """The ECO row reservation opt-in does not bypass it."""
         self.plan["physical_target"]["eco_row_reservation"] = 1
         self.save_plan()
-        path = self.generate()
-        physical_config.verify_inputs(path)
-        self.assertIn(
-            "{eco_row_reservation} 1", path.with_name("plan.tcl").read_text()
-        )
-        config = json.loads(path.read_text())
-        self.assertNotIn("PDN_CFG", config)
-        self.assertNotIn("PAD_CFG", config)
-        self.assertEqual(config["CLOCK_PERIOD"], 10.4)
-        self.assertEqual(config["PL_MAX_DISPLACEMENT_Y"], 100)
+        self.assert_hard_blocks_rejected()
 
-    def test_explicit_wrapper_strategy_is_preserved(self) -> None:
-        """Preserve mapping selected by the canonical wrapper."""
-        canonical = self.root / "tiny_tapeout/src/config.json"
-        config = json.loads(canonical.read_text(encoding="utf-8"))
+    def test_explicit_strategy_does_not_bypass_rejection(self) -> None:
+        """Canonical wrapper overrides do not hide hard blocks."""
+        config = self.canonical()
         config["SYNTH_STRATEGY"] = "DELAY 3"
-        canonical.write_text(json.dumps(config), encoding="utf-8")
-        result = json.loads(self.generate().read_text(encoding="utf-8"))
-        self.assertEqual(result["SYNTH_STRATEGY"], "DELAY 3")
+        self.edit_canonical(config)
+        self.assert_hard_blocks_rejected()
 
-    def test_template_changes_fail_input_verification(self) -> None:
-        """Pin geometry is an immutable physical input."""
-        path = self.generate()
-        self.template.write_text("changed\n", encoding="utf-8")
-        with self.assertRaisesRegex(
-            physical_config.PhysicalConfigError, "stale physical input"
-        ):
-            physical_config.verify_inputs(path)
+    def test_rejection_writes_no_tcl_or_manifest(self) -> None:
+        """No plan, hook or manifest exists for later verification."""
+        self.assert_hard_blocks_rejected()
+        self.assertEqual(
+            sorted(
+                path.name
+                for path in (self.root / "target").rglob("*")
+                if path.suffix in {".tcl", ".json"}
+                and path.name != self.tt_config.name
+            ),
+            [],
+        )
 
     def test_wrong_harness_rejected(self) -> None:
         """Reject other top modules or tile allocations."""
@@ -262,18 +278,3 @@ class WrapperPhysicalTests(PhysicalFixture):
             f"source {configure.tcl_atom(bench)}\n"
         )
         self.assertEqual(result, "", "electrical ownership checks must pass")
-
-    def test_wrapper_tcl_ownership(self) -> None:
-        """Run public inventory and ownership Tcl checks."""
-        path = self.generate()
-        bench = configure.HERE / "tb_tt_physical.tcl"
-        try:
-            tkinter = importlib.import_module("tkinter")
-        except ImportError as error:
-            self.skipTest(str(error))
-        interp = tkinter.Tcl()
-        result = interp.eval(
-            f"source {configure.tcl_atom(path.parent / 'plan.tcl')}\n"
-            f"source {configure.tcl_atom(bench)}\n"
-        )
-        self.assertEqual(result, "", "all Tcl ownership assertions must pass")
