@@ -35,6 +35,9 @@ VERILOG_SOURCES += $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_stdcell/verilog/$(PDK_CELL
 
 # this gets copied in by the GDS action workflow
 VERILOG_SOURCES += $(CURDIR)/gate_level_netlist.v
+# The netlist keeps the data SRAM as a hard macro instance, so it needs the PDK's model of it.
+PDK_SRAM_VERILOG = $(PDK_LIBS_REF)/$(PDK_CELL_PREFIX)_sram/verilog
+VERILOG_SOURCES += $(PDK_SRAM_VERILOG)/RM_IHPSG13_1P_64x16_c2.v $(PDK_SRAM_VERILOG)/RM_IHPSG13_1P_core_behavioral.v
 
 endif
 

@@ -77,13 +77,17 @@ their own, so that override does not reach them.
 
 The Rust tests run first in CI (`.github/workflows/test.yaml`), and this cocotb run second.
 
-To run gatelevel simulation, first harden your project and copy `../runs/wokwi/results/final/verilog/gl/{your_module_name}.v` to `gate_level_netlist.v`.
+To run gatelevel simulation, first harden your project and copy `tt_submission/tt_um_protocol_emulator.v` from the build to `gate_level_netlist.v`.
 
 Then run:
 
 ```sh
-make -B GATES=yes
+make -B GATES=yes PDK_ROOT=<pdk root>
 ```
+
+The netlist keeps the data SRAM as a hard macro, so the gate-level run also compiles the PDK models
+`RM_IHPSG13_1P_64x16_c2.v` and `RM_IHPSG13_1P_core_behavioral.v` from `$PDK_ROOT`. The prerequisite
+test is skipped at gate level.
 
 If you wish to save the waveform in VCD format instead of FST format, edit tb.v to use `$dumpfile("tb.vcd");` and then run:
 
