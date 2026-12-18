@@ -16,8 +16,8 @@ The pin and loader details below describe the checked-in Tiny Tapeout RTL wrappe
 physically signed-off device. It has **one real eFPGA and one eTPU**, with four-lane loader and
 status interfaces retained for compatibility. Lanes 1–3 are not extra fabrics. The optional SRAM
 host uses otherwise-unused internal lanes and the fourth arbiter slot, without changing the
-CPU, ISA, or nested topology. See [build limits](#build-and-verification-limits) before using the
-shuttle manifest.
+CPU, ISA, or nested topology. See "Build and verification limits" under How to test before using
+the shuttle manifest.
 
 The 24 wrapper pins are shared by a run mode and a load mode, chosen by `uio[0]` (load).
 
@@ -27,7 +27,7 @@ The 24 wrapper pins are shared by a run mode and a load mode, chosen by `uio[0]`
   eFPGA. The eFPGA therefore sees each input one clock after the CPU.
 - `uo[7:0]` shows the view chosen by `out_sel` (table below); after reset it is `pins_out`.
 - By default, `uio[7:2]` is `pc`, `uio[1]` is `trap`, `uio[0]` is an input.
-- With the optional host enabled, `uio[6:2]` becomes the [SRAM host port](#serial-sram-host-port);
+- With the optional host enabled, `uio[6:2]` becomes the SRAM host port (see "Serial SRAM host port");
   `uio[7]` still shows `pc[5]`. Neither `ui` nor `uo` is borrowed by host transfers.
 
 **Load mode** (`uio[0]` high): the CPU, eFPGA and eTPU are held in reset, and `ui[7:0]` carries a
