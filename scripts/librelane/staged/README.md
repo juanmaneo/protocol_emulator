@@ -246,9 +246,10 @@ Paired nibble, shared fetch, eFPGA, SRAM and eTPU ownership remains unchanged.
 Mapped wrapper glue (`_N_`) consumes shared capacity; mapped brick glue and the
 required live `brick/g_sram_host/host_memory` consume SRAM-region capacity.
 Unknown child hierarchies, excess hardware, wrong/missing macros and missing
-host logic still fail closed. The legacy PDN-time CPU fence is not combined
-with the staged fences. The generated default still uses the inherited PDK
-grid. The target-only lower-metal PDN experiment is not a production default.
+host logic still fail closed. The Tiny Tapeout wrapper's PDN-time eFPGA and
+eTPU fences are not combined with the staged fences. The generated default still
+uses the inherited PDK grid. The target-only lower-metal PDN experiment is not a
+production default.
 
 Every legalization snapshots all actual cell origins immediately before stock
 detailed placement and independently checks the resulting displacement against
@@ -406,7 +407,8 @@ RTL, not current host-enabled `tt_um_protocol_emulator`. y/z are earlier
 synthesis/linked-only audits of the host-enabled revision. The new wrapper
 integration above and fresh executions in [RESULTS.md](RESULTS.md) supersede
 only the explicitly measured stages, not any remaining timing, routing, signoff
-or precheck gate. The historical legacy CPU fence is not a staged-U result.
+or precheck gate. The Tiny Tapeout wrapper's edge fences are not a staged-U
+result.
 
 The production `br_brick` target is separate from the historical diagnostic
 copies below. `physical_config.py` uses one SRAM, four paired-nibble U fences,
@@ -544,14 +546,25 @@ target. Both SRAM supply hooks use the exact literal anchored pattern
 Timing, **500/100 µm original-input displacement**, capacity and power guards
 are unchanged; legacy density remains **85%**, clock **10.4 ns**.
 
-`pdn_regions.tcl` sources public `pdn_region_helpers.tcl`, validates the exact
-single hard macro and literal wrapper CPU prefix **`^brick[.]cpu[.]`** before
-sourcing the default grid, then creates the legacy CPU fence. Missing/extra/
-wrong-path/wrong-master/soft macros, missing CPU members, absent placement rows
-and region overflow fail closed. The **0.6** utilization, **2.0** aspect, site
-snapping and **95%** fit policy are retained. This is **not** full staged-U
-region/helper/capacity integration, which remains required before floorplan
-advancement.
+`pdn_regions.tcl` sources public `pdn_region_helpers.tcl` and validates the
+exact single hard macro and the literal wrapper prefixes
+**`^brick[.](fabric|efpga_memory)[.]`** and **`^brick[.]accelerator[.]`**. It
+then sources `pdn_sram.tcl`, which builds the template's single-layer grid
+(Metal4 straps, Metal1 rails, `PDN_MULTILAYER` false) and ties the SRAM's 56
+Metal4 supply fingers to the nearest same-net rails with pdngen's own via
+stack. Last, it fences the eFPGA to the plan's west rectangle and the eTPU to
+its east rectangle, site-snapped. The CPU is not fenced: CTS and resizer helpers
+lose group membership and cannot enter a fence. The fences steer global
+placement only: a Classic `OpenROAD.PadRing` step inserted after
+`OpenROAD.GlobalPlacement` runs `PAD_CFG` = `pe_drop_regions.tcl`, which
+destroys both regions before detailed placement. Kept through legalization,
+the eTPU fence pushed about 300 hold buffers outside its west edge and global
+routing overflowed Metal3 there. The wrapper has no pads, so the step does
+nothing else. Missing/extra/wrong-path/
+wrong-master/soft macros, missing members, absent placement rows, a region
+outside the core or above **85%** full, a multilayer configuration and a moved
+SRAM fail closed. This is **not** full staged-U region/helper/capacity
+integration.
 
 The current wrapper enables `.SRAM_HOST(1'b1)`, adding a client, not a macro.
 **This host-enabled RTL is a new revision not qualified by accepted m CTS or

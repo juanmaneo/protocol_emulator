@@ -85,11 +85,31 @@ BOOLEAN_GUARDS = {
     "RUN_LINTER": True,
     "LINTER_INCLUDE_PDK_MODELS": True,
     "PDN_CORE_RING": False,
-    "PDN_MULTILAYER": True,
+    "PDN_MULTILAYER": False,
+    "RUN_POST_GRT_RESIZER_TIMING": True,
     "GRT_ALLOW_CONGESTION": True,
     "DESIGN_REPAIR_BUFFER_OUTPUT_PORTS": False,
     "MAGIC_DEF_LABELS": False,
     "MAGIC_WRITE_LEF_PINONLY": True,
+}
+# Keep signal routes off the abstract SRAM view's edges for Magic.
+ROUTING_OBSTRUCTIONS = [
+    "Metal2 59.78 79.94 60.48 145.7",
+    "Metal3 59.78 79.94 60.48 145.7",
+    "Metal2 297.28 79.94 297.98 145.7",
+    "Metal3 297.28 79.94 297.98 145.7",
+    "Metal2 59.78 145.0 297.98 145.7",
+    "Metal3 59.78 145.0 297.98 145.7",
+    "Metal3 59.78 79.94 297.98 80.64",
+    "Metal2 59.78 68.5 297.98 71.2",
+]
+MAGIC_MAGLEF = "dir::RM_IHPSG13_1P_64x16_c2.mag"
+LAYERS_RC = {
+    "*": {
+        "Metal2": {"res": 0.000517, "cap": 0.00017},
+        "Metal3": {"res": 0.000516, "cap": 0.000164},
+        "Metal4": {"res": 0.000514, "cap": 0.000165},
+    }
 }
 Config = dict[str, Any]
 
@@ -331,6 +351,22 @@ def check_views(config: Config) -> None:
     assert config["PDN_CFG"] == "dir::pdn_regions.tcl", (
         "PDN_CFG must retain the wrapper's grid hook"
     )
+    hook = without_tcl_comments(pdn.read_text(encoding="utf-8"))
+    assert "pdn_sram.tcl" in hook and "pdn_cfg.tcl" not in hook, (
+        "PDN_CFG must build the grid with pdn_sram.tcl, "
+        "not the stock pdn_cfg.tcl"
+    )
+    assert (SOURCE / "pdn_sram.tcl").is_file(), "PDN_CFG: missing pdn_sram.tcl"
+    maglefs = config.get("MAGIC_DRC_MAGLEFS")
+    assert maglefs == [MAGIC_MAGLEF], (
+        f"MAGIC_DRC_MAGLEFS must remain [{MAGIC_MAGLEF!r}]"
+    )
+    maglef = SOURCE / portable_path(maglefs[0], "dir::", "MAGIC_DRC_MAGLEFS")
+    assert maglef.is_file(), f"MAGIC_DRC_MAGLEFS: missing asset {maglef}"
+
+
+def without_tcl_comments(text: str) -> str:
+    return re.sub(r"(?m)^\s*#[^\n]*", "", text)
 
 
 def check_supply_connections(config: Config) -> None:
@@ -368,34 +404,30 @@ def check_supply_connections(config: Config) -> None:
 
 
 def check_pdn_grid(config: Config) -> None:
-    assert config.get("PDN_MULTILAYER") == 1, (
-        "PDN_MULTILAYER must be enabled for SRAM supplies"
+    # pdn_sram.tcl builds the template's Metal4/Metal1 grid; it reads no
+    # horizontal strap settings, so stale ones would only mislead.
+    assert config.get("PDN_MULTILAYER") is False, (
+        "PDN_MULTILAYER must remain the template's single-layer grid"
     )
-    pitch = number(config.get("PDN_HPITCH"), "PDN_HPITCH")
-    width = number(config.get("PDN_HWIDTH"), "PDN_HWIDTH")
-    offset = number(config.get("PDN_HOFFSET"), "PDN_HOFFSET")
+    for key in ("PDN_HPITCH", "PDN_HWIDTH", "PDN_HOFFSET"):
+        assert key not in config, f"{key} is unused by the single-layer grid"
     assert config.get("ERROR_ON_PDN_VIOLATIONS") is True, (
         "ERROR_ON_PDN_VIOLATIONS must remain enabled"
     )
-    # A density guard is not proof of supply-band landing/connectivity.
-    assert 0 < pitch <= MACRO_SIZE[1] / 2, (
-        f"PDN_HPITCH {pitch} is too sparse for the {MACRO_SIZE[1]} um SRAM; "
-        "require two or more horizontal pitches per macro height"
-    )
-    assert 0 < width < pitch, (
-        "PDN_HWIDTH must be positive and below PDN_HPITCH"
-    )
-    assert 0 <= offset < pitch, "PDN_HOFFSET must lie within one PDN_HPITCH"
-    for key, expected in (
-        ("PDN_HPITCH", physical_config.PDN_HPITCH_UM),
-        ("PDN_HOFFSET", 10),
-        ("PDN_HWIDTH", 2),
-        ("PDN_VPITCH", 50),
-        ("PDN_VWIDTH", 2.1),
-    ):
+    for key, expected in (("PDN_VPITCH", 50), ("PDN_VWIDTH", 2.1)):
         assert number(config.get(key), key) == expected, (
-            f"{key} must retain the staged-compatible grid value {expected}"
+            f"{key} must retain the template grid value {expected}"
         )
+
+
+def check_routing(config: Config) -> None:
+    assert config.get("ROUTING_OBSTRUCTIONS") == ROUTING_OBSTRUCTIONS, (
+        "ROUTING_OBSTRUCTIONS must keep the SRAM edge keep-outs"
+    )
+
+    assert config.get("LAYERS_RC") == LAYERS_RC, (
+        "LAYERS_RC must remain the values fitted to extracted parasitics"
+    )
 
 
 def check_capacity(config: Config) -> None:
@@ -409,7 +441,9 @@ ANTENNA_REROUTE_META = {
     "version": 1,
     "flow": "Classic",
     "substituting_steps": {
-        "+OpenROAD.RepairAntennas": "OpenROAD.GlobalRouting"
+        "+OpenROAD.RepairAntennas": "OpenROAD.GlobalRouting",
+        "+OpenROAD.ResizerTimingPostGRT": "OpenROAD.GlobalRouting",
+        "+OpenROAD.GlobalPlacement": "OpenROAD.PadRing",
     },
 }
 
@@ -431,7 +465,12 @@ def check_config(config: Config) -> None:
         "post-GRT design repair must remain enabled"
     )
     assert config.get("meta") == ANTENNA_REROUTE_META, (
-        "a full global route must follow antenna repair"
+        "a full global route must follow antenna repair "
+        "and post-GRT timing repair, and the fences must be dropped "
+        "after global placement"
+    )
+    assert config.get("PAD_CFG") == "dir::pe_drop_regions.tcl", (
+        "PAD_CFG must drop the block fences after global placement"
     )
     check_capacity(config)
     check_geometry(config)
@@ -439,10 +478,14 @@ def check_config(config: Config) -> None:
     check_views(config)
     check_supply_connections(config)
     check_pdn_grid(config)
+    check_routing(config)
     for key, boolean in BOOLEAN_GUARDS.items():
         assert config.get(key) is boolean, (
             f"{key} must remain JSON boolean {boolean}"
         )
+    assert (SOURCE / "pe_drop_regions.tcl").is_file(), (
+        "PAD_CFG: missing pe_drop_regions.tcl"
+    )
 
 
 class ConfigTestCase(unittest.TestCase):
@@ -586,14 +629,38 @@ class WrapperRegionTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"PASS {case}", result.stdout)
 
-    def test_literal_dotted_wrapper_cpu_selector(self) -> None:
+    def test_literal_dotted_wrapper_edge_selectors(self) -> None:
         self.region_case("members")
 
-    def test_cpu_fence_preserves_members_and_geometry_policy(self) -> None:
+    def test_edge_fences_preserve_members_and_geometry_policy(self) -> None:
         self.region_case("create")
 
-    def test_pdn_entrypoint_keeps_default_grid_and_cpu_fence(self) -> None:
+    def test_pdn_entrypoint_keeps_default_grid_and_edge_fences(self) -> None:
         self.region_case("entrypoint")
+
+    def test_edge_fences_match_staged_plan(self) -> None:
+        helper = (SOURCE / "pdn_region_helpers.tcl").read_text(
+            encoding="utf-8"
+        )
+        found = re.search(r"variable rects \[dict create ([^\]]*)\]", helper)
+        self.assertIsNotNone(
+            found, "pdn_region_helpers.tcl must declare rects"
+        )
+        assert found is not None
+        rects = {
+            name: [int(value) for value in rect.split()]
+            for name, rect in re.findall(r"(\w+) \{([^}]*)\}", found.group(1))
+        }
+        plan = json.loads(
+            (ROOT / "scripts/librelane/staged/plan.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        regions = plan["physical_target"]["regions"]
+        self.assertEqual(
+            rects,
+            {name: regions[name]["rect"] for name in ("efpga", "etpu")},
+        )
 
     def test_macro_inventory_fails_closed(self) -> None:
         for case in (
@@ -607,17 +674,57 @@ class WrapperRegionTests(unittest.TestCase):
             with self.subTest(case=case):
                 self.region_case(case)
 
-    def test_missing_cpu_is_not_a_silent_fence_omission(self) -> None:
-        self.region_case("missing-cpu")
+    def test_missing_block_is_not_a_silent_fence_omission(self) -> None:
+        for case in ("missing-efpga", "missing-etpu"):
+            with self.subTest(case=case):
+                self.region_case(case)
 
-    def test_missing_cpu_stops_before_default_grid(self) -> None:
-        self.region_case("entrypoint-missing-cpu")
+    def test_missing_block_stops_before_default_grid(self) -> None:
+        self.region_case("entrypoint-missing-etpu")
 
     def test_no_rows_stops_before_fence_creation(self) -> None:
         self.region_case("no-rows")
 
-    def test_region_overflow_stops_instead_of_omitting_fence(self) -> None:
-        self.region_case("too-large")
+    def test_full_region_stops_instead_of_omitting_fence(self) -> None:
+        self.region_case("too-full")
+
+    def test_region_outside_core_stops_before_any_fence(self) -> None:
+        self.region_case("outside-core")
+
+
+class PdnSramScriptTests(unittest.TestCase):
+    def grid_case(self, case: str) -> None:
+        tclsh = shutil.which("tclsh")
+        self.assertIsNotNone(tclsh, "Tcl is required for grid script tests")
+        assert tclsh is not None
+        # The fixture validates its closed case list; argv only.
+        result = subprocess.run(  # ruff: ignore[subprocess-without-shell-equals-true] -- fixed fixture argv
+            [
+                tclsh,
+                str(ROOT / "scripts/librelane/staged/tb_tt_pdn_sram.tcl"),
+                str(SOURCE / "pdn_sram.tcl"),
+                case,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn(f"PASS {case}", result.stdout)
+
+    def test_template_grid_and_sram_reservations(self) -> None:
+        self.grid_case("grid")
+
+    def test_wrong_grid_configuration_stops_before_any_grid(self) -> None:
+        for case in ("multilayer", "layers"):
+            with self.subTest(case=case):
+                self.grid_case(case)
+
+    def test_moved_sram_or_existing_obstruction_stops(self) -> None:
+        for case in ("moved-sram", "obstructed"):
+            with self.subTest(case=case):
+                self.grid_case(case)
 
 
 class PlacementConfigTests(ConfigTestCase):
@@ -977,13 +1084,7 @@ class PdnConfigTests(ConfigTestCase):
                 self.reject(config, "ERROR_ON_PDN_VIOLATIONS")
 
     def test_characterized_grid_cannot_be_retuned_silently(self) -> None:
-        for key, value in (
-            ("PDN_HPITCH", 24),
-            ("PDN_HOFFSET", 12),
-            ("PDN_HWIDTH", 2.4),
-            ("PDN_VPITCH", 60),
-            ("PDN_VWIDTH", 2.2),
-        ):
+        for key, value in (("PDN_VPITCH", 60), ("PDN_VWIDTH", 2.2)):
             with self.subTest(key=key):
                 config = deepcopy(self.config)
                 config[key] = value
@@ -997,33 +1098,66 @@ class PdnConfigTests(ConfigTestCase):
         self.config["PDN_MACRO_CONNECTIONS"] = [".* VPWR VGND VDD!"]
         self.reject(self.config, "expected regex and four net/pin names")
 
-    def test_disabled_multilayer_grid_is_rejected(self) -> None:
-        for value in (None, 0):
+    def test_multilayer_grid_is_rejected(self) -> None:
+        for value in (None, True, 1):
             with self.subTest(value=value):
                 config = deepcopy(self.config)
                 config["PDN_MULTILAYER"] = value
-                self.reject(config, "PDN_MULTILAYER must be enabled")
+                self.reject(config, "PDN_MULTILAYER must remain")
 
-    def test_missing_grid_settings_are_rejected(self) -> None:
-        for key in ("PDN_HPITCH", "PDN_HWIDTH", "PDN_HOFFSET"):
+    def test_stale_horizontal_grid_settings_are_rejected(self) -> None:
+        for key, value in (
+            ("PDN_HPITCH", 20),
+            ("PDN_HWIDTH", 2),
+            ("PDN_HOFFSET", 10),
+        ):
             with self.subTest(key=key):
                 config = deepcopy(self.config)
-                del config[key]
-                self.reject(config, f"{key} must be a finite number")
+                config[key] = value
+                self.reject(config, f"{key} is unused")
 
-    def test_sparse_or_invalid_grid_is_rejected(self) -> None:
-        for key, value in (
-            ("PDN_HPITCH", 75),
-            ("PDN_HPITCH", 0),
-            ("PDN_HWIDTH", 0),
-            ("PDN_HWIDTH", self.config["PDN_HPITCH"]),
-            ("PDN_HOFFSET", -1),
-            ("PDN_HOFFSET", self.config["PDN_HPITCH"]),
+    def test_stock_grid_hook_is_rejected(self) -> None:
+        read_text = Path.read_text
+        stock = (
+            "source $::env(SCRIPTS_DIR)/openroad/common/pdn_cfg.tcl\n"
+            "pe_regions::create\n"
+        )
+
+        def hook_text(path: Path, *, encoding: str) -> str:
+            if path.name == "pdn_regions.tcl":
+                return stock
+            return read_text(path, encoding=encoding)
+
+        with patch.object(Path, "read_text", hook_text):
+            self.reject(self.config, "pdn_sram.tcl, not the stock")
+
+    def test_sram_magic_view_is_required(self) -> None:
+        for value in (
+            None,
+            [],
+            ["dir::other.mag"],
+            [MAGIC_MAGLEF, MAGIC_MAGLEF],
+        ):
+            with self.subTest(value=value):
+                config = deepcopy(self.config)
+                config["MAGIC_DRC_MAGLEFS"] = value
+                self.reject(config, "MAGIC_DRC_MAGLEFS must remain")
+
+    def test_sram_edge_keepouts_and_wire_rc_are_preserved(self) -> None:
+        for key, value, message in (
+            ("ROUTING_OBSTRUCTIONS", None, "ROUTING_OBSTRUCTIONS"),
+            (
+                "ROUTING_OBSTRUCTIONS",
+                ROUTING_OBSTRUCTIONS[:-1],
+                "ROUTING_OBSTRUCTIONS",
+            ),
+            ("LAYERS_RC", None, "LAYERS_RC"),
+            ("LAYERS_RC", {"*": {}}, "LAYERS_RC"),
         ):
             with self.subTest(key=key, value=value):
                 config = deepcopy(self.config)
                 config[key] = value
-                self.reject(config, key)
+                self.reject(config, message)
 
 
 class ProductionContractTests(ConfigTestCase):
@@ -1064,6 +1198,31 @@ class ProductionContractTests(ConfigTestCase):
                 {"version": 1, "flow": "Classic"},
                 "full global route must follow antenna repair",
             ),
+            (
+                "meta",
+                {
+                    "version": 1,
+                    "flow": "Classic",
+                    "substituting_steps": {
+                        "+OpenROAD.RepairAntennas": "OpenROAD.GlobalRouting"
+                    },
+                },
+                "post-GRT timing repair",
+            ),
+            (
+                "meta",
+                {
+                    **ANTENNA_REROUTE_META,
+                    "substituting_steps": {
+                        "+OpenROAD.RepairAntennas": "OpenROAD.GlobalRouting",
+                        "+OpenROAD.ResizerTimingPostGRT": (
+                            "OpenROAD.GlobalRouting"
+                        ),
+                    },
+                },
+                "fences must be dropped after global placement",
+            ),
+            ("PAD_CFG", None, "PAD_CFG must drop the block fences"),
         ):
             with self.subTest(key=key):
                 config = deepcopy(self.config)
@@ -1100,9 +1259,6 @@ class ProductionContractTests(ConfigTestCase):
                     list[str], target.plan["pdn_macro_connections"]
                 )
             ],
-        )
-        self.assertEqual(
-            self.config["PDN_HPITCH"], target.plan["pdn_hpitch_um"]
         )
 
     def test_macro_views_match_staged_public_configuration(self) -> None:

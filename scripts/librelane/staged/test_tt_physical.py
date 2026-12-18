@@ -28,7 +28,11 @@ class WrapperPhysicalTests(PhysicalFixture):
         wrapper.parent.mkdir()
         wrapper.write_text("fixture\n", encoding="utf-8")
         (source / wrapper.name).symlink_to(wrapper)
-        for name in ("config.json", f"{configure.SRAM}.v"):
+        for name in (
+            "config.json",
+            f"{configure.SRAM}.v",
+            f"{configure.SRAM}.mag",
+        ):
             shutil.copyfile(
                 configure.ROOT / "tiny_tapeout/src" / name, source / name
             )
@@ -76,6 +80,7 @@ class WrapperPhysicalTests(PhysicalFixture):
         self.assertEqual(config["RT_MAX_LAYER"], "Metal4")
         self.assertEqual(config["SYNTH_PARAMETERS"], [])
         self.assertNotIn("PDN_CFG", config)
+        self.assertNotIn("PAD_CFG", config)
         self.assertNotIn("SYNTH_STRATEGY", config)
         self.assertEqual(config["DIE_AREA"], [0, 0, 1724.16, 710.64])
         self.assertEqual(config["CLOCK_PERIOD"], 10.4)
@@ -132,6 +137,7 @@ class WrapperPhysicalTests(PhysicalFixture):
         )
         config = json.loads(path.read_text())
         self.assertNotIn("PDN_CFG", config)
+        self.assertNotIn("PAD_CFG", config)
         self.assertEqual(config["CLOCK_PERIOD"], 10.4)
         self.assertEqual(config["PL_MAX_DISPLACEMENT_Y"], 100)
 

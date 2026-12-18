@@ -1,14 +1,23 @@
 # SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 # SPDX-License-Identifier: Apache-2.0
 # Public inventory/region procedures shared by PDN_CFG and pre-floorplan audit.
-# This is only the legacy CPU fence, not the staged U/repair/capacity flow.
+# The eFPGA is fenced to the west and the eTPU to the east, at the staged plan's
+# rectangles. The CPU is not fenced: CTS and resizer helpers lose group
+# membership and cannot enter a fence, so a CPU fence packed them in a
+# congested ring at its edge, which detailed routing could not clear.
+# For the same reason pe_drop_regions.tcl removes both fences after global
+# placement, so the fences only steer global placement.
 namespace eval pe_regions {
-    variable utilization 0.6
-    variable aspect 2.0
+    variable limit 0.85
+    variable rects [dict create efpga {30 390 400 670} etpu {1310 40 1694 670}]
+    variable patterns [dict create \
+        efpga {^brick[.](fabric|efpga_memory)[.]} \
+        etpu {^brick[.]accelerator[.]}]
 
     # Deferred flatten retains literal dotted hierarchy, including brick.
-    # Fail closed if the macro or CPU selector stops matching the real netlist.
+    # Fail closed if the macro or a block selector stops matching the real netlist.
     proc members {} {
+        variable patterns
         set block [ord::get_db_block]
         set dbu [[$block getTech] getDbUnitsPerMicron]
         set insts [dict create]
@@ -25,15 +34,20 @@ namespace eval pe_regions {
                 incr macros
                 continue
             }
-            if {![regexp {^brick[.]cpu[.]} $name]} { continue }
-            set group cpu
+            set group ""
+            dict for {key pattern} $patterns {
+                if {[regexp $pattern $name]} { set group $key }
+            }
+            if {$group eq ""} { continue }
             dict lappend insts $group $inst
             set a [expr {double([$master getWidth]) * [$master getHeight] / $dbu / $dbu}]
             if {[dict exists $area $group]} { set a [expr {$a + [dict get $area $group]}] }
             dict set area $group $a
         }
         if {$macros != 1} { error "pe_regions: expected exactly one brick.data_sram.u_macro, found $macros" }
-        if {![dict exists $insts cpu]} { error "pe_regions: no dotted brick.cpu. instances" }
+        dict for {key pattern} $patterns {
+            if {![dict exists $insts $key]} { error "pe_regions: no $key instances match $pattern" }
+        }
         return [list $insts $area]
     }
 
@@ -56,23 +70,28 @@ namespace eval pe_regions {
     }
 
     proc create {} {
-        variable utilization; variable aspect
+        variable limit; variable rects
         lassign [members] insts area
         set block [ord::get_db_block]
         if {[llength [$block getRows]] == 0} { error "pe_regions: no placement rows" }
         set dbu [[$block getTech] getDbUnitsPerMicron]
         set core [$block getCoreArea]
-        set cx [expr {([$core xMin] + [$core xMax]) / 2.0 / $dbu}]
-        set cy [expr {([$core yMin] + [$core yMax]) / 2.0 / $dbu}]
-        set core_w [expr {double([$core dx]) / $dbu}]
-        set core_h [expr {double([$core dy]) / $dbu}]
-        set a [expr {[dict get $area cpu] / $utilization}]
-        set w [expr {sqrt($a * $aspect)}]
-        set h [expr {$a / $w}]
-        if {$w > $core_w * 0.95 || $h > $core_h * 0.95} {
-            error "pe_regions: CPU region of $w x $h um does not fit the core"
+        set core_box [lmap v [list [$core xMin] [$core yMin] [$core xMax] [$core yMax]] {
+            expr {double($v) / $dbu}
+        }]
+        lassign $core_box cx0 cy0 cx1 cy1
+        # Check every region before creating any, so a failure leaves no partial fence.
+        dict for {name rect} $rects {
+            lassign $rect x0 y0 x1 y1
+            if {$x0 < $cx0 || $y0 < $cy0 || $x1 > $cx1 || $y1 > $cy1} {
+                error "pe_regions: $name region $rect is outside the core $core_box"
+            }
+            set used [expr {[dict get $area $name] / (($x1 - $x0) * ($y1 - $y0))}]
+            if {$used > $limit} {
+                error [format "pe_regions: %s region is %.1f%% full, above %.0f%%" \
+                    $name [expr {$used * 100}] [expr {$limit * 100}]]
+            }
         }
-        fence $insts cpu [expr {$cx - $w / 2.0}] [expr {$cy - $h / 2.0}] \
-            [expr {$cx + $w / 2.0}] [expr {$cy + $h / 2.0}]
+        dict for {name rect} $rects { fence $insts $name {*}$rect }
     }
 }

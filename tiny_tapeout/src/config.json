@@ -37,8 +37,9 @@
   "CLOCK_PORT": "clk",
 
   "//": "Optimize hierarchically, then flatten with the supported LibreLane deferred_flatten mode.",
-  "//": "Flattened instance names retain dotted block prefixes. pdn_regions.tcl selects brick.cpu.",
-  "//": "This legacy CPU fence is not the complete staged U/capacity/ownership flow.",
+  "//": "Flattened instance names retain dotted block prefixes. pdn_regions.tcl fences brick.fabric",
+  "//": "and brick.efpga_memory to the west and brick.accelerator to the east; the CPU is not fenced.",
+  "//": "pdn_sram.tcl builds the template's single-layer grid and ties the SRAM to it.",
   "SYNTH_HIERARCHY_MODE": "deferred_flatten",
   "ERROR_ON_UNMAPPED_CELLS": true,
   "ERROR_ON_SYNTH_CHECKS": true,
@@ -71,6 +72,20 @@
     "^brick[.]data_sram[.]u_macro$ VPWR VGND VDD! VSS!",
     "^brick[.]data_sram[.]u_macro$ VPWR VGND VDDARRAY! VSS!"
   ],
+  "//": "Magic checks the SRAM against this abstract view, which keeps its pins and blocks its",
+  "//": "interior. Signal routes stay 0.7 um off the macro sides on Metal2 and Metal3, and Metal2",
+  "//": "stays out of the strip below the bottom pins, so the abstract's edges see legal spacing.",
+  "MAGIC_DRC_MAGLEFS": ["dir::RM_IHPSG13_1P_64x16_c2.mag"],
+  "ROUTING_OBSTRUCTIONS": [
+    "Metal2 59.78 79.94 60.48 145.7",
+    "Metal3 59.78 79.94 60.48 145.7",
+    "Metal2 297.28 79.94 297.98 145.7",
+    "Metal3 297.28 79.94 297.98 145.7",
+    "Metal2 59.78 145.0 297.98 145.7",
+    "Metal3 59.78 145.0 297.98 145.7",
+    "Metal3 59.78 79.94 297.98 80.64",
+    "Metal2 59.78 68.5 297.98 71.2"
+  ],
 
   "//": "Repair fanout to the std-cell liberty limit of 8 that signoff checks (the default target is",
   "//": "10), and repair again after global routing, because timing repair after CTS removes buffers.",
@@ -87,10 +102,28 @@
   "//": "incrementally, which leaves stale guides (DRT-0218). A full global route after it gives",
   "//": "detailed routing connected guides; the DRT antenna repair handles the rest.",
   "GRT_ANTENNA_REPAIR_DIODE_ONLY": true,
+
+  "//": "Wire RC for estimation only, fitted to the extracted parasitics of a routed run so the",
+  "//": "resizer sees the wire delay that signoff measures. Signoff STA uses extraction, not these.",
+  "LAYERS_RC": {
+    "*": {
+      "Metal2": {"res": 0.000517, "cap": 0.00017},
+      "Metal3": {"res": 0.000516, "cap": 0.000164},
+      "Metal4": {"res": 0.000514, "cap": 0.000165}
+    }
+  },
+  "//": "Repair timing again on the global-route parasitics, then global-route the result.",
+  "RUN_POST_GRT_RESIZER_TIMING": true,
+  "//": "The wrapper has no pads: the PadRing step after global placement only runs PAD_CFG, which drops the block fences before legalization and CTS.",
+  "PAD_CFG": "dir::pe_drop_regions.tcl",
   "meta": {
     "version": 1,
     "flow": "Classic",
-    "substituting_steps": {"+OpenROAD.RepairAntennas": "OpenROAD.GlobalRouting"}
+    "substituting_steps": {
+      "+OpenROAD.RepairAntennas": "OpenROAD.GlobalRouting",
+      "+OpenROAD.ResizerTimingPostGRT": "OpenROAD.GlobalRouting",
+      "+OpenROAD.GlobalPlacement": "OpenROAD.PadRing"
+    }
   },
 
   "//": "Configuration docs: https://librelane.readthedocs.io/en/latest/reference/configuration.html",
@@ -123,16 +156,12 @@
 
   "PDN_VPITCH": 50.0,
   "PDN_VWIDTH": 2.1,
-  "//": "Dense horizontal straps give both SRAM supply bands a landing. Check the resulting grid.",
-  "PDN_HPITCH": 20.0,
-  "PDN_HOFFSET": 10.0,
-  "PDN_HWIDTH": 2.0,
 
   "//": "Clock",
   "RUN_CTS": true,
 
-  "//": "SRAM supplies need the multilayer grid. A core power ring is independently disabled.",
-  "PDN_MULTILAYER": true,
+  "//": "Don't generate power rings",
+  "PDN_MULTILAYER": false,
   "PDN_CORE_RING": false,
 
   "//": "MAGIC_DEF_LABELS may cause issues with LVS",
