@@ -36,7 +36,7 @@ project:
     - "tt_um_protocol_emulator.sv"
 
 # The pinout of the project. Leave unused pins blank. Do not delete or add any pins.
-# ui_in is shared: while running it is CPU pins_in and the single eFPGA's ext_in, and while
+# ui_in is shared: while running it is CPU pins_in and the single eFPGA's registered ext_in, and while
 # loading it is the command byte stream. uo_out shows the selected view (pins_out after reset).
 # Header 30 enables the SRAM host on uio[6:2]; 31 disables it. Host mode never borrows ui/uo.
 # QDF labels apply to the QDF firmware with output view 0; see docs/info.md for safe pin turnaround.

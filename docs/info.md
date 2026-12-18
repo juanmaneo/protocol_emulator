@@ -23,7 +23,8 @@ The 24 wrapper pins are shared by a run mode and a load mode, chosen by `uio[0]`
 
 **Run mode** (`uio[0]` low):
 
-- `ui[7:0]` is `pins_in` of the CPU, and also `ext_in` of the single eFPGA.
+- `ui[7:0]` is `pins_in` of the CPU, and also, through one register, `ext_in` of the single
+  eFPGA. The eFPGA therefore sees each input one clock after the CPU.
 - `uo[7:0]` shows the view chosen by `out_sel` (table below); after reset it is `pins_out`.
 - By default, `uio[7:2]` is `pc`, `uio[1]` is `trap`, `uio[0]` is an input.
 - With the optional host enabled, `uio[6:2]` becomes the [SRAM host port](#serial-sram-host-port);
@@ -197,7 +198,7 @@ Reset drives the QDF output bus to zero, not CS-high; arm capture after firmware
 Example eFPGA configuration, lane 0 with `ext_out[j] = ext_in[j]`: vector bits `132 + 4j` to
 `135 + 4j` hold `j + 1`, all other bits are 0. Send `10`, then the 22 bytes
 `00 08 76 54 32 10` followed by 16 bytes `00`, then `21` to show it on `uo`; after the load, `uo`
-follows `ui`. Legacy lanes 1–3 and output views 2–4 do not mirror inputs.
+follows `ui` one clock later. Legacy lanes 1–3 and output views 2–4 do not mirror inputs.
 
 The bench `tiny_tapeout/test/tb_tt_um_protocol_emulator.sv` runs a program and prints
 `<cycle> <pc> <pins_out>` (`+HEX=`, `+CYCLES=`, `+PINS=`), or checks the eFPGA, output-select and

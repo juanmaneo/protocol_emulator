@@ -149,8 +149,12 @@ module tb_tt_um_protocol_emulator;
     tick();
     check(uo_out == route_value(straight, 8'h01),
           $sformatf("eFPGA output %h for 01, want %h", uo_out, route_value(straight, 8'h01)));
+    // The eFPGA sees ui_in through one register, so a new input shows on the next clock.
     ui_in = 8'h35;
     #1;
+    check(uo_out == route_value(straight, 8'h01),
+          $sformatf("eFPGA output %h before the clock, want %h", uo_out, route_value(straight, 8'h01)));
+    tick();
     check(uo_out == route_value(straight, 8'h35),
           $sformatf("eFPGA output %h for 35, want %h", uo_out, route_value(straight, 8'h35)));
 

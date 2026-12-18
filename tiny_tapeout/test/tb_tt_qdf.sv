@@ -683,12 +683,14 @@ module tb_tt_qdf;
     for (int trial = 0; trial < 32; trial++) begin
       host_word = {1'b1, 6'd60, (16'hc300 | 16'(trial))};
       fabric_word = {1'b1, 6'd56, (16'h9a00 | 16'(trial))};
+      // The eFPGA sees ui_in one clock late, so each fabric bit leads its host bit by a clock
+      // and both go strobes land on the same edge.
+      ui_in = {4'd0, 1'b0, 1'b0, 1'b1, fabric_word[22]};
       host_start();
       for (int i = 22; i >= 0; i--) begin
-        ui_in = {4'd0, (i == 0), (i == 0), 1'b1, fabric_word[i]};
+        ui_in = (i == 0) ? 8'd0 : {4'd0, (i == 1), (i == 1), 1'b1, fabric_word[i-1]};
         host_bit(host_word[i]);
       end
-      ui_in = 0;
       uio_in[3] = 0;
       host_finish(response);
       check(response === (16'hc300 | 16'(trial)), "host response mixed with another client");

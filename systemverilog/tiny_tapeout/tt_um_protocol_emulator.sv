@@ -5,8 +5,8 @@
 // behind a byte-wide command loader. The protocol is in docs/info.md, and the pinout
 // is in tiny_tapeout/info.yaml.
 //
-// Run mode (uio_in[0] low): ui_in is pins_in and the eFPGA's external input bus; uo_out is the
-// output selected by out_sel (pins_out after reset). With the host disabled, uio_out[7:1] =
+// Run mode (uio_in[0] low): ui_in is pins_in and, one clock later, the eFPGA's external input bus;
+// uo_out is the output selected by out_sel (pins_out after reset). With the host disabled, uio_out[7:1] =
 // {pc, trap}; host mode replaces pc[4:0] debug pins as described below.
 //
 // Load mode (uio_in[0] high): CPU/eFPGA/eTPU are held in reset, so ui_in is not read as pins_in,
@@ -160,9 +160,19 @@ module tt_um_protocol_emulator (
     end
   end
 
-  // Lane 0 retains the original external input bus; lane 1 is an internal serial sideband,
+  // ui_in is registered before the eFPGA. Unregistered, its input delay plus the fabric's mux
+  // levels plus the output delay of uo_out (or the route to the eTPU start capture) misses
+  // 10.4 ns at the slow corner. The CPU keeps the direct pins_in, so its traces do not change.
+  logic [7:0] ext_in_q;
+
+  always_ff @(posedge clk) begin
+    if (!rst_n) ext_in_q <= 8'd0;
+    else ext_in_q <= ui_in;
+  end
+
+  // Lane 0 is the registered external input bus; lane 1 is an internal serial sideband,
   // not a second eFPGA. The independent reset keeps only the SRAM path alive during load.
-  assign brick_ext_in = {16'd0, 4'd0, host_select, host_go, host_shift, uio_in[4], ui_in};
+  assign brick_ext_in = {16'd0, 4'd0, host_select, host_go, host_shift, uio_in[4], ext_in_q};
 
   wire unused_cascade_ready_0;
   wire unused_cascade_trap_pending_0;
