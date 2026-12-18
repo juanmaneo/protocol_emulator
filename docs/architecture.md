@@ -39,6 +39,10 @@ inside it. The RTL is `systemverilog/rtl/pe_nibble.sv`, and `pe_alu_slice.sv` is
 Control stays in one place. The decoder, program counter, pipeline latches, DLY and instruction memory
 are shared by every nibble of the CPU, and each nibble receives the same selects.
 
+All eight nibbles of the 32-bit CPU are the same module with the same parameters. The upper nibbles
+receive a zero-extended `IN` or `LDI` value, and only the OUT bits of nibbles 0 and 1 are read, so
+one hardened nibble can be placed eight times.
+
 ## Tiny CPU
 
 Two nibbles form a tiny CPU with an 8-bit datapath. Used alone, it has one decoder, program counter,

@@ -19,7 +19,8 @@
 //   shr_in_*, shr_out_*     SHR moves bits down: shr_out_* is bit 0, and the nibble below takes it as
 //                           its shr_in_*.
 // HAS_IMM says whether this nibble takes its bits of the IN or LDI value, and HAS_OPC whether it
-// drives its bits of the OUT register. Both apply to the low byte of a CPU only.
+// drives its bits of the OUT register. protocol_emulator keeps both set on every nibble, so one hard
+// macro serves all of them; clearing them trims a stand-alone slice.
 module pe_nibble #(
     parameter bit HAS_IMM = 1'b1,
     parameter bit HAS_OPC = 1'b1

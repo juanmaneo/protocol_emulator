@@ -215,8 +215,9 @@ module protocol_emulator #(
     wire _unused = ^nib_opc[SLICES-1:2];
   end
 
-  // The IN and LDI value, zero-extended, and the load data, both split across the nibbles.
-  assign imm_w     = (sub == pe_pkg::CTL_IN) ? W'(pins_in) : W'(ldi_imm);
+  // The IN and LDI value, zero-extended, and the load data, both split across the nibbles. A brick
+  // above another one writes zero, so the chain holds the zero-extended value.
+  assign imm_w     = HAS_LO ? '0 : ((sub == pe_pkg::CTL_IN) ? W'(pins_in) : W'(ldi_imm));
   assign mem_rsp_w = CASCADE_SYNC ? mem_response_data : mem_rsp_data[W-1:0];
   if (W < 32) begin : g_rsp_unused
     wire _unused = &{1'b0, mem_rsp_data[31:W]};
@@ -318,11 +319,11 @@ module protocol_emulator #(
   assign flag_c_lo_out = flag_c;
   assign flag_z_lo_out = flag_z;
 
+  // Every nibble is the same pe_nibble: the zero-extended imm_w gives the upper nibbles zero, and
+  // only the OUT bits of nibbles 0 and 1 are read. The physical design hardens one nibble macro
+  // and places it eight times.
   for (genvar k = 0; k < SLICES; k++) begin : g_nib
-    pe_nibble #(
-        .HAS_IMM(k < 2 && !HAS_LO),
-        .HAS_OPC(k < 2)
-    ) u_nib (
+    pe_nibble u_nib (
         .clk,
         .rst_n,
         .run       (retire_run),

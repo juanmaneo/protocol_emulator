@@ -271,8 +271,13 @@ module protocol_emulator #(
         let _unused: tri logic = ^nib_opc[(SLICES - 1):2];
     }
     type cast_W = logic<W>;
-    // The IN and LDI value, zero-extended, and the load data, both split across the nibbles.
-    assign continuous_imm_w     = (if (sub == pe_pkg::CTL_IN) ? ((pins_in) as cast_W) : ((ldi_imm) as cast_W));
+    // The IN and LDI value, zero-extended, and the load data, both split across the nibbles. A brick
+    // above another one writes zero, so the chain holds the zero-extended value.
+    assign continuous_imm_w     = (if HAS_LO ?
+        '0
+    :
+        (if (sub == pe_pkg::CTL_IN) ? ((pins_in) as cast_W) : ((ldi_imm) as cast_W))
+    );
     assign continuous_mem_rsp_w = (if CASCADE_SYNC ? mem_response_data : mem_rsp_data[(W - 1):0]);
     if (W <: 32) :g_rsp_unused {
         let _unused: tri logic = &{1'b0, mem_rsp_data[31:W]};
@@ -376,11 +381,11 @@ module protocol_emulator #(
     assign flag_z                   = (if HAS_HI ? flag_z_hi_in : zero_hi_out);
     assign continuous_flag_c_lo_out = flag_c;
     assign continuous_flag_z_lo_out = flag_z;
+    // Every nibble is the same pe_nibble: the zero-extended imm_w gives the upper nibbles zero, and
+    // only the OUT bits of nibbles 0 and 1 are read. The physical design hardens one nibble macro
+    // and places it eight times.
     for k in 0..SLICES :g_nib {
-        inst u_nib: pe_nibble #(
-            HAS_IMM: ((k <: 2) && !HAS_LO),
-            HAS_OPC: (k <: 2)             ,
-        ) (
+        inst u_nib: pe_nibble (
             clk          : clk                         ,
             rst_n        : rst_n                       ,
             run          : retire_run                  ,
