@@ -131,8 +131,9 @@ See [verification](docs/verification.md) for exact scopes and tools.
 ## AI usage
 
 I used AI, mainly through OpenRouter and my own tool
-[ai-router-rs](https://github.com/juanmaneo/ai-router-rs), because I work alone and cannot do
-all of this myself. Most SystemC C++23 code was written by hand and then completed with autocomplete.
+[ai-router-rs](https://github.com/juanmaneo/ai-router-rs), because I work alone and do not have
+infinite time to work on this while having a day job. Most SystemC C++23 code was written by hand and
+then completed with autocomplete.
 All Rust and OCaml code is AI-generated and checked against the coding rules I wrote. The HDL was
 produced with this repository's transpiler and refined with AI. Verification and VLSI work for Tiny
 Tapeout were bootstrapped using Alliance and Coriolis from LIP6 together with Tiny Tapeout tooling.
