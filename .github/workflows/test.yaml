@@ -74,10 +74,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends verilator yosys
 
-      - name: Check SRAM integration and rotation pin contracts
+      - name: Check physical configuration and rotation pin contracts
         shell: bash
         run: |
-          python3 -B -m unittest discover -s test -p test_physical_config.py -v
+          python3 -B -m unittest discover -s test -p 'test_*physical_config.py' -v
           python3 -B -m unittest discover -s scripts/librelane/rotatable -p 'test_*.py' -v
 
       - name: Install Python packages

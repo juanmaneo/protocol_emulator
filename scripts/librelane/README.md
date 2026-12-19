@@ -25,6 +25,26 @@ cargo xtask librelane pe_cpu32 cpu-block --to OpenROAD.DetailedPlacement
 cargo xtask librelane etpu_single etpu-block --to OpenROAD.DetailedPlacement
 ```
 
+## Standalone SRAM wrapper
+
+`br_sram_macro.json` and `br_sram_macro_pins.cfg` run the actual
+`systemverilog/rtl/br_sram_macro.sv` wrapper and IHP 64 × 16 hard macro through the
+complete flow, independently of the integrated brick:
+
+```sh
+cargo xtask librelane br_sram_macro audit-sram
+```
+
+The retained `audit-br_sram_macro-20261219b` run is under
+`target/librelane/runs/`. At 10.4 ns its worst setup/hold slacks are **+1.992338 ns**
+and **+1.378375 ns** at the slow corner. Routing DRC, Magic DRC, KLayout DRC, LVS,
+antenna, power-grid, disconnected-pin, slew, capacitance and fanout counts are zero.
+This is standalone wrapper evidence, not perimeter-corridor or integrated-brick
+qualification. The same run retains **seven DRT-0349 warnings**: detailed routing
+skips unqualified `LEF58_ENCLOSURE` rules. The main foundry KLayout deck does not
+run all corresponding upper-metal/endcap checks, so its zero error count does not
+disposition those warnings.
+
 ## Hard blocks of the Tiny Tapeout top
 
 The Tiny Tapeout top places four hardened rectangles next to the SRAM macro. Each has a

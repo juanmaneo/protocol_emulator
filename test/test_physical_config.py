@@ -161,7 +161,7 @@ BOOLEAN_GUARDS = {
     "ERROR_ON_SYNTH_CHECKS": True,
     "RUN_CTS": True,
     "RUN_KLAYOUT_XOR": False,
-    "RUN_KLAYOUT_DRC": False,
+    "RUN_KLAYOUT_DRC": True,
     "RUN_LINTER": True,
     "LINTER_INCLUDE_PDK_MODELS": True,
     "PDN_CORE_RING": False,
@@ -172,6 +172,7 @@ BOOLEAN_GUARDS = {
     "MAGIC_DEF_LABELS": False,
     "MAGIC_WRITE_LEF_PINONLY": True,
 }
+KLAYOUT_DRC_RUNSET = "pdk_dir::libs.tech/klayout/tech/drc/ihp-sg13cmos5l.drc"
 # Keep signal routes off the abstract SRAM view's edges for Magic.
 ROUTING_OBSTRUCTIONS = [
     "Metal2 59.78 79.94 60.48 145.7",
@@ -829,6 +830,9 @@ def check_config(config: Config) -> None:
     )
     assert "PAD_CFG" not in config, (
         "PAD_CFG must stay unset: no block fence is left to drop"
+    )
+    assert config.get("KLAYOUT_DRC_RUNSET") == KLAYOUT_DRC_RUNSET, (
+        "KLAYOUT_DRC_RUNSET must select the foundry DRC deck"
     )
     check_capacity(config)
     check_geometry(config)
@@ -2006,6 +2010,13 @@ class ProductionContractTests(ConfigTestCase):
                     config = deepcopy(self.config)
                     config[key] = replacement
                     self.reject(config, key)
+
+    def test_klayout_drc_runset_is_preserved(self) -> None:
+        for replacement in (None, "", 1, "dir::ihp-sg13cmos5l.drc"):
+            with self.subTest(replacement=replacement):
+                config = deepcopy(self.config)
+                config["KLAYOUT_DRC_RUNSET"] = replacement
+                self.reject(config, "KLAYOUT_DRC_RUNSET")
 
     def test_only_supported_deferred_flatten_is_accepted(self) -> None:
         for mode in (None, "keep", "flatten", "deferred-flatten"):

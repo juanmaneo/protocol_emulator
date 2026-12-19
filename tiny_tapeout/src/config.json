@@ -204,9 +204,10 @@
   "//": "!!! DO NOT CHANGE ANYTHING BELOW THIS POINT !!!",
   "//": "!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!",
 
-  "//": "Save some time",
+  "//": "Skip XOR; run the foundry DRC deck in the top flow instead of relying only on external precheck",
   "RUN_KLAYOUT_XOR": false,
-  "RUN_KLAYOUT_DRC": false,
+  "RUN_KLAYOUT_DRC": true,
+  "KLAYOUT_DRC_RUNSET": "pdk_dir::libs.tech/klayout/tech/drc/ihp-sg13cmos5l.drc",
 
   "//": "Don't put clock buffers on the outputs",
   "DESIGN_REPAIR_BUFFER_OUTPUT_PORTS": false,
