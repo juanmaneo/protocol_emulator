@@ -7,9 +7,12 @@ without maintaining a second hand-written design.
 
 It is intentionally **not** a general-purpose SystemVerilog compiler. Parsing and lowering are
 separate: `parse` reports the modules and packages it recognizes, while each backend accepts only
-the constructs it knows how to translate. Unsupported syntax or semantics are reported as errors
-instead of being silently approximated. A successful translation is not, by itself, proof of
-functional equivalence; use the target HDL compiler and the project's simulation regressions too.
+the constructs it knows how to translate. Constructs outside the documented lowering contract
+are reported as errors. Accepted constructs can still have explicit semantic limits: Spade
+combinational procedural `if`/`case` unknown-control selection can lower to an ordinary mux rather
+than preserve native four-state control flow. The dedicated fixture does not characterize sequential
+control flow. A successful translation is not, by itself, proof of functional equivalence; use the
+target HDL compiler and the project's simulation regressions too.
 
 ## Build and test
 

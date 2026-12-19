@@ -350,12 +350,70 @@ Scratch native references change module names only, except for removing the
 identical explicit 1 ns/1 ps macro/bench timescale so all compilation units use
 `systemverilog/tools/timescale.f` consistently. Raw generated HDL is not patched.
 
+## Bounded linear-chain matrix
+
+```sh
+SPADE=target/spade-tools/bin/spade scripts/check_spade_topology.sh
+# Or select another unique positive matrix:
+BRICKS=1,2,4 SPADE=target/spade-tools/bin/spade scripts/check_spade_topology.sh
+```
+
+The runner specializes only the chain's `BRICKS` default, translates the real brick
+and edge-adapter closure, and reuses the public cascade stimulus. The default
+`BRICKS=1,2,3` matrix retains exactly **705,390**, **1,135,950** and **1,566,510**
+aggregate known public-output comparisons respectively. It rejects missing, zero,
+duplicate, malformed or aggregate-drifted counts at those default widths, including
+in mixed matrices. Other custom widths are positive-count smoke checks, not retained
+per-port coverage proofs.
+The runner first executes `spade.test.test_check_topology`. It also pins the public
+cascade stimulus by SHA-256 and records that hash and the generated comparison-bench
+hash in every chain manifest; a stimulus edit fails until its coverage, retained
+hash and comparison counts are reviewed together. Warning-fatal hierarchy/driver
+checks require the actual SRAM and client hierarchy at every rank. These are
+linear-chain, known-output traces, not arbitrary-topology or general X/Z equivalence.
+The fresh 2026-12-19 default matrix passed all three simulation and hierarchy checks;
+its logs, source hashes and tool provenance are in
+`target/spade-topology-fz6efxah/`. Public wrapper regressions live in
+`spade.test.test_spade_runners`.
+
+## Four-state characterization
+
+```sh
+SPADE=target/spade-tools/bin/spade scripts/test_spade_four_state.sh
+```
+
+The runner first executes `spade.test.test_check_four_state`. The combinational
+fixture sweeps 1,024 binary-data trials: **128** have fully known `control` and
+`select`, and **896** have at least one unknown control/select bit. All 128 known
+control cases match native RTL. The remaining cases characterize the current
+`always_comb` lowering rather than asserting equivalence: procedural `if` has
+**384** mismatches and procedural `case` has **576**, while this fixture observes
+zero ternary and zero direct-single-bit mismatches. Thus accepted combinational
+procedural `if`/`case` lowering can become an ordinary mux and does not preserve
+native unknown-control semantics. Sequential control flow is not characterized.
+The zero observations are limited to this fixture, not a general four-state proof.
+Stimulus is driven between clock edges and checked after the following rising edge.
+Native and generated sources pass warning-fatal Yosys checks; generated netlists
+also pass warning-fatal Verilator lint.
+
+Each run records exact compiler/transpiler hashes in `tools.sha256` and input hashes
+in `sources.sha256`. When the pinned layout provides
+`target/spade-tools/.crates.toml`, the runner copies it to `spade-crates.toml`; that
+file identifies Spade **0.21.0** at revision `423b451b`. An arbitrary `SPADE`
+override does not by itself establish that version provenance. The fresh
+2026-12-19 four-state run passed with artifacts in
+`target/spade-four-state-84fp9c4q/`.
+
 ## Limits
 
-Memory controls/addresses in the integration traces are known-valued. Comparisons
+Memory controls/addresses in the integration traces are known-valued, and the
+four-state fixture keeps data inputs binary. Integration `dual_bench` comparisons
 skip a native output vector when it contains X/Z; the dedicated SRAM bench checks
-initial X explicitly. This is not general unknown-control, one-bit Z, asynchronous
-CDC, physical timing, or arbitrary-topology U-cascade equivalence. The backend
-rejects unsupported constructs rather than approximating their semantics.
-See [the validation report](../../ocaml/transpiler/VALIDATION.md) for measured gates
+initial X explicitly. The four-state fixture deliberately compares unknown-control
+outputs and records their mismatches instead. This is not general unknown-control,
+one-bit Z, asynchronous CDC, physical timing, or arbitrary-topology U-cascade
+equivalence. Constructs outside the documented lowering contract are rejected, but
+accepted combinational procedural `if`/`case` unknown-control behavior is an
+explicit exception: it can be approximated by a mux as measured above. See
+[the validation report](../../ocaml/transpiler/VALIDATION.md) for measured gates
 and the remaining unsupported semantics.

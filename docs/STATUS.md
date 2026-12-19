@@ -13,9 +13,11 @@ RTL simulation, synthesis and component results are not physical signoff.
 
 - Arty A7 needs Vivado implementation, setup/hold and unconstrained-path/CDC review, 100 MHz
   timing closure, a bitstream and attached-board validation. Vivado and a board are unavailable.
-- General signed dynamic-index/widening and X/Z-control semantics remain outside the bounded
-  Spade backend; production-brick and two-brick checks do not establish arbitrary-topology
-  equivalence ([transpiler limits](../ocaml/transpiler/VALIDATION.md)).
+- General signed dynamic-index/widening remains outside the bounded Spade backend. Combinational
+  procedural `if`/`case` unknown-control lowering is not four-state equivalent (384/576 mismatches
+  in the dedicated `always_comb` fixture); that gate does not characterize sequential control flow.
+  Production-brick plus bounded one/two/three-brick linear-chain checks do not establish
+  arbitrary-topology equivalence ([transpiler limits](../ocaml/transpiler/VALIDATION.md)).
 
 ## Protocols
 
@@ -28,7 +30,8 @@ RTL simulation, synthesis and component results are not physical signoff.
 - USB4 still needs physical-topology discovery/port unlocking, enabled-TMU synchronization,
   multihop allocation, PCIe/DisplayPort/Gen T orchestration, notification recovery and resolution
   of uncertain writes. Observed-router initialization and adjacent Gen X tunnels are not a
-  complete USB4 controller.
+  complete USB4 controller. The [sideband examples](usb4_sideband.md) cover 10-bit symbols only;
+  LT/ELT/AT/RT transactions, delimiters and CRCs remain open.
 - [ULPI](usb_ulpi.md) still needs canonical CPU/board integration, a selected PHY, physical CDC/
   MTBF and timing constraints, allocated VID/PID and power/electrical qualification. The standalone
   enumerating FS device does not establish High-Speed operation or suspend-current compliance.

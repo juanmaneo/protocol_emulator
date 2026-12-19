@@ -1034,6 +1034,36 @@ Known-control integration traces do not establish general X/Z-control or single-
 equivalence. The functional SRAM binding is not a timing/analog macro proof; co-simulation
 does not establish physical closure or arbitrary-topology U-cascade equivalence.
 
+### Bounded topology and four-state follow-up (2026-12-19)
+
+The coordinated two-brick result above remains historical evidence with its original
+**921,720** comparisons. A separate public matrix runner subsequently specialized only
+the chain's `BRICKS` default and reused the hash-pinned public cascade stimulus. The
+fresh artifact is [`spade-topology-fz6efxah`](../../target/spade-topology-fz6efxah/):
+
+| Chain | Aggregate known public-output comparisons | Hierarchy result |
+| ---: | ---: | --- |
+| 1 brick | 705,390 | One SRAM and all real brick clients |
+| 2 bricks | 1,135,950 | Two SRAMs and all real brick clients |
+| 3 bricks | 1,566,510 | Three SRAMs and all real brick clients |
+
+Every bench reached standalone `PASS`, and warning-fatal Yosys hierarchy/driver checks
+passed at every width. These are aggregate counts for bounded linear-chain traces, not
+per-port coverage proofs or arbitrary-topology equivalence. Custom widths are only
+positive-count smoke checks. The runner rejects missing, zero, duplicate, malformed and
+aggregate-drifted default counts; source, generated-bench and executable hashes are
+retained. Public wrapper regressions cover caller-relative tool paths.
+
+The separate fresh four-state artifact is
+[`spade-four-state-84fp9c4q`](../../target/spade-four-state-84fp9c4q/). All **128**
+fully known control cases match native RTL. The other **896** binary-data cases
+characterize not-fully-known controls/selects: combinational procedural `if` has **384**
+mismatches and procedural `case` has **576**. This fixture observes zero ternary and
+zero direct-single-bit mismatches, which is not a general four-state proof. Sequential
+control flow is not characterized. Native/generated Yosys checks and generated-netlist
+Verilator lint pass; `sources.sha256`, `tools.sha256` and the available Spade package
+metadata record provenance.
+
 ## Arty target-brick synthesis and hardware: retained evidence only
 
 The earlier `cargo xtask fpga-synth` run **failed before synthesis** because Verilator

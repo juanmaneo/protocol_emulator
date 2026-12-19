@@ -4,6 +4,7 @@
 """Check packed Spade views against canonical RTL and native slices."""
 
 import argparse
+import hashlib
 import re
 import shutil
 import subprocess  # ruff: ignore[suspicious-subprocess-import] -- fixed tool argv.
@@ -41,6 +42,20 @@ def run(command: list[str], *, root: Path) -> str:
         message = f"Unexpected diagnostic from {command[0]}"
         raise PackedViewsError(message)
     return output
+
+
+def record_tools(work: Path, *, transpiler: Path, compiler: Path) -> None:
+    """Retain executable hashes and Spade package provenance."""
+    manifest = "".join(
+        f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path}\n"
+        for path in (transpiler, compiler)
+    )
+    (work / "tools.sha256").write_text(manifest, encoding="utf-8")
+    metadata = compiler.parent.parent / ".crates.toml"
+    if metadata.is_file():
+        (work / "spade-crates.toml").write_text(
+            metadata.read_text(encoding="utf-8"), encoding="utf-8"
+        )
 
 
 def one_line(source: str, pattern: str) -> str:

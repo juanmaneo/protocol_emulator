@@ -30,6 +30,7 @@ container (see [development.md](development.md)), in the order a change should p
 | USB FS peripheral TX | `cargo test -p protocol_emulator --test usb_firmware_peripheral_tx -- --include-ignored` | CPU GPIO feeder plus explicit external serializer/FIFO | production TT/PDK pins, safe underrun/abort and native/mapped/generated comparisons |
 | USB3 operation | `cargo test -p protocol_emulator --test usb_superspeed_port --test usb_superspeed_endpoint --test usb_superspeed_power` | downstream Gen1 packet/header/burst processing, retries and power deadlines | public API and actual-completion accounting; not complete LTSSM/PHY |
 | USB4 host operation | `cargo test -p protocol_emulator --test usb4_wire --test usb4_wire_credits --test usb4_configuration --test usb4_discovery --test usb4_notifications --test usb4_path --test usb4_management` | wire integrity/credits, observed topology, request ownership and bounded lifecycle | public response-driven checks; no physical-controller/compliance claim |
+| USB4 sideband symbols | `cargo test -p protocol_emulator --test proto_usb4_sb` | TX/RX symbol framing, bit order, exact timing, idle gaps and bad-Stop recovery | four tests pass; logic-level symbols only, not transactions, PHY or electrical compliance ([scope](usb4_sideband.md)) |
 | Cascade edge | `sh scripts/check_multi_brick_edge.sh` | connectors, 1/2/3 real bricks, coordinated stalls/traps and supervisor | exact-once retirement, held responses, RTL/netlist/generated equivalence; no rollback of committed halfwords |
 | Cascade board inventory | `sh fpga/check_cascade_board.sh tools` | explicit Vivado/part/JTAG target prerequisites | read-only availability check; no board implementation/programming claim |
 | ULPI FS/LS transport | `sh scripts/check_usb_ulpi_fs_frontend.sh` | standalone RTL and synthesized netlist; see [interface](usb_ulpi.md) | warning-free lint/synthesis and identical public-port scoreboard |
@@ -38,13 +39,15 @@ container (see [development.md](development.md)), in the order a change should p
 | ULPI FS bulk | `sh scripts/check_usb_ulpi_bulk.sh` | CRC-checked transactions, retries and packet ownership | native/mapped/generated comparisons at all supported packet sizes |
 | ULPI enumerating FS device | `sh scripts/check_usb_ulpi_device.sh full` and `sh scripts/check_usb_ulpi_device.sh reset` | EP0, VBUS attachment, valid reset detection and ordered cancellation | native/mapped/generated public records and parameter rejection; no electrical/suspend-current claim |
 | Spade brick/cascade | `python3 spade/test/check_brick.py --help` | full production clients, functional IHP SRAM, signed eTPU and actual coordinated chain | native/Spade plus independent Hardcaml replay and mutations |
+| Spade linear-chain matrix | `scripts/check_spade_topology.sh` | real production chains at BRICKS=1,2,3 by default | exact 705,390/1,135,950/1,566,510 aggregate known-output comparisons; missing, zero, duplicate, malformed or aggregate-drifted counts at default widths fail; no arbitrary-topology claim |
+| Spade four-state characterization | `scripts/test_spade_four_state.sh` | 128 fully known control cases and 896 not-fully-known control/select cases with binary data | known cases match; combinational procedural if/case mismatches (384/576) remain explicit limitations; sequential control flow and general equivalence are not established |
 | FPGA loader/OLED simulation | `sh fpga/check_arty_a7_reload.sh` | loader RTL/netlist and full Arty/OLED bench with Verilator >= 5.054 | six loader scenarios, two OLED images and reload interlock; `cargo xtask fpga-test` is the slower Icarus alternative |
 | FPGA synthesis | `cargo xtask fpga-synth` (or `scripts/fpga_synth.sh`) | SystemVerilog for the Arty A7-35T | Verilator lint and Yosys `check -assert` pass |
 | FPGA implementation | `VIVADO_ROOT=... cargo xtask fpga-vivado` (or `scripts/fpga_vivado.sh`) | hierarchical Yosys netlist for the Arty A7-35T | Vivado: DRC report written, 100 MHz setup timing met, bitstream written only then |
 | HDL compile/lint | `cargo xtask hdl-check` (or `scripts/hdl_check.sh`) | generated Veryl and supported Spade modules | warning-free build and lint |
 | Veryl generation/prefixes | `scripts/test_veryl_checks.sh` | formatted source parity, four-state prefixes, parameter guards and named hierarchy | exact public-port results, diagnostic-free compilation and mutation detection |
 | Veryl simulation | `scripts/test_veryl_brick.sh` | eight directed comparisons of the checked-in RTL and generated Veryl | exact four-state traces, independent expected results, 3/3 mutants detected |
-| SRAM flow contract | `python3 -B -m unittest discover -s test -p test_physical_config.py` | checked-in macro views, placements and supplies; optional PDK consistency | all core tests pass; optional PDK test explicitly skips if absent |
+| Physical flow contracts | `python3 -B -m unittest discover -s test -p 'test_*physical_config.py'` | checked-in macro views, placements, supplies and focused harnesses; optional PDK consistency | all core tests pass; optional PDK test explicitly skips if absent |
 | Single-brick physical contract | `python3 -B -m unittest scripts.librelane.staged.test_physical_config` | U-region ownership, macro views/supplies, immutable configuration and fail-closed physical gates | all tests pass; static checks alone do not qualify a layout |
 | Tiny Tapeout | `scripts/tt_precheck.sh` | `tiny_tapeout/` hardened by LibreLane, then the precheck | harden completes, every precheck check passes |
 | Benchmark | `scripts/bench.sh` | Rust against OCaml speed | results in [benchmark.md](benchmark.md) |
@@ -103,16 +106,14 @@ priority zero) are covered by public regressions in this gate.
 
 The full Python gate runs `ruff format --check .`, `ruff check .`, strict mypy with explicit
 package bases, syntax compilation, and pytest across `fpga`, `ocaml/transpiler/test`, `scripts`,
-`spade/test`, `test` and `veryl/test`. The latest run passes **298 tests and 759 subtests**, with
-no skips, Ruff on all 73 Python files and strict mypy on 28 source files. This includes all 13
-optional staged integrations, both rotatable inventory checks and 16 lower-metal helper tests.
-The QDF script's supplementary ShellCheck finding was subsequently fixed by explicitly requiring
-Bash for its resource-limit builtins; Bash syntax, ShellCheck and its pin-level runner pass.
+`spade/test`, `test` and `veryl/test`. The fresh 2026-12-19 run with the pinned requirements passes
+**372 tests and 1,806 subtests**, with **15 skips**, Ruff on all 87 Python files and strict mypy on
+39 source files. The skips remain explicit and are not physical validation. The QDF script's
+supplementary ShellCheck finding was subsequently fixed by explicitly requiring Bash for its
+resource-limit builtins; Bash syntax, ShellCheck and its pin-level runner pass.
 
-These counts were recorded on an earlier run whose artifacts (exact commands, tool versions and
-fixture environment) were removed on 2026-12-16. The optional physical tests use actual restored
-bridge states and freshly generated real-design pin abstracts, not historical hardened outputs;
-passing them does not establish physical signoff.
+The optional physical tests use actual restored bridge states and freshly generated real-design
+pin abstracts, not historical hardened outputs; passing them does not establish physical signoff.
 
 ## Partitioner
 
@@ -182,16 +183,19 @@ validation.
 
 The transpiler in `ocaml/transpiler` parses a bounded SystemVerilog subset and emits Veryl or
 Spade through separate backends; see [README](../README.md#implementations) for why those HDLs
-are used. Unsupported constructs return explicit errors rather than silently changing semantics.
+are used. Constructs outside the documented lowering contract return explicit errors. Accepted
+constructs can still have measured semantic limits: in particular, Spade combinational procedural
+`if`/`case` unknown-control selection can lower to a mux instead of native four-state control flow.
 Edit the RTL, not the generated HDL sources.
 
-Spade translates the full production CPU/eFPGA/eTPU/arbiter brick and coordinated two-brick
-chain. The explicit CLI `--ihp-sram` binding implements the functional IHP 64 × 16 contract;
-warning-fatal hierarchy checks require one actual SRAM and all real clients per brick. The final
-single-brick run covers **201,900 public-output comparisons** across directed and four seeded
-scenarios with independent Hardcaml replay. The final actual two-brick chain adds **1,135,950
-comparisons**, including no-NOP OUT-to-WAIT feedback, asymmetric contention, traps/reset and
-halfword assertions. Three CPU/fabric/eTPU mutations must be detected.
+Spade translates the full production CPU/eFPGA/eTPU/arbiter brick and bounded coordinated
+linear chains. The explicit CLI `--ihp-sram` binding implements the functional IHP 64 × 16
+contract; warning-fatal hierarchy checks require one actual SRAM and all real clients per brick.
+The final single-brick run covers **201,900 public-output comparisons** across directed and four
+seeded scenarios with independent Hardcaml replay. The separate chain matrix retains exact
+one/two/three-brick counts, including no-NOP OUT-to-WAIT feedback, asymmetric contention,
+traps/reset and halfword assertions, as detailed below. Three CPU/fabric/eTPU mutations must be
+detected in the full-brick gate.
 
 `python3 spade/test/check_brick.py --help` describes the gate and tool arguments. Separate SRAM
 contract tests perform **1,090 comparisons**; signed eTPU checks run **256 jobs**, **4,353 native
@@ -217,8 +221,9 @@ The exact supported subset and rejection contracts are in the
 
 Production lowering includes enum/sequential-case clients, bounded dynamic packed writes/loops,
 signed eTPU arithmetic, ascending unpacked storage and cascade output concatenations. General
-signed dynamic indices/widening and X/Z-control equivalence remain fail-closed or outside the
-measured contract; production integration is not arbitrary-language or arbitrary-topology proof.
+signed dynamic indices/widening remain fail-closed. X/Z-control equivalence is outside the
+measured contract, with explicit combinational procedural `if`/`case` mismatches characterized
+below; production integration is not arbitrary-language or arbitrary-topology proof.
 See the [validation limits](../ocaml/transpiler/VALIDATION.md#current-first-lowering-blockers).
 
 `scripts/test_spade_alu.sh` regenerates the prefix ALU and exhaustively compares its result and
@@ -238,6 +243,20 @@ scripts/test_spade_memory.sh
 # Local compiler alternative:
 SPADE=target/tools/bin/spade scripts/test_spade_memory.sh
 ```
+
+The focused four-state and linear-chain runners extend that evidence without turning it into a
+general equivalence claim. `scripts/test_spade_four_state.sh` checks 128 fully known control
+cases and characterizes 896 cases where `control` or `select` is unknown; data stays binary.
+Its `always_comb` procedural `if`/`case` respectively retain **384/576** native-versus-Spade
+mismatches, while the fixture observes zero ternary/direct-single-bit mismatches. Sequential
+control flow is not characterized. `scripts/check_spade_topology.sh` checks real linear chains
+at one, two and three bricks with exactly **705,390**, **1,135,950** and **1,566,510** aggregate
+known public-output comparisons. It rejects zero, missing, duplicate, malformed or
+aggregate-drifted default counts; custom widths are positive-count smoke checks, not retained
+coverage proofs. Neither gate
+establishes arbitrary-topology or general X/Z equivalence. See
+[`spade/test/README.md`](../spade/test/README.md#bounded-linear-chain-matrix) for commands,
+provenance and artifacts.
 
 For standalone transpiler tests, from `ocaml/` in the dev container:
 
