@@ -1,3 +1,76 @@
+# Candidate D and maximal-deck geometry diagnosis — 2026-12-19
+
+Candidate D was built from source snapshot `919814f4f6c18f204e4b9d58df544a212323b3da` using
+Tiny Tapeout tools `53ac72e4`, LibreLane 3.1.0.dev8 and PDK
+`e73adb4045731ddec21634146d536380057f6a26`. The pinned Tiny Tapeout submission precheck passes
+10/10 applicable checks. Setup WNS is **+0.120300 / +3.008232 / +4.707256 ns** and hold WNS is
+**+0.470778 / +0.206432 / +0.047413 ns**, slow / typical / fast at 10.4 ns. Routing DRC, Magic
+DRC, standard KLayout DRC, LVS, antenna, power-grid, slew, capacitance and fanout checks are clean.
+This is not complete signoff: the IHP maximal deck reports **11 `NW.d` errors** and detailed
+routing skips **seven unsupported enclosure rules**. The maximal deck and native route therefore do
+not establish complete foundry routing/DRC coverage. A fresh isolated gate-level cocotb run on D
+completed with **two passes, no failures and one skipped prerequisite test**.
+
+The maximal-deck markers occur at six facing lower-`N`/upper-`FS` row pairs whose X coverage differs
+at the macro-halo cuts, but exact GDS inspection also implicates fill, decap and functional cells;
+row mismatch is not a proven root cause. The baseline evidence is in
+`target/row-pairs-baseline-20261219d.txt`; the six boundaries account for 2,024.160 µm of symmetric
+difference. The deep-mode maximal report is `target/maximal-drc-20261219d/integrated.log` and
+`integrated.lyrdb`.
+
+A controlled KLayout comparison used the same candidate-D GDS, top cell and `NW.d`-only deck. Deep
+mode reported **11 errors** in `target/maximal-drc-deep-20261219i/integrated-deep.log` and
+`integrated-deep.lyrdb`; flat mode reported **zero errors** in
+`target/maximal-drc-flat-20261219i/integrated-flat.log` and `integrated-flat.lyrdb`. Only `NW.d` was
+run in these comparisons; a full all-rule flat maximal run has not been performed. This is a
+mode/hierarchy-dependent discrepancy, not a geometry fix, physical-clean proof or waiver. The
+official deep-mode report remains an open signoff gate requiring KLayout/IHP/foundry disposition.
+The odd-polygon diagnostic under `target/odd-polygons-20261219i/` is inconclusive: its deep log
+reports that `odd_polygons` does not perform a check in deep mode and requests
+`deep_reject_odd_polygons`; both reports have empty item lists, but the deep check did not execute.
+It therefore does not explain the discrepancy. No production geometry change is presently justified.
+
+An isolated, target-local OpenDB experiment trims each affected row segment to the intersection of
+its facing row's coverage. It produced zero mismatched pairs, removed 4,217 unoccupied sites, kept
+all six pairs aligned, and did not move any of the 12 placed macro instances. Its report and output
+ODB/DEF are under `target/row-align-20261219e/`. This is only a geometry diagnosis: it was not
+carried through tap/endcap insertion, placement, routing, fill, GDS generation, or maximal DRC, so it
+is **not evidence that the `NW.d` errors are fixed**.
+
+The pinned Tiny Tapeout flow calls stock LibreLane from JSON configuration. The reviewed Tiny
+Tapeout path has no supported post-`CutRows` hook for this ODB change; inserting a private hook or
+editing the foundry deck would not be a valid production fix. Candidate D remains the latest
+production-flow build until a supported macro/floorplan geometry or flow correction can be qualified
+end to end. Bounded ±1/±2-row shifts of the SRAM, instruction memory, eFPGA, nibble groups and
+eTPU found no zero-mismatch variant. SRAM `+1` or `-1` row reduced six pairs/2,024.160 µm to four
+pairs/1,509.600 µm; `etpu_m1` reduced six pairs to five but left the total at 2,024.160 µm. These
+ODB-only reports were not carried through routing, GDS or maximal DRC and are not fixes. Evidence is
+under `target/macro-shift-20261219h/`.
+
+A separate PDK-only diagnostic preserved each marker's actual cell orientations and bounded nearby
+geometry. Flat `NW.d` runs reproduced the exact original marker in all 11 neighborhoods, plus eight
+additional errors from the truncated local context. These local reproductions are context-dependent:
+the full-chip flat comparison reports zero, so they do not establish a physical root cause. A
+231-variant X matrix swept upper-row origins
+from -4.8 to +4.8 µm in 0.48 µm steps. Nonzero shifts either retained/relocated errors or required
+multi-micron separation in the isolated neighborhood; they do not establish a legal integrated
+floorplan. A 197-variant single-spacer matrix found some locally clean substitutions only with
+footprint-width changes or with other errors still present. Most importantly, all 314 non-baseline
+width-preserving sequences of at most three fill/decap cells retained exactly one error at the
+original marker. Thus neither row trimming, macro shifting, local X alignment nor bounded spacer
+reselection is a demonstrated fix or a basis for a production change. Scripts, GDS, reports and
+per-variant summaries are under
+`target/nw-d-align-20261219i/`; none was carried into production. The pinned PDK configuration
+explicitly states that IHP SG13CMOS5L has no endcap or welltie cells, so endcap insertion is not an
+available supported alternative.
+
+The seven `DRT-0349` messages occur while reading the technology LEF, before design data. They match
+its seven legacy `ENCLOSURE` statements exactly: `Cont` ×1, `Via1` ×2, `Via2` ×1, `Via3` ×1 and
+`TopVia1` ×2. OpenROAD skips the resulting no-`CUTCLASS` `LEF58_ENCLOSURE` rules. The messages thus
+identify unsupported router-rule coverage, not seven net-specific defects; they remain open and are
+not waived. See [status](../../../docs/STATUS.md#physical) and
+[verification](../../../docs/verification.md#tiny-tapeout) for current gates.
+
 # Hardened-block floorplan — 2026-12-18
 
 Source `8499b31`. `TT_BUILD_DIR=target/harden-20261218b scripts/tt_precheck.sh`, same tools,

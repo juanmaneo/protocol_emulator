@@ -44,16 +44,47 @@ RTL simulation, synthesis and component results are not physical signoff.
 
 ## Physical
 
-The production Tiny Tapeout flow places the brick as hardened rectangular blocks in the U
-floorplan ([architecture](architecture.md#physical-placement)), closes at 10.4 ns on all
-corners with no slew, capacitance or fanout violation, passes precheck and passes the gate-level
-cocotb run ([verification](verification.md#tiny-tapeout)). Still open:
+Candidate D (source snapshot `919814f4`) places the brick as hardened rectangular blocks in the U
+floorplan ([architecture](architecture.md#physical-placement)). It passes the pinned Tiny Tapeout
+precheck (10/10 applicable checks), has positive setup and hold slack in all three corners, and
+passes routing DRC, Magic DRC, standard KLayout DRC, LVS, antenna, power-grid, slew, capacitance and
+fanout checks. This is not a complete physical signoff: the IHP maximal KLayout deck reports 11
+`NW.d` errors in deep mode, while a controlled `NW.d`-only flat run on the same GDS reports zero;
+the mode/hierarchy-dependent discrepancy is unresolved. Detailed routing also skips seven
+unsupported enclosure rules. Flat zero is not a signoff pass or waiver. An isolated candidate-D
+gate-level cocotb run passed two tests and skipped one prerequisite test.
 
-- Slow-corner setup margin is +0.041 ns, on the eFPGA `int_in` to `ext_out` path to `uo_out[0]`.
-  Any change to the eFPGA, the `uo` multiplexer or the clock tree needs a new timing check.
-- Standalone component and corridor qualification, and the `DRT-0349` disposition (seven
-  `LEF58_ENCLOSURE` rules without a cut class are skipped by detailed routing; Magic and KLayout
-  DRC are clean).
+- Candidate D timing margins are setup +0.1203 / +3.0082 / +4.7073 ns and hold +0.4708 / +0.2064 /
+  +0.0474 ns (slow / typical / fast). The small positive slow setup margin remains sensitive to
+  changes on the critical path.
+- A controlled KLayout comparison used the same candidate-D GDS, top cell and `NW.d`-only deck:
+  deep mode reported 11 errors (`target/maximal-drc-deep-20261219i/`), and flat mode reported zero
+  (`target/maximal-drc-flat-20261219i/`). Only `NW.d` was run; no full all-rule flat maximal run has
+  been performed. The odd-polygon diagnostic was inconclusive because deep mode rejected
+  `odd_polygons` and requested `deep_reject_odd_polygons`; it did not execute that check. The official
+  deep-mode report remains open for KLayout/IHP/foundry disposition.
+- The 11 maximal-deck errors occur at six mismatched facing `N`/`FS` row boundaries after macro
+  halo cuts, but exact GDS inspection also implicates adjacent fill, decap and functional cells.
+  Row mismatch is therefore not a proven root cause. A diagnostic ODB-only trim aligned those six
+  row coverages without moving placed instances, but was not carried through tapcell, placement,
+  routing, GDS and DRC. Bounded ±1/±2-row macro shifts found no zero-mismatch variant; SRAM ±1 row
+  reduced the report to four pairs and 1,509.600 µm, without a maximal-DRC run. PDK-only flat-DRC
+  matrices reproduced all 11 original markers plus eight truncated-context errors, but full-chip flat
+  mode reports zero, so these local reproductions are context-dependent and do not establish a
+  physical root cause. Bounded X shifts and single-spacer substitutions did not provide a general fix,
+  and all 314 non-baseline width-preserving sequences of up to three spacers retained the original
+  marker error. These isolated diagnostics are not production fixes.
+- The pinned Tiny Tapeout `tt_tool.py` invokes stock LibreLane from JSON configuration; the reviewed
+  path provides no supported post-`CutRows` hook for this trim. Do not suppress the errors or edit
+  foundry rule decks. No production geometry change is presently justified; any future supported
+  correction requires a fresh complete run, and the deep-mode discrepancy still needs tool/foundry
+  disposition.
+- Standalone component and corridor qualification remain open. The seven `DRT-0349` warnings are
+  emitted while reading the technology LEF, before design data, and correspond exactly to its seven
+  legacy `ENCLOSURE` statements: one `Cont`, two `Via1`, one `Via2`, one `Via3` and two `TopVia1`.
+  OpenROAD skips these no-`CUTCLASS` rules, so the warnings are not net-specific and placement cannot
+  resolve them. Native routing DRC0 remains incomplete coverage until a supported router/rule flow
+  and fresh signoff close that gap; the warnings are not waived.
 
 
 ## Multi-brick

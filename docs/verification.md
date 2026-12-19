@@ -413,28 +413,67 @@ See [development](development.md#tiny-tapeout-flow) for the commands and [physic
 validation](STATUS.md#physical) for the required reports. Run precheck on the final streamout;
 passing static config tests is not evidence of timing closure or precheck.
 
-Current result, 2026-12-18: `TT_BUILD_DIR=target/harden-20261218b scripts/tt_precheck.sh` on
-commit `8499b31` (tools `53ac72e`, LibreLane 3.1.0.dev8, PDK `e73adb40`) exits 0.
+Current candidate D, 2026-12-19: the hardened snapshot records source commit
+`919814f4f6c18f204e4b9d58df544a212323b3da` (Tiny Tapeout tools `53ac72e4`, LibreLane 3.1.0.dev8,
+PDK `e73adb4045731ddec21634146d536380057f6a26`). The pinned submission precheck passes 10/10
+applicable checks.
 
 | Check | Result |
 | --- | --- |
-| Setup WNS, slow / typical / fast corner | +0.041 / +2.942 / +4.651 ns at 10.4 ns, TNS 0 |
-| Hold WNS, slow / typical / fast corner | +0.516 / +0.228 / +0.031 ns, TNS 0 |
-| Routing DRC, Magic DRC, LVS, antenna | 0, 0, clean, 0 violating nets |
+| Setup WNS, slow / typical / fast corner | +0.120300 / +3.008232 / +4.707256 ns at 10.4 ns; TNS 0 |
+| Hold WNS, slow / typical / fast corner | +0.470778 / +0.206432 / +0.047413 ns; TNS 0 |
+| Routing DRC, Magic DRC, standard KLayout DRC | 0, 0, 0 |
+| LVS, antenna, power grid | clean, 0 violating nets, 0 violations |
 | Max slew, max capacitance, max fanout | 0, 0, 0 |
-| Power grid | 0 violations |
-| Tiny Tapeout precheck | all checks pass |
-| Gate-level cocotb (`GATES=yes`) on `tt_submission/tt_um_protocol_emulator.v` | 2 pass, prerequisite test skipped |
+| Tiny Tapeout precheck | 10/10 applicable checks pass |
+| IHP maximal KLayout DRC | Deep: **11 `NW.d` errors**; controlled `NW.d`-only flat: 0; unresolved |
+| Detailed-route unsupported enclosure warnings | 7 `DRT-0349`; unresolved |
+| Gate-level cocotb on candidate D | 2 passed, 0 failed, 1 prerequisite skipped in the isolated run |
+
+Using the same candidate-D GDS, top cell and `NW.d`-only deck, KLayout reported **11 errors in deep
+mode** (`target/maximal-drc-deep-20261219i/`) and **zero in flat mode**
+(`target/maximal-drc-flat-20261219i/`). Only `NW.d` was run in this controlled comparison; a full
+all-rule flat maximal run has not been performed. This mode/hierarchy-dependent discrepancy is
+unresolved, and flat zero is neither a signoff pass nor a waiver. The odd-polygon diagnostic was
+inconclusive: deep mode rejected `odd_polygons` and requested `deep_reject_odd_polygons`, so that
+check did not execute. The official deep-mode report remains open for KLayout/IHP/foundry
+disposition.
+
+The 11 maximal-deck markers occur at six `N`/`FS` row-coverage mismatches around macro halo cuts,
+but exact GDS inspection also identifies fill, decap and functional-cell adjacency. Row mismatch is
+not a proven root cause. Coordinates and the row-pair report are recorded in
+[RESULTS.md](../scripts/librelane/staged/RESULTS.md). An isolated diagnostic trims those six ODB row
+pairs to common coverage, removing 4,217 empty sites without moving placed instances. It does not
+update the GDS or prove the errors fixed. Bounded ±1/±2-row macro shifts found no zero-mismatch
+variant; SRAM ±1 row reduced the report to four pairs and 1,509.600 µm, but was not run through
+maximal DRC. PDK-only flat-DRC matrices under `target/nw-d-align-20261219i/` reproduced every
+original marker and eight additional errors from truncated local context. Because full-chip flat mode
+reports zero, these local reproductions are context-dependent and do not prove a physical root cause.
+Bounded X shifts and single-spacer substitutions gave no general correction, and all 314 non-baseline
+width-preserving sequences of up to three spacers retained the original marker error. The trim is not
+in the pinned Tiny Tapeout flow: its `tt_tool.py` calls stock LibreLane from JSON, and the reviewed
+configuration path has no supported post-`CutRows` Tcl hook. Therefore no production geometry change
+is presently justified and no maximal-deck pass is claimed. Any future supported geometry/flow
+correction must be carried through a fresh complete implementation and rerun against the maximal deck.
 
 The top places the eight nibbles, the instruction memory, the eFPGA and the eTPU as hardened
 blocks at fixed origins next to the SRAM ([physical placement](architecture.md#physical-placement)).
-Each block passes its own signoff first; their runs are listed in
-[RESULTS.md](../scripts/librelane/staged/RESULTS.md). The slow-corner critical path runs from an
-eFPGA client register through the eFPGA's combinational `int_in` to `ext_out` arc and the `uo`
-multiplexer to `uo_out[0]`.
+The candidate's small positive slow-corner margin remains sensitive to critical-path changes. A
+fresh isolated candidate-D run used the matching submission/final netlist (SHA-256
+`248b7bca1baae0b35890b4f4734d9a8e3e19a0a1bff7cf8f130d219678fdc8b1`), pinned Icarus and the project
+PDK. Explicit `make -B sim GATES=yes` completed with two passes, no failures and one skipped
+prerequisite test. The isolated tree omitted unrelated SRAM tests, so a default recursive `make`
+was not a valid completion criterion and is not claimed as a pass.
 
 The gate-level run needs the PDK SRAM models and the blocks' `.nl.v` netlists; `test/Makefile`
 adds both. The paragraphs below are earlier candidates, kept as history.
+
+The seven detailed-route `DRT-0349` warnings occur while OpenROAD reads the technology LEF, before
+design data. They correspond one-for-one with the legacy `ENCLOSURE` statements for `Cont` (one),
+`Via1` (two), `Via2` (one), `Via3` (one) and `TopVia1` (two). OpenROAD reports that it skips the
+resulting no-`CUTCLASS` `LEF58_ENCLOSURE` rules. These are tool/rule coverage limitations, not
+net-specific violations attributable to a placement change. They remain an open verification gate,
+not a waiver or a clean routing-rule result.
 
 The current single-brick U flow is separate from the legacy `br_stage` capacity experiment:
 
