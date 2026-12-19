@@ -1,15 +1,20 @@
 ; SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 ; SPDX-License-Identifier: Apache-2.0
-; USB4-sideband-style asynchronous serial receiver, logic levels only.
+; USB4 sideband symbol receiver, logic levels only.
 ;
-; Framing is a logic-level ASSUMPTION, not verified against the USB4 specification:
-; idle high, one start bit 0, eight data bits LSB first, and one stop bit 1. The
-; nominal rate is 1 Mb/s (96 cycles/bit at 96 MHz). RXD is pins_in bit 0.
-; pins_out is zero while waiting and sampling, so its reset-low level is idle.
-; Each valid frame emits 0x01 for one cycle as a valid marker, then the received
-; byte on pins_out[7:0] for one cycle, then returns to zero. The marker makes even
-; a zero byte observable as a pin pulse; sample data in the cycle after the marker.
-; This program uses 28 IMEM words and exactly 96 cycles per received bit.
+; Framing verified against USB4 Specification v2.0 (November 2025), Section
+; 4.1.1.1 and Figure 4-2: one start bit (logical 0), eight payload bits sent bit 0
+; through bit 7, and one stop bit (logical 1). Section 3.3 specifies 1 Mb/s.
+; See docs/usb4_sideband.md for the authoritative citation and scope.
+; The nominal rate is 1 Mb/s (96 cycles/bit at 96 MHz). RXD is pins_in bit 0, a
+; local emulator mapping rather than a specification-assigned pin number. The
+; initial wait-for-high, output pulses, and bad-stop recovery are local demo
+; behavior; this program receives symbols, not complete USB4 transactions.
+; pins_out is zero while waiting and sampling, so its reset-low level is the
+; result-bus idle. Each valid symbol emits 0x01 for one cycle as a valid marker,
+; then the received byte on pins_out[7:0] for one cycle, then returns to zero. The
+; marker makes even a zero byte observable as a pin pulse; sample data in the cycle
+; after the marker. This program uses 28 IMEM words and exactly 96 cycles per bit.
 ;
 ; r0 = 0, r1 = 1, r2 = received byte, r3 = sample/masked bit, r4 = bit marker,
 ; r5 = moving data-bit mask. The marker starts at 0x40 and the mask at 0x01.

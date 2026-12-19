@@ -1,7 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 // SPDX-License-Identifier: Apache-2.0
-//! Cycle-accurate checks for the logic-level USB4-sideband-style UART examples.
-//! The framing is an assumption, not a claim of compliance with the USB4 specification.
+//! Cycle-accurate checks for the logic-level USB4 sideband symbol examples.
+//! Symbol framing and bit order follow USB4 Specification v2.0 (November 2025),
+//! Section 4.1.1.1 and Figure 4-2. These are not transaction-level or electrical
+//! compliance tests; see docs/usb4_sideband.md for citation and local stimulus choices.
 
 // Test helpers panic on failure. `allow-*-in-tests` in clippy.toml covers only `#[test]` bodies.
 #![allow(clippy::expect_used, clippy::panic)]
@@ -10,10 +12,10 @@ use protocol_emulator::cpu::Cpu;
 use testkit::program;
 
 const BIT_CYCLES: usize = 96;
-const FRAME_CYCLES: usize = 10 * BIT_CYCLES;
+const SYMBOL_CYCLES: usize = 10 * BIT_CYCLES;
 const TX_IDLE_START: usize = 7;
 const TX_FIRST_START: usize = 103;
-const ROUND_TRIP_CYCLES: usize = TX_FIRST_START + FRAME_CYCLES + 32;
+const ROUND_TRIP_CYCLES: usize = TX_FIRST_START + SYMBOL_CYCLES + 32;
 const RX_INITIAL_OUT_CYCLE: usize = 6;
 const RX_MARKER_OFFSET: usize = 916;
 
@@ -67,10 +69,10 @@ fn first_tx_start(trace: &[u8]) -> usize {
         .expect("TX should drive idle high and then a low start bit")
 }
 
-/// Returns the required initial clear and marker/data/clear sequence for each valid frame.
-fn expected_events(frames: &[(usize, u8)]) -> Vec<(usize, u8)> {
+/// Returns the required initial clear and marker/data/clear sequence for each valid symbol.
+fn expected_events(symbols: &[(usize, u8)]) -> Vec<(usize, u8)> {
     let mut events = vec![(RX_INITIAL_OUT_CYCLE, 0)];
-    for &(start, byte) in frames {
+    for &(start, byte) in symbols {
         events.extend([
             (start + RX_MARKER_OFFSET, 0x01),
             (start + RX_MARKER_OFFSET + 1, byte),
@@ -107,8 +109,8 @@ fn push_level(slots: &mut Vec<u8>, high: bool) {
     slots.extend([pins; BIT_CYCLES]);
 }
 
-/// Appends a start bit, eight LSB-first data bits and the requested stop level.
-fn push_frame(slots: &mut Vec<u8>, byte: u8, stop_high: bool) {
+/// Appends a start bit, eight bit-0-through-bit-7 payload bits and the requested stop level.
+fn push_symbol(slots: &mut Vec<u8>, byte: u8, stop_high: bool) {
     push_level(slots, false);
     for shift in 0..8 {
         push_level(slots, byte & (1_u8 << shift) != 0);
@@ -133,7 +135,7 @@ fn all_256_bytes_round_trip_at_two_four_and_eight_slices() {
 fn tx_and_rx_use_lsb_first_order_and_exact_bit_slots() {
     const BYTE: u8 = 0x96;
     let tx = tx_words(&program("usb4_sb_tx"), BYTE);
-    let (trace, _) = run_cpu::<2>(&tx, TX_FIRST_START + FRAME_CYCLES + BIT_CYCLES, |_| 0);
+    let (trace, _) = run_cpu::<2>(&tx, TX_FIRST_START + SYMBOL_CYCLES + BIT_CYCLES, |_| 0);
     assert_eq!(
         first_tx_start(&trace),
         TX_FIRST_START,
@@ -143,7 +145,7 @@ fn tx_and_rx_use_lsb_first_order_and_exact_bit_slots() {
         assert_eq!(
             trace[cycle - 1] & 1,
             1,
-            "TX should be idle high before the first frame at cycle {cycle}"
+            "TX should be idle high before the first symbol at cycle {cycle}"
         );
     }
     for cycle in TX_FIRST_START..TX_FIRST_START + BIT_CYCLES {
@@ -183,13 +185,13 @@ fn tx_and_rx_use_lsb_first_order_and_exact_bit_slots() {
 }
 
 #[test]
-fn rx_ignores_idle_high_between_frames_and_makes_zero_observable() {
+fn rx_ignores_idle_high_between_symbols_and_makes_zero_observable() {
     let mut slots = vec![0xff; 2 * BIT_CYCLES];
     let first_start = slots.len() + 1;
-    push_frame(&mut slots, 0x00, true);
+    push_symbol(&mut slots, 0x00, true);
     slots.extend([0xff; 2 * BIT_CYCLES]);
     let second_start = slots.len() + 1;
-    push_frame(&mut slots, 0xa5, true);
+    push_symbol(&mut slots, 0xa5, true);
     slots.extend([0xff; 2 * BIT_CYCLES]);
 
     let rx = program("usb4_sb_rx");
@@ -197,7 +199,7 @@ fn rx_ignores_idle_high_between_frames_and_makes_zero_observable() {
     assert_eq!(
         events,
         expected_events(&[(first_start, 0x00), (second_start, 0xa5)]),
-        "RX should ignore idle-high gaps, emit no false frames, and mark both 0x00 and 0xA5 as valid"
+        "RX should ignore idle-high gaps, emit no false symbols, and mark both 0x00 and 0xA5 as valid"
     );
     let zero_marker = first_start + RX_MARKER_OFFSET;
     assert_eq!(
@@ -225,10 +227,10 @@ fn rx_ignores_idle_high_between_frames_and_makes_zero_observable() {
 fn rx_rejects_a_bad_stop_bit_without_retriggering() {
     let mut slots = vec![0xff; 2 * BIT_CYCLES];
     let bad_start = slots.len() + 1;
-    push_frame(&mut slots, 0x3c, false);
+    push_symbol(&mut slots, 0x3c, false);
     slots.extend([0xff; 2 * BIT_CYCLES]);
     let good_start = slots.len() + 1;
-    push_frame(&mut slots, 0xa5, true);
+    push_symbol(&mut slots, 0xa5, true);
     slots.extend([0xff; 2 * BIT_CYCLES]);
 
     let rx = program("usb4_sb_rx");
@@ -236,6 +238,6 @@ fn rx_rejects_a_bad_stop_bit_without_retriggering() {
     assert_eq!(
         events,
         expected_events(&[(good_start, 0xa5)]),
-        "RX should reject the frame beginning at cycle {bad_start} because its stop bit is low, wait for idle high, and accept only the later valid 0xA5 frame"
+        "RX should reject the symbol beginning at cycle {bad_start} because its stop bit is low, wait for idle high, and accept only the later valid 0xA5 symbol"
     );
 }

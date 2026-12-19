@@ -1,17 +1,21 @@
 ; SPDX-FileCopyrightText: 2026 Juan Manuel CABA <contact@juan.email>
 ; SPDX-License-Identifier: Apache-2.0
-; USB4-sideband-style asynchronous serial transmitter, logic levels only.
+; USB4 sideband symbol transmitter, logic levels only.
 ;
-; Framing is a logic-level ASSUMPTION, not verified against the USB4 specification:
-; idle high, one start bit 0, eight data bits LSB first, and one stop bit 1. The
-; nominal rate is 1 Mb/s. TXD is pins_out bit 0; all other output pins stay 0.
+; Framing verified against USB4 Specification v2.0 (November 2025), Section
+; 4.1.1.1 and Figure 4-2: one start bit (logical 0), eight payload bits sent bit 0
+; through bit 7, and one stop bit (logical 1). Section 3.3 specifies 1 Mb/s.
+; See docs/usb4_sideband.md for the authoritative citation and scope.
+; This demo drives high before and between symbols and repeats fixed payload 0xA5
+; with no gap beyond the high stop bit. TXD is pins_out bit 0; all other output
+; pins stay 0. The initial/high-gap stimulus, payload, reset prefix, and emulator
+; pin mapping are local choices, not a complete USB4 transaction or a specification
+; pin assignment. pins_out is reset low until the first OUT; a connected receiver
+; must wait for idle high before arming so this reset prefix is not mistaken for a
+; start bit. This program uses 20 IMEM words.
 ;
 ; One bit is exactly 96 cycles, including the taken loop-back edge. At 96 MHz this
-; is 1 Mb/s; at the 96.15 MHz Tiny Tapeout clock it is 1.0016 Mb/s. The fixed payload
-; is 0xA5, repeated forever with no idle gap beyond the high stop bit. pins_out is
-; reset low until the first OUT; a connected receiver must wait for idle high before
-; arming so this reset prefix is not mistaken for a start bit.
-; This program uses 20 IMEM words.
+; is 1 Mb/s; at the 96.15 MHz Tiny Tapeout clock it is 1.0016 Mb/s.
 ;
 ; r0 = 0, r1 = 1, r2 = TX shift register, r3 = output bit, r4 = bit marker,
 ; r5 = fixed payload. The marker starts at 0x40: Z tests its old value, so the
