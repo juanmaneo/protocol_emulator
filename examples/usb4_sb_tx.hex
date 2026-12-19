@@ -1,0 +1,21 @@
+# Assembled from examples/usb4_sb_tx.asm by `cargo xtask examples`. Do not edit.
+C000  # ldi r0, 0
+C201  # ldi r1, 1
+CAA5  # ldi r5, 0xA5
+9200  # out r1
+D05C  # dly 92
+08AA  # add za, ram, r5, r2
+C840  # ldi r4, 0x40
+9000  # out r0
+D05C  # dly 92
+0893  # add za, ram, r2, r3
+428B  # and ab, ram, r1, r3
+9600  # out r3
+06C2  # add zb, shr, r0, r2
+06C4  # add zb, shr, r0, r4
+D057  # dly 87
+8409  # jnz data
+D003  # dly 3
+9200  # out r1
+D059  # dly 89
+8005  # jmp frame

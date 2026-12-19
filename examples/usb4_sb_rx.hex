@@ -1,0 +1,29 @@
+# Assembled from examples/usb4_sb_rx.asm by `cargo xtask examples`. Do not edit.
+C000  # ldi r0, 0
+C201  # ldi r1, 1
+9000  # out r0
+B800  # wait high, 0
+B000  # wait low, 0
+C400  # ldi r2, 0
+C840  # ldi r4, 0x40
+CA01  # ldi r5, 1
+D035  # dly 53
+D055  # dly 85
+A600  # in r3
+428B  # and ab, ram, r1, r3
+289B  # sub za, ram, r3, r3
+42AB  # and ab, ram, r5, r3
+529A  # or ab, ram, r3, r2
+02AD  # add ab, ram, r5, r5
+06C4  # add zb, shr, r0, r4
+8409  # jnz data
+D057  # dly 87
+A600  # in r3
+428B  # and ab, ram, r1, r3
+821A  # jz reject
+9200  # out r1
+9400  # out r2
+9000  # out r0
+8004  # jmp start
+B800  # wait high, 0
+8004  # jmp start
